@@ -571,6 +571,27 @@ await test(
 );
 
 await test(
+  "a face can take away all or a part of a blink",
+  () => {
+    viewer.setCamera(0, avatar.height * 0.85, 0.9, 0, avatar.height * 0.85, 0);
+    const open = look();
+    avatar.addExpression("calm", {});
+    avatar.setExpression("calm", 1, 0);
+    avatar.setExpression("blink", 1, 0);
+    const closed = changes(open, look());
+    avatar.setOverride("calm", "blink", 0.5);
+    const part = changes(open, look());
+    avatar.setOverride("calm", "blink", 1);
+    const none = changes(open, look());
+    avatar.releaseExpression("blink", 0);
+    avatar.releaseExpression("calm", 0);
+    viewer.setCamera(0, 0.9, 4, 0, 0.8, 0);
+    return { closed, part, none, known: avatar.setOverride("nothing", "blink", 1) };
+  },
+  (found) => assert.ok(found.closed > found.part && found.part > 0 && found.none === 0 && !found.known),
+);
+
+await test(
   "a hand reaches a point and lets go",
   () => {
     avatar.plantFeet(true);

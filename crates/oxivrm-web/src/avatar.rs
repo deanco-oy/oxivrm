@@ -1,8 +1,8 @@
 use std::{cell::RefCell, rc::Rc};
 
 use oxivrm::{
-    Animator, Blend, Blinking, Bone, Event, Expression, Follow, Gaze, Mask, MorphBind, Play, Repeat,
-    SpecVersion, Vrm,
+    Animator, Blend, Blinking, Bone, Event, Expression, Follow, Gaze, Mask, MorphBind, Override, Play,
+    Repeat, SpecVersion, Vrm,
     glam::{Quat, Vec3},
 };
 use wasm_bindgen::prelude::*;
@@ -173,6 +173,23 @@ impl Avatar {
     #[wasm_bindgen(js_name = releaseExpression)]
     pub fn release_expression(&self, name: &str, seconds: Option<f32>) {
         self.0.borrow_mut().vrm.expressions.release(name, seconds.unwrap_or(0.0));
+    }
+
+    /// How much of "blink", "mouth" or "gaze" an expression takes away while it shows, from 0 to 1,
+    /// in place of what the file says. With 0.3, eyes still close by 70% in a blink. Returns
+    /// whether the avatar has that expression.
+    #[wasm_bindgen(js_name = setOverride)]
+    pub fn set_override(&self, expression: &str, what: &str, part: f32) -> Result<bool, JsError> {
+        let mut character = self.0.borrow_mut();
+        let Some(found) = character.vrm.expressions.get_mut(expression) else { return Ok(false) };
+        let mode = match what {
+            "blink" => &mut found.override_blink,
+            "mouth" => &mut found.override_mouth,
+            "gaze" => &mut found.override_look_at,
+            _ => return Err(error(format!("{what} is not blink, mouth or gaze"))),
+        };
+        *mode = Override::Partly(part);
+        Ok(true)
     }
 
     /// The names of all shapes that its meshes can take on, also those that no expression uses.

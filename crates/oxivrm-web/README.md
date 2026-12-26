@@ -44,6 +44,7 @@ avatar.setMorph("smile_left", 0.4);                        // any shape of the f
 const stop = avatar.listen(audioNode);                     // the mouth follows a voice or a microphone
 avatar.speakAlong(await loadSpeech("hello.mp3"), player.currentTime); // every frame; more exact
 
+avatar.setOverride("angry", "blink", 0.3);                // this face takes away only 30% of a blink
 avatar.lookToward(30, -10);                                // or by angles: to its left, and up
 viewer.run(canvas, beforeFrame, () => {                    // your own movement on top of the animations
   const [x, y, z, w] = avatar.boneRotation("head");
