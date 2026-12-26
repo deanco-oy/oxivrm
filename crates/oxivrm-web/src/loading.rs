@@ -7,6 +7,8 @@ use oxivrm::{Gltf, Vrm};
 use oxivrm_wgpu::{Compression, GpuImages, ImageJob, Loader, Meshes, ReadyImage, UploadedImage, wgpu};
 use wasm_bindgen::prelude::*;
 
+#[cfg(feature = "webgpu")]
+use crate::values::object;
 use crate::{avatar::Extras, error, viewer::Gpu};
 
 /// An avatar or a prop that is not complete yet. index.js drives it.
@@ -155,34 +157,32 @@ impl Loading {
     }
 
     /// Sends an image that the browser has read to the GPU, which does the rest. Its alpha must not
-    /// be multiplied in, and its colors must be as they are in the file.
+    /// be multiplied in, and its colors must be as they are in the file. If it fails, `add` can still
+    /// take the image.
     #[wasm_bindgen(js_name = addBitmap)]
-    pub fn add_bitmap(&mut self, index: usize, bitmap: web_sys::ImageBitmap) -> Result<(), JsError> {
+    pub fn add_bitmap(&mut self, index: usize, bitmap: web_sys::ImageBitmap) -> Result<(), JsValue> {
         let (Some(job), Some((images, places))) = (self.jobs.get(index), &mut self.gpu) else {
-            return Err(error("it cannot take this image"));
+            return Err(error("it cannot take this image").into());
         };
         let (width, height) = (bitmap.width(), bitmap.height());
-        let texture = images.texture(width, height).map_err(error)?;
-        let source = wgpu::CopyExternalImageSourceInfo {
-            source: wgpu::ExternalImageSource::ImageBitmap(bitmap),
-            origin: wgpu::Origin2d::ZERO,
-            flip_y: false,
-        };
-        let target = texture.as_image_copy().to_tagged(wgpu::PredefinedColorSpace::Srgb, false);
-        let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
-        self.queue.copy_external_image_to_texture(&source, target, size);
+        let texture = images.texture(width, height).map_err(|e| JsValue::from(error(e)))?;
+        copy(&self.queue, &bitmap, texture)?;
         images.add(*job, width, height);
         places.push(index);
         Ok(())
     }
 
-    /// Waits for the images of `addBitmap`. Nothing else may be called meanwhile.
-    pub async fn settle(&mut self) {
+    /// Waits for the images of `addBitmap`. Nothing else may be called meanwhile. Returns whether the
+    /// GPU did them, which it doesn't if it was taken away.
+    pub async fn settle(&mut self) -> bool {
         let used = self.gpu.take().filter(|(_, places)| !places.is_empty());
-        let Some((images, places)) = used else { return };
+        let Some((images, places)) = used else { return true };
+        let mut any = false;
         for (place, (_, image)) in places.into_iter().zip(images.finish().await) {
+            any |= image.is_ok();
             self.images[place] = image;
         }
+        any
     }
 
     /// Does a part of the work that needs no images. Returns whether there is more.
@@ -223,6 +223,25 @@ impl Loading {
         let job = self.jobs.get(index)?;
         Some(vec![job.srgb.into(), job.mipmaps.into(), job.max_size, number_of(job.compress)])
     }
+}
+
+/// Copies an image of the browser into the corner of a texture. wgpu can do this too, but it crashes if
+/// the browser refuses, as browsers do when they are short of memory.
+#[cfg(feature = "webgpu")]
+fn copy(queue: &wgpu::Queue, bitmap: &web_sys::ImageBitmap, texture: &wgpu::Texture) -> Result<(), JsValue> {
+    let queue = queue.as_webgpu().map(AsRef::<JsValue>::as_ref).ok_or("there is no WebGPU")?;
+    let texture = texture.as_webgpu().map(AsRef::<JsValue>::as_ref);
+    let source = object([("source", bitmap.into())]);
+    let target = object([("texture", texture.into())]);
+    let size = js_sys::Array::of2(&bitmap.width().into(), &bitmap.height().into());
+    let copy = js_sys::Reflect::get(queue, &"copyExternalImageToTexture".into())?;
+    copy.dyn_into::<js_sys::Function>()?.call3(queue, &source, &target, &size).map(drop)
+}
+
+/// WebGL never gets that far.
+#[cfg(not(feature = "webgpu"))]
+fn copy(_: &wgpu::Queue, _: &web_sys::ImageBitmap, _: &wgpu::Texture) -> Result<(), JsValue> {
+    Err("there is no WebGPU".into())
 }
 
 /// Reads a PNG file and compresses the image, which is the slow part of loading. Works in a web

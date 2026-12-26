@@ -129,7 +129,8 @@ async function start(options) {
 
 /**
  * What index.js knows about each viewer: its canvas, quality and images, `sources` with the file of each
- * avatar and prop by key, and `resets`, which counts how often the graphics card was reset.
+ * avatar and prop by key, `resets`, which counts how often the graphics card was reset, `loading`, which
+ * counts what is loading, and `shortages`, which counts those of the graphics card's memory that were told.
  */
 const viewers = new WeakMap();
 
@@ -178,7 +179,8 @@ export async function createViewer(canvas, options = {}) {
   }
   const viewer = new Viewer(canvas, gpu);
   const listeners = { lost: new Set(), restored: new Set(), gaveUp: new Set() };
-  viewers.set(viewer, { canvas, quality, images, listeners, sources: new Map(), resets: 0 });
+  const counts = { resets: 0, loading: 0, shortages: 0 };
+  viewers.set(viewer, { canvas, quality, images, listeners, sources: new Map(), ...counts });
   makeAtOnce(viewer);
   return viewer;
 }
@@ -363,7 +365,7 @@ async function prepareAll(loading, images, signal) {
   const module = await core;
   let next = 0;
   const work = () =>
-    new Promise((resolve) => {
+    new Promise((resolve, reject) => {
       let index;
       let worker;
       // Ending the worker is also what gives its memory back.
@@ -386,11 +388,19 @@ async function prepareAll(loading, images, signal) {
         }
         resolve();
       };
-      const send = () => {
-        if (next >= total || signal?.aborted) return end();
-        index = images[next++];
-        const file = loading.file(index) ?? new Uint8Array();
-        worker.postMessage({ file, settings: loading.settings(index) }, [file.buffer]);
+      /** Hands over what is ready, and sends the next image. */
+      const go = (image) => {
+        try {
+          if (image) loading.add(index, image);
+          if (next >= total || signal?.aborted) return end();
+          index = images[next++];
+          const file = loading.file(index) ?? new Uint8Array();
+          worker.postMessage({ file, settings: loading.settings(index) }, [file.buffer]);
+        } catch (error) {
+          // Nobody else would notice, and loading would never end.
+          worker.terminate();
+          reject(error);
+        }
       };
       try {
         worker = new Worker(workerUrl);
@@ -398,16 +408,13 @@ async function prepareAll(loading, images, signal) {
         index = images[next++];
         return alone();
       }
-      worker.onmessage = ({ data }) => {
-        if (data) loading.add(index, data);
-        send();
-      };
+      worker.onmessage = ({ data }) => go(data);
       worker.onerror = (event) => {
         event.preventDefault();
         alone();
       };
       worker.postMessage({ module });
-      send();
+      go();
     });
   await Promise.all(Array.from({ length: count }, work));
 }
@@ -418,19 +425,32 @@ async function readAll(viewer, source, begin, options = {}) {
   const bytes = await read(source, options);
   signal?.throwIfAborted();
   const loading = begin(bytes);
+  let failed = false;
+  // If one part of the work fails, the others stop too.
+  const stop = {
+    get aborted() {
+      return failed || signal?.aborted;
+    },
+  };
   const steps = async () => {
     do await pause();
-    while (!signal?.aborted && loading.step());
+    while (!stop.aborted && loading.step());
   };
+  const images = async () => prepareAll(loading, await sendBitmaps(viewer, loading, stop), stop);
+  const parts = [makeAtOnce(viewer, loading), images(), steps()];
   try {
-    const images = async () => prepareAll(loading, await sendBitmaps(viewer, loading, signal), signal);
-    await Promise.all([makeAtOnce(viewer, loading), images(), steps()]);
+    await Promise.all(parts);
     signal?.throwIfAborted();
-    await loading.settle();
+    // The graphics card may be gone some time before the viewer hears of it.
+    if (!(await loading.settle()) && !(await isLost(viewer))) {
+      throw failure("gpu-lost", "the graphics card does not answer");
+    }
     await pause();
     signal?.throwIfAborted();
   } catch (error) {
-    loading.free();
+    failed = true;
+    await Promise.allSettled(parts);
+    release(loading);
     throw error;
   }
   return loading;
@@ -438,39 +458,73 @@ async function readAll(viewer, source, begin, options = {}) {
 
 const GAVE_UP = "the graphics card was reset too often";
 
+/** Whether the graphics card is gone, or will be in the next seconds. */
+async function isLost(viewer) {
+  for (let i = 0; i < 20 && !viewer.lost; i++) await new Promise((resolve) => setTimeout(resolve, 100));
+  return viewer.lost;
+}
+
+/** Frees something after an error. If that fails too, the first error is the one to tell. */
+function release(thing) {
+  try {
+    thing.free();
+  } catch (error) {
+    console.warn("oxivrm: the memory of a failed file stays in use:", error);
+  }
+}
+
 /** Loads something and remembers where it came from, for when the graphics card is reset. */
 async function load(viewer, source, begin, options) {
   const known = viewers.get(viewer);
   // The browser keeps blobs outside of the memory of the page.
   if (source instanceof ArrayBuffer || ArrayBuffer.isView(source)) source = new Blob([source]);
-  for (;;) {
-    await known.recovering;
-    if (known.isFreed) throw new DOMException("the viewer was freed meanwhile", "AbortError");
-    if (known.gaveUp) throw failure("gpu-lost", GAVE_UP);
-    const { resets } = known;
-    let loading;
-    try {
-      loading = await readAll(viewer, source, (bytes) => begin(bytes, true), options);
-    } catch (error) {
-      if (known.isFreed) continue;
-      if (error.code || error.name === "AbortError" || !viewer.lost) throw error;
-      // It failed because the graphics card is gone. The next try waits for it.
-      recover(viewer);
-      continue;
+  known.loading++;
+  try {
+    for (;;) {
+      await known.recovering;
+      if (known.isFreed) throw new DOMException("the viewer was freed meanwhile", "AbortError");
+      if (known.gaveUp) throw failure("gpu-lost", GAVE_UP);
+      const { resets } = known;
+      const before = viewer.shortages;
+      let loading;
+      try {
+        loading = await readAll(viewer, source, (bytes) => begin(bytes, true), options);
+      } catch (error) {
+        if (known.isFreed) continue;
+        if (error.code || error.name === "AbortError" || !viewer.lost) throw error;
+        // It failed because the graphics card is gone. The next try waits for it.
+        recover(viewer);
+        continue;
+      }
+      if (known.isFreed) {
+        loading.free();
+        continue;
+      }
+      // What is ready belongs to a graphics card that is gone.
+      if (viewer.lost || resets !== known.resets) {
+        loading.free();
+        if (viewer.lost) recover(viewer);
+        continue;
+      }
+      const made = viewer.finish(loading);
+      // If the graphics card is reset meanwhile, `recover` reads this file again.
+      known.sources.set(made.key, { source, begin });
+      await viewer.answer();
+      if (known.isFreed) {
+        made.free();
+        continue;
+      }
+      // Something without its textures would spoil the whole picture.
+      if (resets === known.resets && viewer.shortages > before) {
+        viewer.remove(made);
+        made.free();
+        throw failure("out-of-memory", "the graphics card has not enough memory for this file");
+      }
+      return made;
     }
-    if (known.isFreed) {
-      loading.free();
-      continue;
-    }
-    // What is ready belongs to a graphics card that is gone.
-    if (viewer.lost || resets !== known.resets) {
-      loading.free();
-      recover(viewer);
-      continue;
-    }
-    const made = viewer.finish(loading);
-    known.sources.set(made.key, { source, begin });
-    return made;
+  } finally {
+    known.loading--;
+    if (!known.isFreed) known.shortages = viewer.shortages;
   }
 }
 
@@ -539,6 +593,8 @@ function recover(viewer) {
         const gpu = await Gpu.open(known.canvas, known.quality);
         if (known.isFreed) return gpu.free();
         viewer.replaceGpu(gpu);
+        // It counts from the start.
+        known.shortages = 0;
         makeAtOnce(viewer);
         known.resets++;
       } catch (error) {
@@ -573,6 +629,12 @@ Viewer.prototype.frame = function (seconds, afterAnimations) {
   this.animate(seconds);
   afterAnimations?.(seconds);
   this.draw(seconds);
+  const known = viewers.get(this);
+  // While something loads, it is `load` that fails.
+  if (this.shortages > known.shortages && !known.loading) {
+    known.shortages = this.shortages;
+    throw failure("out-of-memory", "the graphics card has not enough memory for the picture");
+  }
 };
 
 Viewer.prototype.run = function (canvas, beforeFrame, afterAnimations) {
@@ -583,7 +645,8 @@ Viewer.prototype.run = function (canvas, beforeFrame, afterAnimations) {
     // A tab in the background gets no frames. Do not make up for minutes at once.
     const seconds = Math.min((now - (last ?? now)) / 1000, 0.1);
     last = now;
-    const scale = window.devicePixelRatio || 1;
+    const longest = Math.max(canvas.clientWidth, canvas.clientHeight, 1);
+    const scale = Math.min(window.devicePixelRatio || 1, this.longest / longest);
     const [width, height] = [canvas.clientWidth * scale, canvas.clientHeight * scale].map(Math.round);
     if (width > 0 && height > 0 && (canvas.width !== width || canvas.height !== height)) {
       canvas.width = width;

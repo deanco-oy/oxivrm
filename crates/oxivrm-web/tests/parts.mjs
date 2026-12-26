@@ -961,6 +961,94 @@ await test(
   },
 );
 
+await test(
+  "what the graphics card refuses becomes an error, or is done in another way",
+  async () => {
+    const info = GPUAdapterInfo.prototype;
+    const honest = Object.getOwnPropertyDescriptor(info, "isFallbackAdapter");
+    Object.defineProperty(info, "isFallbackAdapter", { get: () => false, configurable: true });
+    const { copyExternalImageToTexture } = GPUQueue.prototype;
+    const { createTexture } = GPUDevice.prototype;
+    const found = {};
+    const other = await oxivrm.createViewer(document.createElement("canvas"));
+    let copies = 0;
+    GPUQueue.prototype.copyExternalImageToTexture = function (...settings) {
+      if (copies++ % 3 === 0) throw new DOMException("Failed to copy content from external image", "OperationError");
+      return copyExternalImageToTexture.apply(this, settings);
+    };
+    try {
+      const avatar = await other.load("/avatar.vrm");
+      found.copied = [copies > 3, avatar.warnings.length];
+    } catch (error) {
+      found.copied = error.message;
+    }
+    GPUQueue.prototype.copyExternalImageToTexture = copyExternalImageToTexture;
+    let made = 0;
+    // One texture of 137 GB. Something else may have it as well, so only the last avatar gets it.
+    GPUDevice.prototype.createTexture = function (settings) {
+      if (settings.label !== "oxivrm texture" || ++made !== 5) return createTexture.call(this, settings);
+      return createTexture.call(this, { ...settings, size: [8192, 8192, 256], mipLevelCount: 1, format: "rgba16float" });
+    };
+    found.memory = await other.load("/avatar.vrm").then(() => "loaded", (error) => error.code);
+    GPUDevice.prototype.createTexture = createTexture;
+    Object.defineProperty(info, "isFallbackAdapter", honest);
+    try {
+      other.frame(0);
+      found.again = (await other.load("/avatar.vrm")).warnings.length;
+      other.frame(0);
+      other.free();
+      found.freed = true;
+    } catch (error) {
+      found.freed = error.message;
+    }
+    return found;
+  },
+  (found) => {
+    // With WebGL the graphics card does not read images.
+    if (!webgl) assert.deepEqual([found.copied, found.memory], [[true, 0], "out-of-memory"]);
+    assert.deepEqual([found.again, found.freed], [0, true]);
+    // What the browser says about the texture that is too large.
+    const expected = /Allocation size too large|due to a previous error|Failed to allocate/;
+    problems.splice(0, problems.length, ...problems.filter((problem) => !expected.test(problem)));
+  },
+);
+
+await test(
+  "a page can change avatars while it draws, and the canvas can be too large",
+  async () => {
+    const canvas = document.createElement("canvas");
+    const other = await oxivrm.createViewer(canvas);
+    const [avatar, room] = [await other.load("/avatar.vrm"), await other.loadProp("/room.glb")];
+    let calls = 0;
+    const behind = () => {
+      calls++;
+      avatar.place(0.1, 0, 0);
+      avatar.setExpression("happy", 1);
+      room.showPart("lid", false);
+    };
+    try {
+      other.setLayers({ behind });
+    } catch {
+      // Not with WebGL.
+    }
+    canvas.width = 40000;
+    canvas.height = 100;
+    let message;
+    try {
+      for (const _ of [1, 2]) other.frame(0.01);
+      avatar.free();
+      other.free();
+    } catch (error) {
+      message = error.message;
+    }
+    return { calls, message, width: canvas.width };
+  },
+  (found) => {
+    assert.equal(found.calls, webgl ? 0 : 2);
+    assert.ok(!found.message && found.width > 100 && found.width < 40000);
+  },
+);
+
 if (pictures) {
   for (const [name, url] of Object.entries(await page.evaluate(() => window.pictures ?? {}))) {
     writeFileSync(join(pictures, `${name}.png`), Buffer.from(url.split(",")[1], "base64"));

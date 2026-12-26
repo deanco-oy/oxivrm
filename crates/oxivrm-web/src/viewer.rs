@@ -3,7 +3,7 @@ use std::{
     rc::Rc,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
 };
 
@@ -65,6 +65,8 @@ pub struct Gpu {
     config: wgpu::SurfaceConfiguration,
     renderer: Renderer,
     lost: Arc<AtomicBool>,
+    /// How often there was not enough memory for something.
+    shortages: Arc<AtomicU32>,
     #[cfg(feature = "webgl")]
     _watch: Watch,
 }
@@ -138,7 +140,21 @@ impl Gpu {
             let lost = lost.clone();
             move |_, _| lost.store(true, Ordering::Relaxed)
         });
-        let config = surface.get_default_config(&adapter, canvas.width().max(1), canvas.height().max(1));
+        let shortages = Arc::new(AtomicU32::new(0));
+        // Without this, wgpu crashes with WebGL. With WebGPU the browser reports them all by itself.
+        device.on_uncaptured_error(Arc::new({
+            let shortages = shortages.clone();
+            move |error: wgpu::Error| {
+                if matches!(error, wgpu::Error::OutOfMemory { .. }) {
+                    shortages.fetch_add(1, Ordering::Relaxed);
+                }
+                if IS_WEBGL {
+                    web_sys::console::error_1(&format!("oxivrm: {error}").into());
+                }
+            }
+        }));
+        let (width, height) = size_of(&canvas, &device);
+        let config = surface.get_default_config(&adapter, width, height);
         let mut config = config.ok_or_else(|| error("the GPU cannot draw to this canvas"))?;
         if !IS_WEBGL {
             config.alpha_mode = wgpu::CompositeAlphaMode::PreMultiplied;
@@ -154,10 +170,22 @@ impl Gpu {
             config,
             renderer,
             lost,
+            shortages,
             #[cfg(feature = "webgl")]
             _watch: watch,
         })
     }
+}
+
+/// The size of the picture for a canvas. If the GPU has no textures that large, it is smaller.
+fn size_of(canvas: &HtmlCanvasElement, device: &wgpu::Device) -> (u32, u32) {
+    let (width, height) = (canvas.width().max(1), canvas.height().max(1));
+    let (most, longest) = (device.limits().max_texture_dimension_2d, width.max(height));
+    if longest <= most {
+        return (width, height);
+    }
+    let fit = |side: u32| ((u64::from(side) * u64::from(most) / u64::from(longest)) as u32).max(1);
+    (fit(width), fit(height))
 }
 
 /// What shiny things reflect.
@@ -224,6 +252,30 @@ impl Viewer {
     #[wasm_bindgen(getter, skip_typescript)]
     pub fn lost(&self) -> bool {
         self.gpu.lost.load(Ordering::Relaxed)
+    }
+
+    /// The longest side that a picture can have, in pixels.
+    #[wasm_bindgen(getter, skip_typescript)]
+    pub fn longest(&self) -> u32 {
+        self.gpu.device.limits().max_texture_dimension_2d
+    }
+
+    /// How often the graphics card had not enough memory for something. It tells late, so wait for
+    /// `answer` before.
+    #[wasm_bindgen(getter, skip_typescript)]
+    pub fn shortages(&self) -> u32 {
+        self.gpu.shortages.load(Ordering::Relaxed)
+    }
+
+    /// Resolves once the graphics card has told about all that went wrong so far.
+    #[wasm_bindgen(skip_typescript)]
+    pub fn answer(&self) -> js_sys::Promise {
+        let scope = self.gpu.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let answer = scope.pop();
+        wasm_bindgen_futures::future_to_promise(async move {
+            answer.await;
+            Ok(JsValue::UNDEFINED)
+        })
     }
 
     /// Goes on with another connection to the graphics card. Everything keeps moving, but
@@ -409,7 +461,6 @@ impl Viewer {
     #[wasm_bindgen(skip_typescript)]
     pub fn draw(&mut self, seconds: f32) -> Result<(), JsValue> {
         self.advance(seconds);
-        // Only borrowed for reading, so that the page can ask about avatars while it draws layers.
         let characters: Vec<_> = self.characters.iter().map(|c| c.borrow()).collect();
         #[cfg(feature = "props")]
         let items: Vec<_> = self.items.iter().map(|i| i.borrow()).collect();
@@ -436,7 +487,7 @@ impl Viewer {
             return Ok(());
         }
         let Gpu { device, queue, surface, config, renderer, .. } = &mut self.gpu;
-        let size = (self.canvas.width().max(1), self.canvas.height().max(1));
+        let size = size_of(&self.canvas, device);
         if size != (config.width, config.height) {
             (config.width, config.height) = size;
             surface.configure(device, config);
@@ -455,13 +506,20 @@ impl Viewer {
             return Ok(());
         };
         let view = frame.texture.create_view(&Default::default());
-        let models: Vec<_> = shown().filter_map(|c| c.model.as_ref()).collect();
-        #[cfg(not(feature = "props"))]
-        let props = [];
-        #[cfg(feature = "props")]
-        let props: Vec<_> = items.iter().filter_map(|i| i.model.as_ref()).collect();
         #[cfg(feature = "layers")]
         if let Some(layers) = &self.layers {
+            // The page may change avatars and props while it draws, so nothing of them is borrowed then.
+            drop(characters);
+            let models: Vec<_> = self.characters.iter().map(|c| c.borrow_mut().model.take()).collect();
+            let shown: Vec<_> = models.iter().flatten().collect();
+            #[cfg(not(feature = "props"))]
+            let props = [];
+            #[cfg(feature = "props")]
+            drop(items);
+            #[cfg(feature = "props")]
+            let prop_models: Vec<_> = self.items.iter().map(|i| i.borrow_mut().model.take()).collect();
+            #[cfg(feature = "props")]
+            let props: Vec<_> = prop_models.iter().flatten().collect();
             let samples = renderer.samples();
             let mut result = Ok(());
             renderer.render_with_layers(
@@ -470,7 +528,7 @@ impl Viewer {
                 &view,
                 size,
                 &self.scene,
-                &models,
+                &shown,
                 &props,
                 &mut |layer| {
                     if result.is_ok() {
@@ -479,8 +537,22 @@ impl Viewer {
                 },
             );
             queue.present(frame);
+            for (character, model) in self.characters.iter().zip(models) {
+                character.borrow_mut().model = model;
+            }
+            #[cfg(feature = "props")]
+            for (item, model) in self.items.iter().zip(prop_models) {
+                if let Some(model) = model {
+                    item.borrow_mut().return_model(model);
+                }
+            }
             return result;
         }
+        let models: Vec<_> = shown().filter_map(|c| c.model.as_ref()).collect();
+        #[cfg(not(feature = "props"))]
+        let props = [];
+        #[cfg(feature = "props")]
+        let props: Vec<_> = items.iter().filter_map(|i| i.model.as_ref()).collect();
         renderer.render_with_props(device, queue, &view, size, &self.scene, &models, &props);
         queue.present(frame);
         Ok(())

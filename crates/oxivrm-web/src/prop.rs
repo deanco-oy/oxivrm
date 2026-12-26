@@ -25,6 +25,8 @@ pub(crate) struct Item {
     changed: bool,
     hidden: HashSet<usize>,
     holdouts: HashMap<usize, Holdout>,
+    /// Parts that were shown, hidden or held out while there was no model.
+    missed: HashSet<usize>,
     warnings: Vec<String>,
 }
 
@@ -33,7 +35,18 @@ impl Item {
     pub fn set_model(&mut self, mut model: Model) {
         self.hidden.iter().for_each(|node| model.set_visible(*node, false));
         self.holdouts.iter().for_each(|(node, holdout)| model.set_holdout(*node, Some(*holdout)));
+        self.missed.clear();
         (self.model, self.changed) = (Some(model), true);
+    }
+
+    /// Takes back the model that was in use elsewhere.
+    #[cfg(feature = "layers")]
+    pub fn return_model(&mut self, mut model: Model) {
+        for node in self.missed.drain() {
+            model.set_visible(node, !self.hidden.contains(&node));
+            model.set_holdout(node, self.holdouts.get(&node).copied());
+        }
+        self.model = Some(model);
     }
 
     pub fn update<'a>(
@@ -73,6 +86,7 @@ impl Prop {
             changed: false,
             hidden: HashSet::new(),
             holdouts: HashMap::new(),
+            missed: HashSet::new(),
             warnings,
         })))
     }
@@ -186,6 +200,8 @@ impl Prop {
             };
             if let Some(model) = &mut item.model {
                 model.set_visible(node, show);
+            } else {
+                item.missed.insert(node);
             }
         })
     }
@@ -205,6 +221,8 @@ impl Prop {
             };
             if let Some(model) = &mut item.model {
                 model.set_holdout(node, holdout);
+            } else {
+                item.missed.insert(node);
             }
         })
     }

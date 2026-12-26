@@ -8,8 +8,8 @@ onmessage = async ({ data }) => {
     ready = init({ module_or_path: data.module });
     return;
   }
-  await ready;
   try {
+    await ready;
     const image = await prepare(data.file, data.settings);
     postMessage(image, [image[4].buffer]);
   } catch {

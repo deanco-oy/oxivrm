@@ -327,7 +327,8 @@ pub(crate) fn filled_buffer(
     if cfg!(not(target_family = "wasm")) {
         return device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label, contents, usage });
     }
-    // The other way makes a second copy in the memory of WebAssembly, which never shrinks again.
+    // The other way makes a second copy in the memory of WebAssembly, which never shrinks again, and
+    // crashes if the browser has no memory for it.
     let size = contents.len().next_multiple_of(4) as u64;
     let usage = usage | BufferUsages::COPY_DST;
     let buffer =

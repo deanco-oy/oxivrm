@@ -12,12 +12,12 @@ use glam::{Mat4, Vec2, Vec3, Vec4};
 use oxivrm::{
     Alpha, Bone, FirstPerson, Gltf, Material, MaterialState, OutlineWidth, TextureRef, Vrm, gltf::Primitive,
 };
-use wgpu::{BufferUsages, util::DeviceExt};
+use wgpu::BufferUsages;
 
 use crate::{
     Camera, Error, Quality, Renderer, crowd,
     images::ImagePipelines,
-    posing::{Data, Kind, Mesh, Posing},
+    posing::{Data, Kind, Mesh, Posing, filled_buffer},
     texture::{ImageJob, ReadyImage, Textures, Uploaded, UploadedImage},
 };
 
@@ -1315,11 +1315,8 @@ impl DrawMaterial {
         uniform: MaterialUniform,
         packed: Option<Vec2>,
     ) -> Self {
-        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("oxivrm material"),
-            contents: bytes_of(&uniform),
-            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
-        });
+        let usage = BufferUsages::UNIFORM | BufferUsages::COPY_DST;
+        let buffer = filled_buffer(device, &loader.queue, "oxivrm material", bytes_of(&uniform), usage);
         let mut entries = vec![wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() }];
         for (i, (view, sampler)) in images.iter().enumerate() {
             let i = i as u32 + 1;
@@ -1558,7 +1555,7 @@ impl Avatar {
         let mut buffer = |label, contents: &[u8], usage| {
             let contents = if contents.is_empty() { &[0u8; 16] } else { contents };
             bytes += contents.len() as u64;
-            crate::posing::filled_buffer(device, queue, label, contents, usage)
+            filled_buffer(device, queue, label, contents, usage)
         };
         let shown: HashSet<usize> = built.draws.iter().map(|d| d.material).collect();
         // These are sent before the images are read, so that not everything is in memory at once.

@@ -5,13 +5,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Poll, Waker};
 
 use bytemuck::{Pod, Zeroable, bytes_of, cast_slice};
-use wgpu::util::DeviceExt;
 use wgpu::{BindingResource, BindingType, BufferUsages, ShaderStages, TextureFormat, TextureUsages};
 
 use crate::{
     Compression, ImageJob, Loader, ReadyImage, UploadedImage,
     blocks::BLOCK,
     lazy::Lazy,
+    posing::filled_buffer,
     renderer::{group, layout},
     texture::{DAMAGED, READABLE, SMALL, Tables},
 };
@@ -227,11 +227,8 @@ impl GpuImages {
             let level_shown = level - level.min(skip);
             let params =
                 Params { size: [width, height], start, row, slot, level: level_shown, unused: [0; 2] };
-            let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("oxivrm image"),
-                contents: bytes_of(&params),
-                usage: BufferUsages::UNIFORM,
-            });
+            let params =
+                filled_buffer(device, queue, "oxivrm image", bytes_of(&params), BufferUsages::UNIFORM);
             let view = view(level);
             let resources = [
                 params.as_entire_binding(),
@@ -271,11 +268,7 @@ impl GpuImages {
             let Tables { to_linear, from_linear } = Tables::new(job.srgb);
             let tables: Vec<f32> =
                 to_linear.into_iter().chain(from_linear.into_iter().map(f32::from)).collect();
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("oxivrm brightness"),
-                contents: cast_slice(&tables),
-                usage: BufferUsages::STORAGE,
-            })
+            filled_buffer(device, queue, "oxivrm brightness", cast_slice(&tables), BufferUsages::STORAGE)
         });
         {
             let mut pass = encoder.begin_compute_pass(&Default::default());

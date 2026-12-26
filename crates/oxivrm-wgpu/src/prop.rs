@@ -11,11 +11,12 @@ use std::{
 use bytemuck::{Pod, Zeroable, bytes_of, cast_slice};
 use glam::{Mat4, Vec3, Vec4};
 use oxivrm::{Alpha, Gltf, Material, Prop, PropLightKind, TextureRef, gltf::Primitive};
-use wgpu::{BufferUsages, util::DeviceExt};
+use wgpu::BufferUsages;
 
 use crate::{
     Error, Light, Renderer,
     avatar::pack_normal,
+    posing::filled_buffer,
     texture::{ImageJob, Textures, Uploaded, UploadedImage},
 };
 
@@ -591,6 +592,7 @@ fn uniform(source: &Material) -> MaterialUniform {
 impl ModelMaterial {
     fn new(
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         renderer: &Renderer,
         layout: &wgpu::BindGroupLayout,
         textures: &mut Textures,
@@ -599,11 +601,8 @@ impl ModelMaterial {
     ) -> Self {
         let slots = slots(source);
         let uniform = uniform(source);
-        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("oxivrm prop material"),
-            contents: bytes_of(&uniform),
-            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
-        });
+        let usage = BufferUsages::UNIFORM | BufferUsages::COPY_DST;
+        let buffer = filled_buffer(device, queue, "oxivrm prop material", bytes_of(&uniform), usage);
         let views = slots.map(|(texture, srgb)| texture.and_then(|t| textures.view(t.texture, srgb)));
         let samplers = slots.map(|(texture, _)| textures.sampler(texture.map(|t| t.texture)));
         let views =
@@ -704,7 +703,7 @@ impl Model {
         textures.load(textures.jobs(textures_of(prop, used.iter())), images);
         let materials: Vec<_> = (used.iter())
             .map(|m| (*m, prop.materials.get(*m).unwrap_or(&plain)))
-            .map(|(m, source)| ModelMaterial::new(device, renderer, layout, &mut textures, m, source))
+            .map(|(m, source)| ModelMaterial::new(device, queue, renderer, layout, &mut textures, m, source))
             .collect();
         for draw in &mut built.draws {
             draw.material = used.binary_search(&draw.material).unwrap_or(0);
@@ -715,10 +714,7 @@ impl Model {
             + size_of_val(&built.vertices[..]) as u64
             + size_of_val(&built.indices[..]) as u64
             + built.place_nodes.len() as u64 * PLACE_SIZE;
-        let buffer = |label, contents: &[u8], usage| {
-            let descriptor = wgpu::util::BufferInitDescriptor { label: Some(label), contents, usage };
-            device.create_buffer_init(&descriptor)
-        };
+        let buffer = |label, contents: &[u8], usage| filled_buffer(device, queue, label, contents, usage);
         built.warnings.append(&mut textures.warnings);
         let vertex_usage = match built.living.is_empty() {
             true => BufferUsages::VERTEX,
