@@ -24,6 +24,7 @@ use crate::{
     crowd::{Crowd, Shown, coarser},
     images::ImagePipelines,
     lazy::Lazy,
+    posing::{self, POSED_SIZE, Posing},
     prop::{Bounds, EMPTY, ModelDraw, ModelMaterial, corners, union},
     room::{Look, Maps, Room, RoomPipelines, ShadowView, draw_model, overlaps},
     scene,
@@ -199,11 +200,10 @@ pub struct Renderer {
     color: TextureFormat,
     srgb_output: bool,
     pub(crate) white: TextureView,
-    pub(crate) pose_layout: BindGroupLayout,
+    pub(crate) posing: Posing,
     pub(crate) material_layout: BindGroupLayout,
     frame_layout: BindGroupLayout,
     post_layout: BindGroupLayout,
-    pose: Lazy<wgpu::ComputePipeline>,
     shadow: Early,
     depth: Early,
     /// Drawn before the picture, so that hidden parts are never shaded. For
@@ -336,6 +336,8 @@ struct AvatarPipelines {
     shader: wgpu::ShaderModule,
     /// For all that need materials, and for those that draw only depth.
     layouts: [wgpu::PipelineLayout; 2],
+    /// Whether shaders read moved vertices from a texture.
+    from_texture: bool,
     color: TextureFormat,
 }
 
@@ -400,12 +402,12 @@ impl AvatarPipelines {
             let step_mode = wgpu::VertexStepMode::Vertex;
             Some(wgpu::VertexBufferLayout { array_stride, step_mode, attributes })
         };
-        let vertex_buffers = [
-            vertex_buffer(Renderer::POSED_SIZE, &posed),
-            vertex_buffer(8, &uvs),
-            vertex_buffer(8, &second_uvs),
-        ];
-        let position_buffer = [vertex_buffer(Renderer::POSED_SIZE, &position)];
+        let from_buffer = |attributes| match self.from_texture {
+            false => vertex_buffer(POSED_SIZE, attributes),
+            true => None,
+        };
+        let vertex_buffers = [from_buffer(&posed[..]), vertex_buffer(8, &uvs), vertex_buffer(8, &second_uvs)];
+        let position_buffer = [from_buffer(&position[..])];
         let target = kind.blending.map(|blending| {
             let blend =
                 (blending != Blending::Solid).then_some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
@@ -453,11 +455,9 @@ impl AvatarPipelines {
 }
 
 impl Renderer {
-    /// Bytes per vertex that the pose pass writes.
-    pub(crate) const POSED_SIZE: u64 = 20;
-
     /// Prepares drawing into textures of `format`. The device needs compute
-    /// shaders, which every backend except OpenGL ES 3.0 and WebGL 2 has.
+    /// shaders, which every backend except OpenGL ES 3.0 and WebGL 2 has. With the
+    /// feature `webgl` it can do without them.
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: TextureFormat, quality: Quality) -> Self {
         Self::with_picture(device, queue, format, quality, None)
     }
@@ -474,11 +474,6 @@ impl Renderer {
         let (color, samples) = host.unwrap_or((COLOR, quality.samples()));
         let uniform = BindingType::Buffer {
             ty: wgpu::BufferBindingType::Uniform,
-            has_dynamic_offset: false,
-            min_binding_size: None,
-        };
-        let storage = |read_only| BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Storage { read_only },
             has_dynamic_offset: false,
             min_binding_size: None,
         };
@@ -501,60 +496,49 @@ impl Renderer {
         let depth_image = sampled(wgpu::TextureSampleType::Depth);
         let filtering = BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
         let comparison = BindingType::Sampler(wgpu::SamplerBindingType::Comparison);
-        let read = storage(true);
-        let pose_layout =
-            layout(device, ShaderStages::COMPUTE, &[read, read, read, read, read, storage(false), uniform]);
-        let frame_layout = layout(
-            device,
-            ShaderStages::VERTEX_FRAGMENT,
-            &[
-                uniform,
-                depth_image,
-                comparison,
-                depth_image,
-                depth_image,
-                depth_image,
-                cube,
-                filtering,
-                depths,
-                uniform,
-            ],
-        );
+        // Read without a sampler. OpenGL can't do that with what is declared as depth.
+        let plain = sampled(wgpu::TextureSampleType::Float { filterable: false });
+        let posing = Posing::new(device);
+        let frame = [
+            uniform,
+            depth_image,
+            comparison,
+            plain,
+            cube,
+            filtering,
+            depths,
+            uniform,
+            depth_image,
+            depth_image,
+        ];
+        let frame_layout = layout(device, ShaderStages::VERTEX_FRAGMENT, &frame[..posing.frame_bindings()]);
         let mut types = vec![uniform];
         types.extend([image; 10]);
         types.extend([filtering; 10]);
         let material_layout = layout(device, ShaderStages::VERTEX_FRAGMENT, &types);
         let post_layout = layout(device, ShaderStages::FRAGMENT, &[uniform, filtering, image, image, image]);
 
-        let pipeline_layout = |layouts: &[&BindGroupLayout]| {
+        let pipeline_layout = |layouts: &[Option<&BindGroupLayout>]| {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("oxivrm pipeline"),
-                bind_group_layouts: &layouts.iter().map(|l| Some(*l)).collect::<Vec<_>>(),
+                bind_group_layouts: layouts,
                 immediate_size: 0,
             })
         };
-        let pose_shader = device.create_shader_module(wgpu::include_wgsl!("shaders/pose.wgsl"));
-        let avatar_shader = device.create_shader_module(wgpu::include_wgsl!("shaders/avatar.wgsl"));
+        let avatar_shader = posing::shader(
+            device,
+            "avatar.wgsl",
+            include_str!("shaders/avatar.wgsl"),
+            include_str!("shaders/avatar_webgl.wgsl"),
+        );
         let post_shader = device.create_shader_module(wgpu::include_wgsl!("shaders/post.wgsl"));
-        let pose = {
-            let (device, layout) = (device.clone(), pipeline_layout(&[&pose_layout]));
-            Lazy::new(move || {
-                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                    label: Some("oxivrm pose"),
-                    layout: Some(&layout),
-                    module: &pose_shader,
-                    entry_point: Some("main"),
-                    compilation_options: Default::default(),
-                    cache: None,
-                })
-            })
-        };
-        let avatar_layout = pipeline_layout(&[&frame_layout, &material_layout]);
-        let depth_layout = pipeline_layout(&[&frame_layout]);
+        let avatar_layout = pipeline_layout(&[Some(&frame_layout), Some(&material_layout), posing.drawn()]);
+        let depth_layout = pipeline_layout(&[Some(&frame_layout), None, posing.drawn()]);
         let shared = Arc::new(AvatarPipelines {
             device: device.clone(),
             shader: avatar_shader,
             layouts: [avatar_layout, depth_layout],
+            from_texture: posing.drawn().is_some(),
             color,
         });
         let make = |kind: Kind| {
@@ -594,7 +578,7 @@ impl Renderer {
             make(Kind { vertex, fragment, blending, cull, compare, samples, part, unclipped: false })
         });
 
-        let screen_layout = pipeline_layout(&[&post_layout]);
+        let screen_layout = pipeline_layout(&[Some(&post_layout)]);
         let post = |entry: &'static str, format, blend| {
             let (device, layout, shader) = (device.clone(), screen_layout.clone(), post_shader.clone());
             let make = move || {
@@ -663,14 +647,14 @@ impl Renderer {
                 BindingResource::TextureView(&empty),
                 BindingResource::Sampler(&shadow_sampler),
                 BindingResource::TextureView(&empty),
-                BindingResource::TextureView(&empty),
-                BindingResource::TextureView(&empty),
                 BindingResource::TextureView(&no_surroundings),
                 BindingResource::Sampler(&linear_sampler),
                 BindingResource::TextureView(&no_lamps),
                 lamp_buffer.as_entire_binding(),
+                BindingResource::TextureView(&empty),
+                BindingResource::TextureView(&empty),
             ];
-            group(device, &frame_layout, &resources)
+            group(device, &frame_layout, &resources[..posing.frame_bindings()])
         };
         let (early_group, far_early_group) = (early_group(&frame_buffer), early_group(&far_frame_buffer));
         let host = host.map(|_| {
@@ -688,7 +672,6 @@ impl Renderer {
             color,
             srgb_output: format.remove_srgb_suffix() != format,
             white: white(device, queue),
-            pose,
             shadow: early("shadow_depth", ("shadow_vertex", "cutout"), CompareFunction::LessEqual, None, 1),
             depth: early("surface_depth", ("surface_vertex", "cutout"), compare, None, 1),
             first: [Some(wgpu::Face::Back), None].map(|cull| {
@@ -718,7 +701,7 @@ impl Renderer {
             no_lamps,
             lamp_buffer,
             frame_buffer,
-            pose_layout,
+            posing,
             material_layout,
             frame_layout,
             post_layout,
@@ -768,14 +751,14 @@ impl Renderer {
     /// picture that needs one makes it, which can delay that picture.
     pub fn prepare_for(&self, scene: &Scene, vrm: &Vrm) {
         self.needed(scene, vrm).into_iter().for_each(Lazy::prepare);
-        self.pose.prepare();
+        self.posing.prepare();
     }
 
     /// Makes everything that drawing avatars may ever need, for programs in which no picture may
     /// be late, not even the first after a style has turned on something new.
     pub fn prepare_all(&self) {
         self.all().for_each(Lazy::prepare);
-        self.pose.prepare();
+        self.posing.prepare();
     }
 
     fn all(&self) -> impl Iterator<Item = &Lazy<RenderPipeline>> {
@@ -792,7 +775,7 @@ impl Renderer {
     #[doc(hidden)]
     pub fn rehearse(&self, scene: &Scene, vrm: &Vrm) {
         self.needed(scene, vrm).into_iter().for_each(Lazy::rehearse);
-        self.pose.rehearse();
+        self.posing.rehearse();
     }
 
     /// Sets the picture for [`Background::Picture`], such as a painted room. It
@@ -893,12 +876,12 @@ impl Renderer {
             BindingResource::TextureView(&self.shadow_map),
             BindingResource::Sampler(&self.shadow_sampler),
             BindingResource::TextureView(scene_depth.as_ref().unwrap_or(&self.no_depth)),
-            BindingResource::TextureView(self.far_map.as_ref().unwrap_or(&self.no_depth)),
-            BindingResource::TextureView(self.room.as_ref().map_or(&self.no_depth, |r| &r.map)),
             BindingResource::TextureView(self.around()),
             BindingResource::Sampler(&self.linear_sampler),
             BindingResource::TextureView(self.lamp_maps()),
             self.lamp_buffer.as_entire_binding(),
+            BindingResource::TextureView(self.far_map.as_ref().unwrap_or(&self.no_depth)),
+            BindingResource::TextureView(self.room.as_ref().map_or(&self.no_depth, |r| &r.map)),
         ];
         let pixels = size.0 as u64 * size.1 as u64;
         let glow_bytes: u64 = (1..=levels).map(|k| glow_size(k).0 as u64 * glow_size(k).1 as u64 * 8).sum();
@@ -906,7 +889,7 @@ impl Renderer {
         Targets {
             size,
             has,
-            frame_group: group(device, &self.frame_layout, &frame),
+            frame_group: group(device, &self.frame_layout, &frame[..self.posing.frame_bindings()]),
             post_groups: std::iter::once(&color).chain(&glow).map(|v| post(v, &self.white)).collect(),
             finish_group: post(&color, glow.first().unwrap_or(&self.white)),
             multisampled: (samples > 1)
@@ -1161,10 +1144,8 @@ impl Renderer {
         avatars: impl Iterator<Item = &'a Shown<'a>>,
         soften: f32,
     ) {
-        let mut pass = encoder.begin_compute_pass(&Default::default());
-        pass.set_pipeline(&self.pose);
+        let mut meshes = Vec::new();
         for Shown { avatar, level, .. } in avatars {
-            const MOST: u32 = 65535;
             let count = avatar.vertices(*level);
             let mut posed = avatar.posed_state.lock().unwrap_or_else(PoisonError::into_inner);
             if posed.count >= count && posed.soften == soften {
@@ -1173,10 +1154,9 @@ impl Renderer {
             *posed = Posed { count, soften };
             let params = PoseParams { count, soften, unused: [0; 2] };
             queue.write_buffer(&avatar.pose_params, 0, bytes_of(&params));
-            let groups = count.div_ceil(64);
-            pass.set_bind_group(0, &avatar.pose_group, &[]);
-            pass.dispatch_workgroups(groups.min(MOST), groups.div_ceil(MOST), 1);
+            meshes.push((&avatar.mesh, count));
         }
+        self.posing.run(encoder, &meshes);
     }
 
     /// Depth only: for the shadow map, for finding the avatar's edges, or to
@@ -1387,7 +1367,7 @@ pub(crate) fn depth_attachment(
 }
 
 fn bind_meshes(pass: &mut wgpu::RenderPass, avatar: &Avatar) {
-    pass.set_vertex_buffer(0, avatar.posed.slice(..));
+    avatar.mesh.bind(pass);
     pass.set_vertex_buffer(1, avatar.uvs.slice(..));
     // Without a second set nothing reads this, but the pipelines expect a buffer.
     pass.set_vertex_buffer(2, avatar.second_uvs.as_ref().unwrap_or(&avatar.uvs).slice(..));

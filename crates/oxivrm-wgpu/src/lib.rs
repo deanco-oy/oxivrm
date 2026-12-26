@@ -47,6 +47,7 @@ mod images;
 mod lazy;
 #[cfg(feature = "pack")]
 mod pack;
+mod posing;
 mod prop;
 mod renderer;
 mod room;
@@ -73,14 +74,22 @@ pub use wgpu;
 ///   so they do without.
 /// - wgpu reserves memory in small blocks. By default it takes 128 MB or more at
 ///   a time, which suits big games.
+/// - With the feature `webgl`, it asks a device without storage buffers for no more than WebGL 2 has.
 pub fn device_descriptor(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'static> {
     const MB: u64 = 1024 * 1024;
+    let limits = adapter.limits();
+    let required_limits = if cfg!(feature = "webgl") && limits.max_storage_buffers_per_shader_stage == 0 {
+        wgpu::Limits::downlevel_webgl2_defaults().using_resolution(limits)
+    } else {
+        wgpu::Limits::default()
+    };
     // Larger images get memory of exactly their size. In larger blocks they would leave gaps.
     wgpu::DeviceDescriptor {
         required_features: match adapter.get_info().device_type {
             wgpu::DeviceType::Cpu => wgpu::Features::empty(),
             _ => adapter.features() & Compression::features(),
         },
+        required_limits,
         memory_hints: wgpu::MemoryHints::Manual { suballocated_device_memory_block_size: 4 * MB..4 * MB },
         ..Default::default()
     }

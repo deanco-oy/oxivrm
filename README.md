@@ -204,9 +204,9 @@ Each crate does one job, so leave out the ones you do not use:
 | [oxivrm-bevy] | avatars in Bevy games; nothing else here needs Bevy |
 | [oxivrm-doctor] | a tool that checks, repairs and shrinks files |
 
-Within a crate, Cargo features are parts that you can switch off. A part that is off is not compiled at all. They are
-all on by default, so that everything works at first and you can remove parts once you know what your app needs. This
-is the smallest app that shows and animates avatars, on Vulkan:
+Within a crate, Cargo features are parts that you can switch off. A part that is off is not compiled at all. All but
+`webgl` are on by default, so that everything works at first and you can remove parts once you know what your app
+needs. This is the smallest app that shows and animates avatars, on Vulkan:
 
 ```toml
 oxivrm = { version = "0.1", default-features = false }
@@ -223,6 +223,7 @@ oxivrm-wgpu = { version = "0.1", default-features = false, features = ["vulkan"]
 | `webp` | oxivrm-wgpu | WebP images in avatars, which are rare | 235 KB | not needed |
 | `vulkan`, `dx12`, `metal`, `gles` | oxivrm-wgpu | the graphics systems of Linux, Windows, macOS and older computers | `gles`: 538 KB | |
 | `webgpu` | oxivrm-wgpu | web pages | | |
+| `webgl` | oxivrm-wgpu | browsers without WebGPU, see [oxivrm-wgpu] | | a file of its own |
 
 The sizes are for a small test app on Linux, which takes 5.4 MB with only `vulkan` and 6.8 MB with everything, and for
 the compressed download of a page, which takes 340 KB with nothing switched on. Browsers read JPEG and

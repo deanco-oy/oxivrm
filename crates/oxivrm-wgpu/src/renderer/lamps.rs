@@ -152,8 +152,9 @@ pub(super) fn maps(device: &wgpu::Device, side: u32, count: u32) -> (TextureView
         format: DEPTH,
         usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        // OpenGL wants to know this from the start.
         #[cfg(not(oxivrm_wgpu30))]
-        texture_binding_view_dimension: None,
+        texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2Array),
     });
     let view = |dimension, first, count| {
         texture.create_view(&wgpu::TextureViewDescriptor {

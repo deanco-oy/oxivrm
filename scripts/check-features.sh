@@ -9,6 +9,7 @@ check -p oxivrm-wgpu --no-default-features --features vulkan --all-targets
 for feature in astc crowds jpeg pack webp; do
   check -p oxivrm-wgpu --no-default-features --features "vulkan,$feature"
 done
+check -p oxivrm-wgpu --features webgl --all-targets
 check --workspace --all-targets
 if rustup target list --installed | grep -q wasm32-unknown-unknown; then
   check -p oxivrm-web --target wasm32-unknown-unknown --no-default-features
@@ -16,4 +17,5 @@ if rustup target list --installed | grep -q wasm32-unknown-unknown; then
     check -p oxivrm-web --target wasm32-unknown-unknown --no-default-features --features "$feature"
   done
   check -p oxivrm-web --target wasm32-unknown-unknown
+  check -p oxivrm-wgpu --target wasm32-unknown-unknown --no-default-features --features webgl
 fi

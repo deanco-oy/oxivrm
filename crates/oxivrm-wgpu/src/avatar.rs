@@ -17,6 +17,7 @@ use wgpu::{BufferUsages, util::DeviceExt};
 use crate::{
     Camera, Error, Quality, Renderer, crowd,
     images::ImagePipelines,
+    posing::{Data, Kind, Mesh, Posing},
     texture::{ImageJob, ReadyImage, Textures, Uploaded, UploadedImage},
 };
 
@@ -170,9 +171,9 @@ struct Shared {
     joints: Vec<Joint>,
     /// Node, morph index and largest movement of each target that does something.
     targets: Vec<(usize, usize, f32)>,
-    vertices: wgpu::Buffer,
-    first_delta: wgpu::Buffer,
-    deltas: wgpu::Buffer,
+    vertices: Data,
+    first_delta: Data,
+    deltas: Data,
     uvs: wgpu::Buffer,
     second_uvs: Option<wgpu::Buffer>,
     indices: wgpu::Buffer,
@@ -200,13 +201,12 @@ pub struct Avatar {
     pub warnings: Vec<String>,
     shared: Arc<Shared>,
     pub(crate) materials: Vec<DrawMaterial>,
-    pub(crate) posed: wgpu::Buffer,
+    pub(crate) mesh: Mesh,
     pub(crate) uvs: wgpu::Buffer,
     /// The second set of texture coordinates, which few avatars have.
     pub(crate) second_uvs: Option<wgpu::Buffer>,
     pub(crate) indices: wgpu::Buffer,
     pub(crate) index_format: wgpu::IndexFormat,
-    pub(crate) pose_group: wgpu::BindGroup,
     pub(crate) pose_params: wgpu::Buffer,
     /// Around the bones, with some room.
     pub(crate) bounds: (Vec3, Vec3),
@@ -222,8 +222,8 @@ pub struct Avatar {
     head_start: f32,
     /// Points of the body. Rooms are darker around them, as far as `w` says.
     pub(crate) body: Vec<Vec4>,
-    joint_buffer: wgpu::Buffer,
-    weight_buffer: wgpu::Buffer,
+    joints: Data,
+    weights: Data,
     joint_data: Vec<Mat4>,
     weight_data: Vec<[f32; 2]>,
     hidden: HashSet<usize>,
@@ -983,8 +983,9 @@ impl Builder {
     }
 
     /// The indices in half the memory, counted from the base vertex that this gives each
-    /// draw. `None`, with nothing changed, if a single draw reaches too many vertices.
-    fn short_indices(&mut self, levels: &[Level]) -> Option<Vec<u16>> {
+    /// draw. `None`, with nothing changed, if a single draw reaches too many vertices, or if
+    /// base vertices are needed and not allowed.
+    fn short_indices(&mut self, levels: &[Level], allowed: bool) -> Option<Vec<u16>> {
         // Draws in a row share a base if they can, so that they can still be joined.
         let mut runs: Vec<(u32, u32, usize)> = Vec::new();
         let ranges = |i: usize, draw: &Draw| {
@@ -1011,6 +1012,9 @@ impl Builder {
             && *high <= u16::MAX.into()
         {
             *low = 0;
+        }
+        if !allowed && runs.iter().any(|run| run.0 > 0) {
+            return None;
         }
         let bases = runs.iter().flat_map(|(low, _, count)| std::iter::repeat_n(*low, *count));
         let mut short = vec![0; self.indices.len()];
@@ -1325,8 +1329,8 @@ pub struct Loader {
     levels: bool,
     white: wgpu::TextureView,
     material_layout: wgpu::BindGroupLayout,
-    pose_layout: wgpu::BindGroupLayout,
     pub(crate) images: Arc<OnceLock<ImagePipelines>>,
+    posing: Posing,
 }
 
 impl Loader {
@@ -1423,8 +1427,8 @@ impl Renderer {
             levels: false,
             white: self.white.clone(),
             material_layout: self.material_layout.clone(),
-            pose_layout: self.pose_layout.clone(),
             images: self.image_pipelines.clone(),
+            posing: self.posing.clone(),
         }
     }
 }
@@ -1488,9 +1492,8 @@ impl Avatar {
         (built.faces, built.on_head) = Default::default();
         built.split_heads(&mut levels, vrm, &sources);
 
-        let limits = device.limits();
         let needed = built.largest() as u64;
-        let allowed = limits.max_buffer_size.min(limits.max_storage_buffer_binding_size);
+        let allowed = loader.posing.most(device);
         if needed > allowed {
             return Err(Error::TooLarge { needed, allowed });
         }
@@ -1508,12 +1511,10 @@ impl Avatar {
         let shown: HashSet<usize> = built.draws.iter().map(|d| d.material).collect();
         // These are sent before the images are read, so that not everything is in memory at once.
         let vertex_count = built.vertices.len() as u32;
-        let vertices = std::mem::take(&mut built.vertices);
-        let vertices = buffer("oxivrm vertices", cast_slice(&vertices), BufferUsages::STORAGE);
-        let first_delta = std::mem::take(&mut built.first_delta);
-        let first_delta = buffer("oxivrm morph ranges", cast_slice(&first_delta), BufferUsages::STORAGE);
-        let deltas = std::mem::take(&mut built.deltas);
-        let deltas = buffer("oxivrm morphs", cast_slice(&deltas), BufferUsages::STORAGE);
+        let data = |kind, contents: &[u8]| loader.posing.filled(device, queue, kind, contents);
+        let vertices = data(Kind::Vertices, cast_slice(&std::mem::take(&mut built.vertices)));
+        let first_delta = data(Kind::Ranges, cast_slice(&std::mem::take(&mut built.first_delta)));
+        let deltas = data(Kind::Deltas, cast_slice(&std::mem::take(&mut built.deltas)));
         let uvs = std::mem::take(&mut built.uvs);
         let set = |k: usize| uvs.iter().map(|uv| [uv[k], uv[k + 1]]).collect::<Vec<[f32; 2]>>();
         let mut textures_used = vrm.materials.iter().flat_map(slots).filter_map(|(texture, _)| texture);
@@ -1521,7 +1522,7 @@ impl Avatar {
         let second_uvs =
             has_second.then(|| buffer("oxivrm second uvs", cast_slice(&set(2)), BufferUsages::VERTEX));
         let uvs = buffer("oxivrm uvs", cast_slice(&set(0)), BufferUsages::VERTEX);
-        let short = built.short_indices(&levels);
+        let short = built.short_indices(&levels, loader.posing.has_buffers());
         let indices = std::mem::take(&mut built.indices);
         let (indices, index_format) = match &short {
             Some(short) => (cast_slice(short), wgpu::IndexFormat::Uint16),
@@ -1542,6 +1543,7 @@ impl Avatar {
             .collect();
         built.warnings.append(&mut textures.warnings);
         let Builder { draws, nodes, joints, targets, warnings, .. } = built;
+        let shared_bytes = vertices.bytes() + first_delta.bytes() + deltas.bytes();
         let shared = Shared {
             nodes,
             joints,
@@ -1558,45 +1560,25 @@ impl Avatar {
             levels,
         };
         let mut avatar = Self::with_meshes(loader, Arc::new(shared), materials);
-        avatar.bytes += bytes + textures.bytes;
+        avatar.bytes += bytes + shared_bytes + textures.bytes;
         avatar.warnings = warnings;
         avatar.update(queue, vrm, 0.0);
         Ok(avatar)
     }
 
     fn with_meshes(loader: &Loader, shared: Arc<Shared>, materials: Vec<DrawMaterial>) -> Self {
-        let mut bytes = 0;
-        let mut empty = |label, size: usize, usage| {
-            bytes += size as u64;
-            let usage = usage | BufferUsages::COPY_DST;
-            loader.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
-                size: size as u64,
-                usage,
-                mapped_at_creation: false,
-            })
-        };
-        let posed = empty(
-            "oxivrm posed vertices",
-            shared.vertex_count as usize * Renderer::POSED_SIZE as usize,
-            BufferUsages::STORAGE | BufferUsages::VERTEX,
-        );
-        let joint_buffer =
-            empty("oxivrm joints", shared.joints.len() * size_of::<Mat4>(), BufferUsages::STORAGE);
-        let weight_buffer =
-            empty("oxivrm morph weights", shared.targets.len().max(1) * 8, BufferUsages::STORAGE);
-        let pose_params = empty("oxivrm pose settings", 16, BufferUsages::UNIFORM);
-        let (first_delta, deltas) = (&shared.first_delta, &shared.deltas);
-        let buffers =
-            [&shared.vertices, &joint_buffer, first_delta, deltas, &weight_buffer, &posed, &pose_params];
-        let entries: Vec<_> = (buffers.iter().enumerate())
-            .map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() })
-            .collect();
-        let pose_group = loader.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("oxivrm pose"),
-            layout: &loader.pose_layout,
-            entries: &entries,
+        let (device, posing) = (&loader.device, &loader.posing);
+        let joints = posing.empty(device, Kind::Joints, shared.joints.len() * size_of::<Mat4>());
+        let weights = posing.empty(device, Kind::Weights, shared.targets.len().max(1) * 8);
+        let pose_params = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("oxivrm pose settings"),
+            size: 16,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
         });
+        let data = [&shared.vertices, &joints, &shared.first_delta, &shared.deltas, &weights];
+        let mesh = posing.mesh(device, data, &pose_params, shared.vertex_count);
+        let bytes = joints.bytes() + weights.bytes() + mesh.bytes() + pose_params.size();
         Self {
             warnings: Vec::new(),
             uvs: shared.uvs.clone(),
@@ -1605,8 +1587,7 @@ impl Avatar {
             index_format: shared.index_format,
             shared,
             materials,
-            posed,
-            pose_group,
+            mesh,
             pose_params,
             bounds: (Vec3::ZERO, Vec3::ZERO),
             reach: (Vec3::ZERO, Vec3::ZERO),
@@ -1616,8 +1597,8 @@ impl Avatar {
             speed: crowd::SPEED,
             head_start: crowd::head_start(),
             body: Vec::new(),
-            joint_buffer,
-            weight_buffer,
+            joints,
+            weights,
             joint_data: Vec::new(),
             weight_data: Vec::new(),
             hidden: HashSet::new(),
@@ -1662,7 +1643,7 @@ impl Avatar {
         self.bounds = (low - room, high + room);
         self.scale = scale;
         self.body = body(vrm);
-        queue.write_buffer(&self.joint_buffer, 0, cast_slice(&self.joint_data));
+        self.joints.write(queue, cast_slice(&self.joint_data));
 
         let old = std::mem::take(&mut self.weight_data);
         self.weight_data.extend(self.shared.targets.iter().map(|&(node, index, largest)| {
@@ -1677,7 +1658,7 @@ impl Avatar {
             self.speed = (moved / dt).max(self.speed * (-dt).exp()).min(crowd::SPEED);
         }
         if old != self.weight_data {
-            queue.write_buffer(&self.weight_buffer, 0, cast_slice(&self.weight_data));
+            self.weights.write(queue, cast_slice(&self.weight_data));
         }
 
         *self.posed_state.get_mut().unwrap_or_else(PoisonError::into_inner) = Posed::default();
@@ -1863,7 +1844,7 @@ mod tests {
             });
         }
         let old = built.indices.clone();
-        let short = built.short_indices(&[])?;
+        let short = built.short_indices(&[], true)?;
         for draw in &built.draws {
             for i in draw.indices.start as usize..draw.indices.end as usize {
                 assert_eq!(i64::from(short[i]) + i64::from(draw.base_vertex), i64::from(old[i]));
@@ -1899,7 +1880,7 @@ mod tests {
             ..Builder::default()
         };
         let level = Level { error: 0.1, vertices: 0, indices: vec![6..9, 9..12], own: vec![0..0; 2] };
-        let short = built.short_indices(&[level]).unwrap();
+        let short = built.short_indices(&[level], true).unwrap();
         assert_eq!(built.draws[1].base_vertex, 79000);
         assert_eq!(short, [0, 1, 2, 1000, 1001, 1002, 0, 1, 1, 0, 1001, 1002]);
     }

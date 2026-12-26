@@ -37,6 +37,8 @@ gles = ["wgpu/gles"]
 metal = ["wgpu/metal"]
 vulkan = ["wgpu/vulkan"]
 webgpu = ["wgpu/webgpu"]
+# For browsers without WebGPU. Off by default, because it adds a second way to move avatars.
+webgl = ["wgpu/webgl"]
 
 [dependencies]
 bytemuck = { version = "1", features = ["derive"] }

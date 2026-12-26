@@ -74,13 +74,12 @@ const T_SURFACE = 9u;
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var shadow_map: texture_depth_2d;
 @group(0) @binding(2) var shadow_sampler: sampler_comparison;
-@group(0) @binding(3) var scene_depth: texture_depth_2d;
-@group(0) @binding(4) var far_map: texture_depth_2d;
-@group(0) @binding(5) var room_map: texture_depth_2d;
-@group(0) @binding(6) var surroundings: texture_cube<f32>; // rougher in each level
-@group(0) @binding(7) var surroundings_s: sampler;
-@group(0) @binding(8) var lamp_map: texture_depth_2d_array;
-@group(0) @binding(9) var<uniform> lamps: Lamps;
+@group(0) @binding(3) var scene_depth: texture_2d<f32>;
+@group(0) @binding(4) var surroundings: texture_cube<f32>; // rougher in each level
+@group(0) @binding(5) var surroundings_s: sampler;
+@group(0) @binding(6) var lamp_map: texture_depth_2d_array;
+@group(0) @binding(7) var<uniform> lamps: Lamps;
+@group(0) @binding(8) var far_map: texture_depth_2d;
 @group(1) @binding(0) var<uniform> material: Material;
 @group(1) @binding(1) var color_t: texture_2d<f32>;
 @group(1) @binding(2) var shade_t: texture_2d<f32>;
@@ -103,13 +102,8 @@ const T_SURFACE = 9u;
 @group(1) @binding(19) var uv_mask_s: sampler;
 @group(1) @binding(20) var surface_s: sampler;
 
-struct VertexIn {
-  @location(0) position: vec3f,
-  @location(1) normal: u32,
-  @location(2) smooth_normal: u32,
-  @location(3) uv: vec2f,
-  @location(4) second_uv: vec2f,
-};
+// A vertex after the avatar has moved.
+struct Vertex { position: vec3f, normal: u32, smooth_normal: u32, uv: vec4f };
 struct VertexOut {
   // Exactly the same in every pass, so that the visible surface finds its own depth.
   @builtin(position) @invariant clip: vec4f,
@@ -118,8 +112,6 @@ struct VertexOut {
   @location(2) uv: vec4f,
   @location(3) body: f32, // 0 for the head and what hangs from it, 1 for the rest
 };
-
-fn both_uvs(in: VertexIn) -> vec4f { return vec4f(in.uv, in.second_uv); }
 
 fn has(flag: u32) -> bool { return (material.flags.x & flag) != 0u; }
 fn textured(slot: u32) -> bool { return (material.flags.z & (1u << slot)) != 0u; }
@@ -136,8 +128,7 @@ fn unpack_normal(packed: u32) -> vec3f { return decode(unpack2x16snorm(packed));
 
 // The top 8 bits hold something else.
 fn unpack_smooth_normal(packed: u32) -> vec3f {
-  let x = bitcast<i32>(packed);
-  return decode(vec2f(f32(extractBits(x, 0u, 12u)), f32(extractBits(x, 12u, 12u))) / 2047.0);
+  return decode(vec2f(f32(bitcast<i32>(packed << 20u) >> 20u), f32(bitcast<i32>(packed << 8u) >> 20u)) / 2047.0);
 }
 
 fn place(uv: vec2f, slot: u32) -> vec2f {
@@ -163,25 +154,16 @@ fn animate(uv: vec4f) -> vec4f {
 
 fn at(uv: vec4f, slot: u32) -> vec2f { return place(pick(uv, slot), slot); }
 
-@vertex fn surface_vertex(in: VertexIn) -> VertexOut {
-  return VertexOut(frame.view_proj * vec4f(in.position, 1.0), in.position, unpack_normal(in.normal), both_uvs(in),
-    f32(in.smooth_normal >> 24u) / 255.0);
+fn on_screen(position: vec3f) -> vec4f { return frame.view_proj * vec4f(position, 1.0); }
+fn on_map(position: vec3f) -> vec4f { return frame.light_view_proj * vec4f(position, 1.0); }
+
+fn surface_of(v: Vertex) -> VertexOut {
+  return VertexOut(on_screen(v.position), v.position, unpack_normal(v.normal), v.uv, f32(v.smooth_normal >> 24u) / 255.0);
 }
 
-// Solid parts need nothing but their depth.
-@vertex fn surface_depth(@location(0) position: vec3f) -> @builtin(position) @invariant vec4f {
-  return frame.view_proj * vec4f(position, 1.0);
-}
+fn shadow_of(v: Vertex) -> VertexOut { return VertexOut(on_map(v.position), v.position, vec3f(0.0), v.uv, 0.0); }
 
-@vertex fn shadow_depth(@location(0) position: vec3f) -> @builtin(position) vec4f {
-  return frame.light_view_proj * vec4f(position, 1.0);
-}
-
-@vertex fn shadow_vertex(in: VertexIn) -> VertexOut {
-  return VertexOut(frame.light_view_proj * vec4f(in.position, 1.0), in.position, vec3f(0.0), both_uvs(in), 0.0);
-}
-
-@vertex fn outline_vertex(in: VertexIn) -> VertexOut {
+fn outline_of(in: Vertex) -> VertexOut {
   let extras = frame.style.x > 0.5;
   let normal = unpack_normal(in.normal);
   let direction = select(normal, unpack_smooth_normal(in.smooth_normal), extras);
@@ -197,14 +179,35 @@ fn at(uv: vec4f, slot: u32) -> vec2f { return place(pick(uv, slot), slot); }
     width = clamp(width, frame.style.y * meters_per_pixel, max(frame.style.y, frame.style.z) * meters_per_pixel);
   }
   if (textured(T_OUTLINE)) {
-    width *= textureSampleLevel(outline_t, outline_s, at(animate(both_uvs(in)), T_OUTLINE), 0.0).g;
+    width *= textureSampleLevel(outline_t, outline_s, at(animate(in.uv), T_OUTLINE), 0.0).g;
   }
   let world = in.position + direction * width;
-  var out = VertexOut(frame.view_proj * vec4f(world, 1.0), world, normal, both_uvs(in), 0.0);
+  var out = VertexOut(frame.view_proj * vec4f(world, 1.0), world, normal, in.uv, 0.0);
   // A hair behind the surface, for places where the outline has no width.
   out.clip.z = select(out.clip.z - 3e-4 / frame.screen.w, out.clip.z * 0.9999, frame.eye.w > 0.5);
   return out;
 }
+
+// not on WebGL {
+struct VertexIn {
+  @location(0) position: vec3f,
+  @location(1) normal: u32,
+  @location(2) smooth_normal: u32,
+  @location(3) uv: vec2f,
+  @location(4) second_uv: vec2f,
+};
+
+fn vertex(in: VertexIn) -> Vertex {
+  return Vertex(in.position, in.normal, in.smooth_normal, vec4f(in.uv, in.second_uv));
+}
+
+@vertex fn surface_vertex(in: VertexIn) -> VertexOut { return surface_of(vertex(in)); }
+@vertex fn shadow_vertex(in: VertexIn) -> VertexOut { return shadow_of(vertex(in)); }
+@vertex fn outline_vertex(in: VertexIn) -> VertexOut { return outline_of(vertex(in)); }
+// Solid parts need nothing but their depth.
+@vertex fn surface_depth(@location(0) position: vec3f) -> @builtin(position) @invariant vec4f { return on_screen(position); }
+@vertex fn shadow_depth(@location(0) position: vec3f) -> @builtin(position) vec4f { return on_map(position); }
+// }
 
 // Only cut-out parts need a fragment shader for depth.
 @fragment fn cutout(in: VertexOut) {
@@ -261,8 +264,20 @@ fn far_shadow_at(world: vec3f, normal: vec3f) -> f32 {
   if (frame.far_shadow.x < 0.5) { return 1.0; }
   let lit = coarse(far_map, frame.far_view_proj, frame.far_shadow, world, normal);
   if (frame.room_shadow.x < 0.5 || lit <= 0.0) { return lit; }
-  return min(lit, coarse(room_map, frame.room_view_proj, frame.room_shadow, world, normal));
+  return min(lit, room_shadow_at(world, normal));
 }
+
+// not on WebGL {
+@group(0) @binding(9) var room_map: texture_depth_2d;
+
+fn room_shadow_at(world: vec3f, normal: vec3f) -> f32 {
+  return coarse(room_map, frame.room_view_proj, frame.room_shadow, world, normal);
+}
+
+fn depth_at(pixel: vec2f, last: vec2i) -> f32 {
+  return textureLoad(scene_depth, clamp(vec2i(pixel), vec2i(0), last), 0).x;
+}
+// }
 
 // `sharp` is for shadows that the caller turns into a crisp edge. Most pixels are
 // far from one, and for those five samples give the same result as 25.
@@ -346,10 +361,6 @@ fn body_shadow_at(world: vec3f, normal: vec3f) -> f32 {
   lit += four(uv, q.z, wide * vec4f(-0.688314, 0.188092, 0.435028, 0.826105), wide * vec4f(0.478904, -0.836060, 0.759194, -0.381674));
   lit += four(uv, q.z, wide * vec4f(-0.357895, -0.319400, -0.944037, 0.536604), wide * vec4f(0.855153, -0.888036, 0.248836, -0.834525));
   return lit / 32.0;
-}
-
-fn depth_at(pixel: vec2f, last: vec2i) -> f32 {
-  return textureLoad(scene_depth, clamp(vec2i(pixel), vec2i(0), last), 0);
 }
 
 // Meters from the camera, apart from a number that is the same everywhere.

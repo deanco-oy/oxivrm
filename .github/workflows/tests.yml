@@ -39,6 +39,10 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
       - run: cargo test --workspace --no-fail-fast
+      # Without what WebGL 2 lacks.
+      - run: cargo test -p oxivrm-wgpu --features webgl --no-fail-fast
+        env:
+          LIKE_WEBGL: 1
 
   bevy:
     runs-on: ubuntu-latest

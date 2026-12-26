@@ -17,6 +17,7 @@ use crate::{
     Avatar, Background, Model, Scene,
     avatar::BODY_BALLS,
     lazy::Lazy,
+    posing,
     prop::{Bounds, EMPTY, Foot, ModelDraw, ModelMaterial, PLACE_SIZE, SLOTS, VERTEX_SIZE, corners, union},
     renderer::{COLOR, DEPTH, depth_attachment, group, layout, texture},
     scene,
@@ -135,7 +136,12 @@ impl RoomPipelines {
         };
         let full_layout = pipeline_layout(&[Some(&frame_layout), Some(&material_layout)]);
         let plain_layout = pipeline_layout(&[Some(&frame_layout)]);
-        let shader = device.create_shader_module(wgpu::include_wgsl!("shaders/prop.wgsl"));
+        let shader = posing::shader(
+            device,
+            "prop.wgsl",
+            include_str!("shaders/prop.wgsl"),
+            include_str!("shaders/prop_webgl.wgsl"),
+        );
         let make = |look: Option<Look>, fragment: Option<&'static str>, double_sided: bool| {
             let layout = if fragment.is_some() { &full_layout } else { &plain_layout }.clone();
             let (device, shader) = (device.clone(), shader.clone());
@@ -161,7 +167,11 @@ impl RoomPipelines {
                 let vertex = if look.is_some() { "prop_vertex" } else { "prop_shadow" };
                 let samples = if look.is_some() { samples } else { 1 };
                 let constants = [("samples", f64::from(samples))];
-                let constants = if look == Some(Look::Cutout) { &constants[..] } else { &[] };
+                let constants = if look == Some(Look::Cutout) && !posing::needs_textures(&device) {
+                    &constants[..]
+                } else {
+                    &[]
+                };
                 device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: Some(fragment.unwrap_or(vertex)),
                     layout: Some(&layout),

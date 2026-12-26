@@ -131,6 +131,8 @@ const LARGE: u64 = 8 << 20;
 /// something faster than Rust to read image files, such as browsers. For each of
 /// [`Loader::images`], write into the top left corner of the [`texture`](Self::texture) and
 /// [`add`](Self::add) it. Give [`Loader::load_with`] what [`finish`](Self::finish) returns.
+///
+/// It needs compute shaders, which WebGL 2 lacks.
 pub struct GpuImages {
     loader: Loader,
     reports: wgpu::Buffer,

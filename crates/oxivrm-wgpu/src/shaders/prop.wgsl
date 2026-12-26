@@ -402,6 +402,7 @@ fn shade(in: VertexOut, front: bool) -> vec4f {
   return vec4f(c.rgb * c.a, c.a);
 }
 
+// not on WebGL {
 override samples: u32 = 4u;
 struct Covered { @location(0) color: vec4f, @builtin(sample_mask) mask: u32 };
 
@@ -412,6 +413,7 @@ struct Covered { @location(0) color: vec4f, @builtin(sample_mask) mask: u32 };
   if (count == 0u) { discard; }
   return Covered(vec4f(c.rgb, 1.0), (1u << count) - 1u);
 }
+// }
 
 // Hides what is behind it, but shows nothing itself except the shadows that fall on it.
 @fragment fn prop_holdout(in: VertexOut) -> @location(0) vec4f {

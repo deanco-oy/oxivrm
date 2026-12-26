@@ -103,6 +103,25 @@ With `Background::Transparent` the picture has premultiplied alpha. The window h
 avatars hide and shade each other. It needs no picture of its own, which saves about 70 MB at 1000x1200.
 [oxivrm-bevy] does this for Bevy, and [tests/host.rs] shows the steps.
 
+## Browsers without WebGPU
+
+With the feature `webgl`, which is off by default, avatars also draw with WebGL 2. Use `wgpu::Backends::GL` and
+`device_descriptor`, and everything else stays the same. `Renderer::new` notices by itself that the device has no storage
+buffers. Pictures look the same, with these exceptions:
+
+- Leaves and other cut-out parts of props have harder edges.
+- In a room, avatars far from those closest to the camera don't get the shadows of furniture.
+- wgpu calls the canvas opaque. `Background::Transparent` still lets the page show through.
+- Drawing into the picture of another engine (`HostView`) doesn't work.
+- A lost graphics context is not reported to wgpu. Listen for `webglcontextlost` on the canvas, call `preventDefault()`,
+  and make a new device, renderer and avatars after `webglcontextrestored`.
+
+wgpu then brings its own checks and shader translation, which adds about 550 KB to the compressed download. So build a
+second file with `webgl` and without `webgpu`, and load it only where WebGPU is missing.
+
+`LIKE_WEBGL=1 cargo test -p oxivrm-wgpu --features webgl` runs the tests without anything that WebGL 2 lacks, and
+`LIKE_WEBGL=gl` draws with OpenGL too.
+
 ## Rooms and props
 
 Any glTF model can stand around the avatars, or be held or worn by them:
@@ -204,7 +223,7 @@ The keys of the viewer are listed at the top of [viewer.rs].
 
 ## Good to know
 
-- It needs compute shaders: Vulkan, Metal, DirectX 12 or WebGPU, but not WebGL 2.
+- It needs compute shaders: Vulkan, Metal, DirectX 12 or WebGPU. For WebGL 2, see above.
 - Colors blend in linear light. Some viewers blend them after encoding, so see-through parts and soft edges can look
   slightly different.
 - Outlines measured in screen height follow the specification, which makes them twice as wide on VRM 1.0 avatars

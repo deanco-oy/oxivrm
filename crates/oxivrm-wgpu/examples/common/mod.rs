@@ -12,10 +12,15 @@ pub fn gpu() -> Option<(wgpu::Device, wgpu::Queue)> {
     gpu_with(wgpu::Features::TEXTURE_COMPRESSION_BC | wgpu::Features::TEXTURE_COMPRESSION_ASTC)
 }
 
-/// Turns on those of the features that the GPU has.
+/// Turns on those of the features that the GPU has. With the feature `webgl`, the environment
+/// variable `LIKE_WEBGL` leaves out all that WebGL 2 lacks. Its value `gl` also draws with OpenGL.
 pub fn gpu_with(features: wgpu::Features) -> Option<(wgpu::Device, wgpu::Queue)> {
+    let like_webgl = std::env::var("LIKE_WEBGL").ok().filter(|_| cfg!(feature = "webgl"));
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::PRIMARY,
+        backends: match like_webgl.as_deref() {
+            Some("gl") => wgpu::Backends::GL,
+            _ => wgpu::Backends::PRIMARY,
+        },
         flags: wgpu::InstanceFlags::default(),
         memory_budget_thresholds: Default::default(),
         backend_options: Default::default(),
@@ -23,7 +28,10 @@ pub fn gpu_with(features: wgpu::Features) -> Option<(wgpu::Device, wgpu::Queue)>
     });
     let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
     let required_features = adapter.features() & features;
-    let device = wgpu::DeviceDescriptor { required_features, ..oxivrm_wgpu::device_descriptor(&adapter) };
+    let mut device = wgpu::DeviceDescriptor { required_features, ..oxivrm_wgpu::device_descriptor(&adapter) };
+    if like_webgl.is_some() {
+        device.required_limits = wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits());
+    }
     pollster::block_on(adapter.request_device(&device)).ok()
 }
 

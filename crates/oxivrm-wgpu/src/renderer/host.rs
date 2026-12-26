@@ -279,14 +279,14 @@ impl Renderer {
             empty(),
             sampler,
             empty(),
-            empty(),
-            empty(),
             around,
             linear,
             BindingResource::TextureView(&self.no_lamps),
             self.lamp_buffer.as_entire_binding(),
+            empty(),
+            empty(),
         ];
-        group(device, &self.frame_layout, &resources)
+        group(device, &self.frame_layout, &resources[..self.posing.frame_bindings()])
     }
 
     /// Finds out which avatars the camera sees, moves their vertices, and draws the shadows that
@@ -411,14 +411,15 @@ impl Renderer {
                 BindingResource::TextureView(&near),
                 BindingResource::Sampler(&self.shadow_sampler),
                 BindingResource::TextureView(&depth),
-                BindingResource::TextureView(&far),
-                BindingResource::TextureView(&self.no_depth),
                 BindingResource::TextureView(self.around()),
                 BindingResource::Sampler(&self.linear_sampler),
                 BindingResource::TextureView(&self.no_lamps),
                 self.lamp_buffer.as_entire_binding(),
+                BindingResource::TextureView(&far),
+                BindingResource::TextureView(&self.no_depth),
             ];
-            view.frame_group = Some(group(device, &self.frame_layout, &resources));
+            view.frame_group =
+                Some(group(device, &self.frame_layout, &resources[..self.posing.frame_bindings()]));
         }
     }
 

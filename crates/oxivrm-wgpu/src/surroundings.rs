@@ -153,8 +153,9 @@ fn cube(device: &wgpu::Device, size: wgpu::Extent3d, levels: u32) -> wgpu::Textu
         format: wgpu::TextureFormat::Rgb9e5Ufloat,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        // OpenGL wants to know this from the start.
         #[cfg(not(oxivrm_wgpu30))]
-        texture_binding_view_dimension: None,
+        texture_binding_view_dimension: Some(wgpu::TextureViewDimension::Cube),
     })
 }
 
