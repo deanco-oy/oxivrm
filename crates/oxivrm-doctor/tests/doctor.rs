@@ -1,4 +1,4 @@
-//! Tests on small avatars made here, and on the sample avatars if they were downloaded.
+//! Tests on small avatars made here, and on the sample avatars.
 
 use std::{
     fs,
@@ -553,7 +553,14 @@ fn sample_avatars_shrink_without_loss() {
     let names = ["sample-c.vrm", "sample-b.vrm", "sample-a.vrm"];
     // Packing images takes a minute without optimization.
     for name in names.iter().take(if cfg!(debug_assertions) { 1 } else { 3 }) {
-        let Ok(file) = fs::read(folder.join(name)) else { continue };
+        let Ok(file) = fs::read(folder.join(name)) else {
+            assert!(
+                std::env::var_os("SKIP_MISSING").is_some(),
+                "run scripts/fetch-avatars.sh, see Tests in README.md"
+            );
+            eprintln!("skipped: run scripts/fetch-avatars.sh");
+            continue;
+        };
         let report = check(&file).unwrap();
         assert!(report.findings.iter().all(|f| f.level != Level::Error), "{name}: {:?}", report.findings);
         let small = shrink(&file, &Shrink::default()).unwrap();

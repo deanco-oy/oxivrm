@@ -1,5 +1,6 @@
 //! Test avatars are not part of the repository, as each has its own license.
-//! `scripts/fetch-avatars.sh` downloads them; tests skip those that are missing.
+//! `scripts/fetch-avatars.sh` downloads them; tests fail without them, or
+//! are skipped if `SKIP_MISSING` is set.
 #![allow(dead_code)]
 
 use std::path::PathBuf;
@@ -16,7 +17,8 @@ pub fn avatar(name: &str) -> Option<Vec<u8>> {
     let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../avatars");
     let bytes = std::fs::read(folder.join(name)).ok();
     if bytes.is_none() {
-        assert!(std::env::var_os("CI").is_none(), "{name} is missing; run scripts/fetch-avatars.sh");
+        let skip = std::env::var_os("SKIP_MISSING").is_some();
+        assert!(skip, "{name} is missing: run scripts/fetch-avatars.sh, see Tests in README.md");
         eprintln!("skipped: {name} is missing; run scripts/fetch-avatars.sh");
     }
     bytes

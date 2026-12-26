@@ -159,6 +159,9 @@ avatar.expressions.set_morph("jawOpen", 0.4);           // replaces what express
 avatar.expressions.add(Expression { name: "pout".into(), morphs, ..Expression::default() });
 ```
 
+Many faces switch blinking off while they show. `expression.override_blink = Override::Partly(0.3)`, on what
+`expressions.get_mut("angry")` returns, takes away only 30% of a blink instead.
+
 For lip sync from sound, live or recorded, add [oxivrm-lipsync]. Blinking and head
 turning are off until you switch them on.
 
@@ -249,7 +252,12 @@ scripts/fetch-avatars.sh   # sample avatars, which have licenses of their own an
 cargo test
 ```
 
-Tests that need an avatar pass without checking anything if it is missing. `tests/parity.rs` compares oxivrm with
+Without the avatars, or without a GPU or a software renderer such as Mesa's llvmpipe, the tests that need them fail
+and say so. `SKIP_MISSING=1 cargo test` skips those instead. They then count as passed without checking anything, so
+don't use it to find out whether oxivrm works. One test of compressed textures needs a GPU of a phone, and is always
+skipped elsewhere.
+
+`tests/parity.rs` compares oxivrm with
 recordings of another VRM implementation. In the recordings, four things are corrected that oxivrm does differently on
 purpose:
 

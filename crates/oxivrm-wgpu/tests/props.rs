@@ -24,7 +24,10 @@ struct Setup {
 
 fn setup(quality: Quality) -> Option<Setup> {
     let Some(gpu) = common::gpu() else {
-        assert!(std::env::var_os("CI").is_none(), "no GPU or software renderer found");
+        assert!(
+            std::env::var_os("SKIP_MISSING").is_some(),
+            "no GPU or software renderer found, see Tests in README.md"
+        );
         eprintln!("skipped: no GPU or software renderer found");
         return None;
     };
@@ -423,7 +426,15 @@ fn lamps_light_the_room() {
 fn the_floor_is_darker_around_feet() {
     let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../avatars");
     let Ok(gltf) = Gltf::from_path(folder.join("sample-a.vrm")) else {
-        assert!(std::env::var_os("CI").is_none(), "run scripts/fetch-avatars.sh");
+        assert!(
+            std::env::var_os("SKIP_MISSING").is_some(),
+            "run scripts/fetch-avatars.sh, see Tests in README.md"
+        );
+        assert!(
+            std::env::var_os("SKIP_MISSING").is_some(),
+            "run scripts/fetch-avatars.sh, see Tests in README.md"
+        );
+        eprintln!("skipped: run scripts/fetch-avatars.sh");
         return;
     };
     let Some(mut s) = setup(Quality::Medium) else { return };

@@ -20,13 +20,20 @@ struct Setup {
 /// `None` without a GPU or the sample avatars.
 fn setup() -> Option<Setup> {
     let Some(gpu) = common::gpu() else {
-        assert!(std::env::var_os("CI").is_none(), "no GPU or software renderer found");
+        assert!(
+            std::env::var_os("SKIP_MISSING").is_some(),
+            "no GPU or software renderer found, see Tests in README.md"
+        );
         eprintln!("skipped: no GPU or software renderer found");
         return None;
     };
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../avatars/sample-a.vrm");
     let Ok(file) = std::fs::read(path) else {
-        eprintln!("skipped: run scripts/fetch-avatars.sh first");
+        assert!(
+            std::env::var_os("SKIP_MISSING").is_some(),
+            "run scripts/fetch-avatars.sh, see Tests in README.md"
+        );
+        eprintln!("skipped: run scripts/fetch-avatars.sh");
         return None;
     };
     let renderer = Renderer::new(&gpu.0, &gpu.1, common::FORMAT, Quality::Medium);

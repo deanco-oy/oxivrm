@@ -30,7 +30,10 @@ fn setup(quality: Quality) -> Option<Setup> {
 
 fn setup_on(gpu: Option<(wgpu::Device, wgpu::Queue)>, quality: Quality) -> Option<Setup> {
     let Some(gpu) = gpu else {
-        assert!(std::env::var_os("CI").is_none(), "no GPU or software renderer found");
+        assert!(
+            std::env::var_os("SKIP_MISSING").is_some(),
+            "no GPU or software renderer found, see Tests in README.md"
+        );
         eprintln!("skipped: no GPU or software renderer found");
         return None;
     };
