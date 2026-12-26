@@ -121,6 +121,7 @@ args.push("--use-angle=swiftshader", "--use-vulkan=swiftshader", "--autoplay-pol
 args.push("--disable-features=LocalNetworkAccessChecks");
 const browser = await chromium.launch({ executablePath: process.env.CHROME ?? "/usr/bin/google-chrome", args });
 const page = await browser.newPage();
+if (webgl) await page.addInitScript({ path: join(here, "slow-programs.js") });
 const problems = [];
 /** What the browser may say without anything being wrong. */
 let harmless = /GPU stall due to ReadPixels/;

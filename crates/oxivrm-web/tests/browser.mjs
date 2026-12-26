@@ -89,6 +89,7 @@ for (const file of files) {
       return copyExternalImageToTexture.apply(this, settings);
     };
   }, [phone, software, webgl]);
+  if (webgl) await page.addInitScript({ path: join(here, "slow-programs.js") });
   try {
     await page.goto(pathToFileURL(join(here, "../dist/demo.html")).href);
     await page.waitForFunction(() => "ready" in document.body.dataset, null, { timeout: 20000 });
@@ -135,6 +136,7 @@ for (const file of files) {
       if (phone || software || webgl) assert.ok(started.length > 0, "no web worker prepared images");
       else assert.ok(sent > 0, "the graphics card prepared no images");
     }
+    if (webgl) assert.ok(await page.evaluate(() => window.programs > 0), "no program was made in the background");
     assert.deepEqual(problems, []);
     const { bc7 = 0, astc = 0 } = await page.evaluate(() => window.formats);
     assert.equal(phone ? bc7 : astc, 0, "the wrong kind of texture");

@@ -69,6 +69,9 @@ look.light = LightSource::Fixed(Lighting::SUNSET);          // ignore the lights
 - Avatars from the same file share meshes and textures, and memory is freed when the last handle to the file is gone.
 - Each cascade of a sun takes time for shadows. For one avatar or a small group they are copied, which costs little.
   In small worlds, a `CascadeShadowConfig` with one or two cascades and a short distance is faster and sharper.
+- A see-through window that is black with DirectX 12 needs the environment variable
+  `WGPU_DX12_PRESENTATION_SYSTEM=Visual`, set before the app starts, because Bevy makes the instance of wgpu itself.
+  Vulkan, which wgpu prefers on Windows, is not affected.
 - If a Bevy 0.20 app on Windows sometimes stands still until the next input, with or without avatars, try
   `UpdateMode::reactive(Duration::from_millis(1))` as `focused_mode` in `WinitSettings`. Bevy's default there,
   `UpdateMode::Continuous`, draws a frame only after a message that the last frame asked for, so a lost one would stop

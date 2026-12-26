@@ -183,6 +183,9 @@ const pipelines = new WeakMap();
  * first lets wgpu ask for all of them, hands it nothing, and has them ready when it asks again.
  */
 async function makeAtOnce(viewer, loading) {
+  // #if webgl
+  if (isWebgl && loading) return makeProgramsAtOnce(viewer, loading);
+  // #endif
   const device = deviceOf(viewer);
   if (!device) return;
   let known = pipelines.get(device);
@@ -217,6 +220,48 @@ async function makeAtOnce(viewer, loading) {
   if (!loading) known.images = all;
   await all;
 }
+
+// #if webgl
+/**
+ * The same with WebGL, whose programs also compile in the background until someone asks how it went,
+ * which wgpu does right away. So this answers for the browser, and waits. The browser still has the
+ * compiled programs when wgpu makes the same ones again.
+ */
+async function makeProgramsAtOnce(viewer, loading) {
+  const gl = viewers.get(viewer).canvas.getContext("webgl2");
+  if (!gl || gl.isContextLost()) return;
+  const done = gl.getExtension("KHR_parallel_shader_compile")?.COMPLETION_STATUS_KHR;
+  // Without it, nobody can tell when they are ready.
+  if (!done) return;
+  const programs = [];
+  const answers = {
+    getShaderParameter: () => true,
+    getShaderInfoLog: () => "",
+    getProgramParameter: () => true,
+    getProgramInfoLog: () => "",
+    getUniformBlockIndex: () => 0,
+    getUniformLocation: () => null,
+    uniformBlockBinding() {},
+    uniform1i() {},
+    useProgram() {},
+    linkProgram(program) {
+      programs.push(program);
+      WebGL2RenderingContext.prototype.linkProgram.call(gl, program);
+    },
+    // It would stop compiling.
+    deleteProgram() {},
+  };
+  Object.assign(gl, answers);
+  try {
+    viewer.rehearse(loading);
+  } finally {
+    for (const name of Object.keys(answers)) delete gl[name];
+  }
+  const isReady = (program) => gl.isContextLost() || gl.getProgramParameter(program, done);
+  while (!programs.every(isReady)) await new Promise((resolve) => setTimeout(resolve, 10));
+  programs.forEach((program) => gl.deleteProgram(program));
+}
+// #endif
 
 /** Hands images that the browser can read to the graphics card. Returns the others. */
 async function sendBitmaps(viewer, loading, signal) {
