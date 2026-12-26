@@ -91,7 +91,7 @@ build stops if a library has a license that is not known to fit.
 ## Good to know
 
 - It needs WebGPU, which not every browser and computer has. `createViewer` fails without it, so show a message.
-- It was only tested in Chrome on a computer. Phones, Firefox and Safari are not tested.
+- It was only tested in Chrome and Edge on computers. Phones, Firefox and Safari are not tested.
 - Serve the files with gzip or Brotli. The core shrinks to a third.
 - Web workers read the images, so that the page keeps moving. Pages that forbid workers still load avatars, but
   stutter meanwhile. The policy of a page has to allow `'wasm-unsafe-eval'`.

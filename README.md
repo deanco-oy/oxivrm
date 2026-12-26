@@ -237,7 +237,7 @@ WebP images themselves. More than half of the desktop size is wgpu.
 
 - Windows, on one NVIDIA graphics card, with DirectX 12 and Vulkan.
 - Linux, with a software renderer in place of a graphics card.
-- Web pages: Chrome.
+- Web pages: Chrome and Edge.
 
 **Not tested: phones and tablets, Firefox, Safari, macOS, and graphics cards of other makers.** oxivrm is written to
 work there too, but nobody has checked. Reports are welcome.

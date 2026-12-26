@@ -3,6 +3,11 @@
 #
 #   scripts/package.sh                      only tries it, and uploads nothing
 #   scripts/package.sh publish              uploads them, which cannot be undone
+#   scripts/package.sh publish --exclude oxivrm --exclude oxivrm-convert
+#                                           goes on after an upload that stopped partway, without the crates that are
+#                                           on crates.io already
+#
+# crates.io takes 5 new crates at once and then one more every 10 minutes, so the first upload of all 7 stops partway.
 #
 # Packages can only hold files from their own folder. So this works on a copy of the last commit, where each crate gets
 # the licenses, and oxivrm-wgpu30 the source that it shares with oxivrm-wgpu. Cargo finds the right order by itself:
@@ -30,7 +35,8 @@ sed -i.old '/^\[workspace\]/,/^$/d; /^\[profile/,/^$/d' crates/oxivrm-bevy/Cargo
 find . -name '*.old' -delete
 
 if [ "${1:-}" = publish ]; then
-  cargo publish --workspace
+  shift
+  cargo publish --workspace "$@"
 else
   cargo package --workspace --exclude oxivrm-web
 fi
