@@ -254,6 +254,10 @@ pub struct Style {
     pub extras: bool,
     /// Lets the main light cast shadows.
     pub shadows: bool,
+    /// Whether the head and what hangs from it, such as hair and hats, cast shadows on the head.
+    /// Off keeps faces clean. Hair still shades the neck and shoulders, and whatever is more than
+    /// 0.3 m from the head, such as a roof or somebody else, still shades the face.
+    pub head_shadows: bool,
     /// Darkens neck, skin and clothes where the main light does not reach, on top of
     /// their own shade colors. Head and hair stay as they are. Needs `shadows`.
     /// The soft edges of cut-out fur, hair and clothes also become cleaner, so fur can
@@ -292,6 +296,7 @@ impl Style {
     pub const PLAIN: Self = Self {
         extras: false,
         shadows: false,
+        head_shadows: true,
         body_shadow: None,
         lamp_shadows: false,
         contact_shadows: 0.0,
@@ -308,6 +313,7 @@ impl Default for Style {
         Self {
             extras: true,
             shadows: true,
+            head_shadows: true,
             body_shadow: None,
             lamp_shadows: false,
             contact_shadows: 0.7,

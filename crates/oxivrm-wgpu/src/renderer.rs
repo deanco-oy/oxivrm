@@ -2,6 +2,7 @@
 
 mod host;
 mod lamps;
+mod layers;
 mod lines;
 
 use std::sync::{OnceLock, PoisonError};
@@ -15,6 +16,7 @@ use wgpu::{
 
 use self::host::HostPipelines;
 pub use self::host::{HostCaster, HostPicture, HostShadow, HostView};
+pub use self::layers::{Layer, Place};
 use crate::{
     Avatar, Background, Camera, Light, Lighting, Model, Quality, Scene, Surroundings,
     avatar::{DrawMaterial, Posed},
@@ -26,6 +28,9 @@ use crate::{
 
 pub(crate) const COLOR: TextureFormat = TextureFormat::Rgba16Float;
 pub(crate) const DEPTH: TextureFormat = TextureFormat::Depth32Float;
+/// How far from a head everything still belongs to it, in meters. For
+/// [`Style::head_shadows`](crate::Style::head_shadows).
+const HEAD_REACH: f32 = 0.3;
 const GLOW_LEVELS: u32 = 6;
 
 #[repr(C)]
@@ -137,7 +142,12 @@ impl FrameUniform {
                 near.extent / shadow_size,
                 lighting.lights.len().min(Lighting::MAX_LIGHTS) as f32,
             ),
-            style: Vec4::new(flag(style.extras), style.outline_pixels.0, style.outline_pixels.1, 0.0),
+            style: Vec4::new(
+                flag(style.extras),
+                style.outline_pixels.0,
+                style.outline_pixels.1,
+                if style.head_shadows { 0.0 } else { HEAD_REACH },
+            ),
             lights,
             body_shadow: style.body_shadow.map_or(Vec4::ZERO, |s| rgb(s.color, s.softness.max(0.0))),
             far_view_proj: Mat4::IDENTITY,
@@ -818,6 +828,21 @@ impl Renderer {
         avatars: &[&Avatar],
         props: &[&Model],
     ) {
+        self.render_all(device, queue, view, size, scene, avatars, props, None);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_all(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        view: &TextureView,
+        size: (u32, u32),
+        scene: &Scene,
+        avatars: &[&Avatar],
+        props: &[&Model],
+        mut layers: Option<&mut dyn FnMut(&mut Layer)>,
+    ) {
         let size = (size.0.max(1), size.1.max(1));
         let (style, lighting) = (&scene.style, &scene.lighting);
         let fine = self.quality != Quality::Low;
@@ -940,7 +965,8 @@ impl Renderer {
             let all = [(None, &self.shadow)];
             let casters = coarser(&casters, near.extent / shadow_size);
             let group = &self.early_group;
-            let mut pass = self.draw_early(&mut encoder, &self.shadow_map, 1.0, &all, &casters, group);
+            let mut pass =
+                self.draw_early(&mut encoder, &self.shadow_map, LoadOp::Clear(1.0), &all, &casters, group);
             if let (Some(room), Some(pipelines)) = (&room, pipelines) {
                 room.draw_near_shadows(&mut pass, pipelines, &near, props);
             }
@@ -948,7 +974,14 @@ impl Renderer {
         if let (Some(map), Some(view)) = (&self.far_map, far) {
             let casters = coarser(&crowd.casters, view.extent / shadow_size);
             let pipelines = [(None, &self.shadow)];
-            self.draw_early(&mut encoder, map, 1.0, &pipelines, &casters, &self.far_early_group);
+            self.draw_early(
+                &mut encoder,
+                map,
+                LoadOp::Clear(1.0),
+                &pipelines,
+                &casters,
+                &self.far_early_group,
+            );
         }
         if let (Some(room), Some(pipelines), Some(shadow)) = (&room, pipelines, &far_shadow) {
             room.draw_room_shadows(&mut encoder, pipelines, shadow, props);
@@ -956,13 +989,30 @@ impl Renderer {
         self.draw_lamps(&mut encoder, &lamps, &lamp_casters, room.as_ref().zip(pipelines), props);
         if let Some(scene_depth) = &targets.scene_depth {
             let pipelines = [(None, &self.depth)];
-            self.draw_early(&mut encoder, scene_depth, 0.0, &pipelines, &crowd.seen, &self.early_group);
+            self.draw_early(
+                &mut encoder,
+                scene_depth,
+                LoadOp::Clear(0.0),
+                &pipelines,
+                &crowd.seen,
+                &self.early_group,
+            );
+        }
+        if let Some(layers) = &mut layers {
+            targets.begin_layers(&mut encoder);
+            layers(&mut targets.layer(&mut encoder, Place::Behind, view_proj));
         }
         if self.visible_first(&scene.style) {
             let first = [(Some(false), &self.first[0]), (Some(true), &self.first[1])];
-            self.draw_early(&mut encoder, &targets.depth, 0.0, &first, &crowd.seen, &self.early_group);
+            let load = if layers.is_some() { LoadOp::Load } else { LoadOp::Clear(0.0) };
+            self.draw_early(&mut encoder, &targets.depth, load, &first, &crowd.seen, &self.early_group);
         }
-        self.draw_scene(&mut encoder, targets, scene, view_proj, &crowd.seen, (props, room.as_ref()));
+        let things = (props, room.as_ref());
+        self.draw_scene(&mut encoder, targets, scene, view_proj, &crowd.seen, things, layers.is_some());
+        if let Some(layers) = &mut layers {
+            layers(&mut targets.layer(&mut encoder, Place::Front, view_proj));
+            targets.end_layers(&mut encoder);
+        }
         let clear = LoadOp::Clear(wgpu::Color::TRANSPARENT);
         if glow {
             let levels = &targets.glow;
@@ -1018,13 +1068,13 @@ impl Renderer {
         &self,
         encoder: &'a mut wgpu::CommandEncoder,
         view: &TextureView,
-        far: f32,
+        load: LoadOp<f32>,
         pipelines: &[(Option<bool>, &Early)],
         avatars: &[Shown],
         frame_group: &wgpu::BindGroup,
     ) -> wgpu::RenderPass<'a> {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            depth_stencil_attachment: depth_attachment(view, far, StoreOp::Store),
+            depth_stencil_attachment: depth_attachment(view, load, StoreOp::Store),
             ..Default::default()
         });
         Self::draw_depth(&mut pass, pipelines, avatars, frame_group);
@@ -1064,6 +1114,7 @@ impl Renderer {
         self.quality != Quality::Low && style.shadows && style.body_shadow.is_some_and(|s| s.softness > 0.0)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_scene(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -1072,26 +1123,26 @@ impl Renderer {
         view_proj: Mat4,
         avatars: &[Shown],
         (props, room): (&[&Model], Option<&Room>),
+        layered: bool,
     ) {
         let (view, resolve_target, store) = match &targets.multisampled {
-            Some(multisampled) => (multisampled, Some(&targets.color), StoreOp::Discard),
+            Some(multisampled) if !layered => (multisampled, Some(&targets.color), StoreOp::Discard),
+            Some(multisampled) => (multisampled, None, StoreOp::Store),
             None => (&targets.color, None, StoreOp::Store),
         };
         let visible_first = self.visible_first(&scene.style);
-        let load = if visible_first { LoadOp::Load } else { LoadOp::Clear(0.0) };
+        let load = if visible_first || layered { LoadOp::Load } else { LoadOp::Clear(0.0) };
+        let load_color = if layered { LoadOp::Load } else { LoadOp::Clear(wgpu::Color::TRANSPARENT) };
+        let store_depth = if layered { StoreOp::Store } else { StoreOp::Discard };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("oxivrm scene"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view,
                 depth_slice: None,
                 resolve_target,
-                ops: wgpu::Operations { load: LoadOp::Clear(wgpu::Color::TRANSPARENT), store },
+                ops: wgpu::Operations { load: load_color, store },
             })],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &targets.depth,
-                depth_ops: Some(wgpu::Operations { load, store: StoreOp::Discard }),
-                stencil_ops: None,
-            }),
+            depth_stencil_attachment: depth_attachment(&targets.depth, load, store_depth),
             ..Default::default()
         });
         self.draw_in(
@@ -1204,10 +1255,10 @@ impl Renderer {
 
 pub(crate) fn depth_attachment(
     view: &TextureView,
-    far: f32,
+    load: LoadOp<f32>,
     store: StoreOp,
 ) -> Option<wgpu::RenderPassDepthStencilAttachment<'_>> {
-    let depth_ops = Some(wgpu::Operations { load: LoadOp::Clear(far), store });
+    let depth_ops = Some(wgpu::Operations { load, store });
     Some(wgpu::RenderPassDepthStencilAttachment { view, depth_ops, stencil_ops: None })
 }
 

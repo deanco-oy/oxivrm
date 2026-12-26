@@ -241,7 +241,8 @@ impl Renderer {
         let Some(lamps) = &self.lamps else { return };
         for (i, ((view, casters), layer)) in plan.views.iter().zip(casters).zip(&lamps.layers).enumerate() {
             let all = [(None, &self.shadow)];
-            let mut pass = self.draw_early(encoder, &layer.view, 1.0, &all, casters, &layer.group);
+            let mut pass =
+                self.draw_early(encoder, &layer.view, LoadOp::Clear(1.0), &all, casters, &layer.group);
             if let Some((room, pipelines)) = room {
                 room.draw_lamp_shadows(&mut pass, pipelines, i, view.view_proj, props);
             }

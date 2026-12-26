@@ -26,6 +26,8 @@ switched off.
 - `style.body_shadow = Some(BodyShadow::default())` adds wide, soft, tinted shadows to neck, skin and clothes, for
   avatars that look flat because their own shade colors are close to the lit ones. Head and hair stay clean.
   Switching it on also cleans up the soft edges of cut-out fur, hair and clothes, so fur can look a little fuller.
+- `style.head_shadows = false` keeps the shadows of hair and hats off the face. Hair still shades the neck, and a roof
+  or somebody else still shades the face.
 - `style.film = Some(1.0)` replaces the default color curve with the ACES film curve, as fitted by Stephen Hill
   ([licenses]).
 
@@ -62,6 +64,38 @@ It takes 0.5 MB, and nothing if you don't use it.
 
 Crowds, texture packing, JPEG and WebP images and each graphics system can be left out of your program.
 [Take only what you need] lists what each one costs.
+
+## Your own drawing in the same picture
+
+`Renderer::render_with_layers` calls your program once before the avatars and once after them, so that rain, curtains,
+steam or a screen can be behind them, in front, or partly both:
+
+```rust
+renderer.render_with_layers(&device, &queue, &view, size, &scene, &[&avatar], &[], &mut |layer| {
+    let pipeline = match layer.place { Place::Behind => &wall, Place::Front => &steam };
+    let mut pass = layer.begin();
+    pass.set_pipeline(pipeline);
+    pass.draw(0..3, 0..1);
+});
+```
+
+Your pipelines need the formats `Layer::COLOR` and `Layer::DEPTH` and `renderer.samples()` samples per pixel. Colors are
+linear and premultiplied. Depth is 1 near the camera and 0 far away, so compare with `GreaterEqual`.
+`layer.view_projection` places things in the same world. Glow, film colors and smooth edges come afterwards and include
+what you draw. On phones it costs a little extra, because the picture is written to memory between the steps.
+
+## See-through windows
+
+With `Background::Transparent` the picture has premultiplied alpha. The window has to support it too:
+
+- Make the window see-through, with winit by `with_transparent(true)`.
+- Set `alpha_mode` of the surface to `CompositeAlphaMode::PreMultiplied`. If `get_capabilities` does not list it, the
+  window will be opaque.
+- On Windows with DirectX 12, wgpu lists it only if the instance was made with
+  `backend_options.dx12.presentation_system = Dx12SwapchainKind::DxgiFromVisual`.
+- With Vulkan it depends on the graphics driver, and OpenGL has none. Trying DirectX 12 helps on Windows.
+
+[viewer.rs] does all of this, and warns if the window stays opaque.
 
 ## In another engine
 

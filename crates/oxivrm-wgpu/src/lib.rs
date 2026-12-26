@@ -56,7 +56,7 @@ mod texture;
 
 pub use avatar::{Avatar, Loader, Meshes};
 pub use prop::{Holdout, Model};
-pub use renderer::{HostCaster, HostPicture, HostShadow, HostView, Renderer};
+pub use renderer::{HostCaster, HostPicture, HostShadow, HostView, Layer, Place, Renderer};
 pub use scene::{Background, BodyShadow, Camera, Glow, Light, Lighting, Quality, RimLight, Scene, Style};
 pub use surroundings::Surroundings;
 pub use texture::{Compression, ImageJob, ReadyImage, UploadedImage};

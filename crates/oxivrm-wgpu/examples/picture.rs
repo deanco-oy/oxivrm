@@ -56,6 +56,7 @@ fn scene(shot: &Value) -> Scene {
     camera.orthographic = shot["height"].as_f64().map(|height| height as f32);
     let mut style = if shot["plain"] == true { Style::PLAIN } else { Style::default() };
     style.shadows = shot["shadow"].as_bool().unwrap_or(style.shadows);
+    style.head_shadows = shot["head_shadows"].as_bool().unwrap_or(true);
     if shot["body_shadow"] == true {
         style.body_shadow = Some(Default::default());
     }

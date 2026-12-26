@@ -54,6 +54,8 @@ struct Screen {
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
+    can_see_through: bool,
+    backend: wgpu::Backend,
     device: wgpu::Device,
     queue: wgpu::Queue,
     renderer: Renderer,
@@ -97,7 +99,11 @@ impl Screen {
         let attributes = Window::default_attributes().with_title("oxivrm").with_transparent(true);
         let window = Arc::new(events.create_window(attributes)?);
         // WGPU_BACKEND=vulkan or dx12 loads only that driver.
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let mut options = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+        // The usual one cannot be see-through.
+        options.backend_options.dx12.presentation_system =
+            wgpu::Dx12SwapchainKind::from_env().unwrap_or(wgpu::Dx12SwapchainKind::DxgiFromVisual);
+        let instance = wgpu::Instance::new(options);
         let surface = instance.create_surface(window.clone())?;
         let options =
             wgpu::RequestAdapterOptions { compatible_surface: Some(&surface), ..Default::default() };
@@ -110,15 +116,19 @@ impl Screen {
             .ok_or("the GPU cannot draw to this window")?;
         config.present_mode = wgpu::PresentMode::AutoVsync;
         let see_through = wgpu::CompositeAlphaMode::PreMultiplied;
-        if surface.get_capabilities(&adapter).alpha_modes.contains(&see_through) {
+        let can_see_through = surface.get_capabilities(&adapter).alpha_modes.contains(&see_through);
+        if can_see_through {
             config.alpha_mode = see_through;
         }
+        let backend = adapter.get_info().backend;
         surface.configure(&device, &config);
         let renderer = Renderer::new(&device, &queue, config.format, quality);
         let mut screen = Self {
             window,
             surface,
             config,
+            can_see_through,
+            backend,
             device,
             queue,
             renderer,
@@ -286,7 +296,17 @@ impl Viewer {
                 let strength = if self.scene.glow.strength > 0.0 { 0.0 } else { Glow::default().strength };
                 self.scene.glow.strength = strength;
             }
-            "t" => self.see_through = !self.see_through,
+            "t" => {
+                self.see_through = !self.see_through;
+                if let Some(Screen { can_see_through: false, backend, .. }) = self.screen
+                    && self.see_through
+                {
+                    eprintln!("warning: the window stays opaque, because {backend} offers nothing else here");
+                    if cfg!(windows) && backend != wgpu::Backend::Dx12 {
+                        eprintln!("set the environment variable WGPU_BACKEND to dx12 and start again");
+                    }
+                }
+            }
             "l" => self.show_physics = !self.show_physics,
             "w" => {
                 for Character { vrm, .. } in &mut self.characters {

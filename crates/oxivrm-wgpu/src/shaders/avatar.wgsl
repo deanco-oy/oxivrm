@@ -19,7 +19,7 @@ struct Frame {
   ground: vec4f,
   rim: vec4f, // rgb, width in meters
   shadow: vec4f, // enabled, texel in uv, texel in meters, light count
-  style: vec4f, // extras on, outline min px, outline max px, reserved
+  style: vec4f, // extras on, outline min px, outline max px, how far a head casts no shadow on itself or 0
   lights: array<Light, 4>,
   body_shadow: vec4f, // rgb, softness in meters or 0 for none
   far_view_proj: mat4x4f, // of the shadow map for avatars farther away
@@ -296,8 +296,8 @@ fn ray_from(light: Light, world: vec3f) -> Ray {
   return Ray(direction, cone * cone / max(dot(way, way), 0.01));
 }
 
-// How much of a lamp is not hidden, from 0 to 1.
-fn lamp_shadow(light: Light, world: vec3f, normal: vec3f) -> f32 {
+// How much of a lamp is not hidden, from 0 to 1. What is closer than `skipped` does not count.
+fn lamp_shadow(light: Light, world: vec3f, normal: vec3f, skipped: f32) -> f32 {
   if (light.color.w < 0.5) { return 1.0; }
   let away = world - light.place.xyz;
   var layer = u32(light.color.w) - 1u;
@@ -310,7 +310,7 @@ fn lamp_shadow(light: Light, world: vec3f, normal: vec3f) -> f32 {
   let far = max(length(away), 1e-3);
   let toward = -away / far;
   let slope = 1.0 - saturate(dot(normal, toward));
-  let p = world + (normal * (2.0 + 3.0 * slope) + toward * 2.0) * light.cone.w * far;
+  let p = world + (normal * (2.0 + 3.0 * slope) + toward * 2.0) * light.cone.w * far + toward * min(skipped, 0.5 * far);
   let q = lamps.views[layer] * vec4f(p, 1.0);
   if (q.w <= 0.0) { return 1.0; }
   let uv = vec2f(0.5 + 0.5 * q.x / q.w, 0.5 - 0.5 * q.y / q.w);
@@ -399,7 +399,7 @@ fn reflected(s: Surface, n: vec3f, v: vec3f, l: vec3f) -> vec3f {
   return (s.diffuse + specular * fresnel) * nl;
 }
 
-fn pbr(color: vec3f, uv: vec4f, world: vec3f, smooth_n: vec3f, n: vec3f, v: vec3f, shadow: f32, ambient: vec3f) -> vec3f {
+fn pbr(color: vec3f, uv: vec4f, world: vec3f, smooth_n: vec3f, n: vec3f, v: vec3f, shadow: f32, ambient: vec3f, skipped: f32) -> vec3f {
   let map = textureSample(surface_t, surface_s, at(uv, T_SURFACE));
   let metallic = material.surface.x * map.b;
   let rough = clamp(material.surface.y * map.g, 0.08, 1.0);
@@ -410,7 +410,7 @@ fn pbr(color: vec3f, uv: vec4f, world: vec3f, smooth_n: vec3f, n: vec3f, v: vec3
   for (var i = 0u; i < u32(frame.shadow.w); i++) {
     let light = frame.lights[i];
     let ray = ray_from(light, world);
-    let lit = ray.strength * lamp_shadow(light, world, smooth_n);
+    let lit = ray.strength * lamp_shadow(light, world, smooth_n, skipped);
     out += reflected(surface, n, v, ray.direction) * light.color.rgb * lit;
   }
   if (frame.surroundings.x > 0.0) { return out + ambient * diffuse + mirrored(f0, rough, n, v); }
@@ -500,16 +500,19 @@ fn shade(in: VertexOut, front: bool, outline: bool) -> vec4f {
   let ambient_here = mix(frame.ground.rgb, frame.sky.rgb, 0.5 + 0.5 * n.y);
   let ambient_even = 0.5 * (frame.ground.rgb + frame.sky.rgb);
   let shadowed = frame.shadow.x > 0.5 && !outline;
+  // Looking for shadows from a point closer to the light skips what is in between.
+  let skipped = frame.style.w * (1.0 - in.body) * material.uv_motion.w;
+  let lifted = in.world + l * skipped;
 
   if (!has(TOON)) {
     var shadow = 1.0;
-    if (shadowed) { shadow = shadow_at(in.world, smooth_n, false); }
-    return vec4f(pbr(base.rgb, uv, in.world, smooth_n, n, v, shadow, ambient_here) + emission, base.a);
+    if (shadowed) { shadow = shadow_at(lifted, smooth_n, false); }
+    return vec4f(pbr(base.rgb, uv, in.world, smooth_n, n, v, shadow, ambient_here, skipped) + emission, base.a);
   }
 
   var lit = ramp(dot(n, l) + shift);
   if (shadowed && lit > 0.0) {
-    let shadow = shadow_at(in.world, smooth_n, extras);
+    let shadow = shadow_at(lifted, smooth_n, extras);
     if (extras) { lit = min(lit, smoothstep(0.3, 0.7, shadow)); } else { lit *= shadow; }
   }
   let key = frame.key_color.rgb;
@@ -522,7 +525,7 @@ fn shade(in: VertexOut, front: bool, outline: bool) -> vec4f {
     let facing = dot(n, ray.direction);
     var received = light.color.rgb * ray.strength;
     if (light.color.w > 0.5 && !outline && facing > -0.1) {
-      let open = lamp_shadow(light, in.world, smooth_n);
+      let open = lamp_shadow(light, in.world, smooth_n, skipped);
       if (extras) { received *= smoothstep(0.3, 0.7, open); } else { received *= open; }
     }
     if (extras) { // tints the side it hits, and leaves the painted shade colors of the rest alone

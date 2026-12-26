@@ -12,8 +12,8 @@ use oxivrm::{
     glam::{Quat, Vec2, Vec3},
 };
 use oxivrm_wgpu::{
-    Avatar, Background, BodyShadow, Camera, Error, Glow, Light, Lighting, Meshes, Model, Quality, Renderer,
-    RimLight, Scene, Style, Surroundings, wgpu,
+    Avatar, Background, BodyShadow, Camera, Error, Glow, Layer, Light, Lighting, Meshes, Model, Place,
+    Quality, Renderer, RimLight, Scene, Style, Surroundings, wgpu,
 };
 use serde_json::{Value, json};
 
@@ -481,6 +481,137 @@ fn shadows_fall_on_other_avatars() {
     let with = at(&s.draw(&scene, &[&wall, &in_front]), 100, 100);
     assert_color(without, [0.9; 3], 1.0);
     assert_color(with, [0.2; 3], 1.0); // only the ambient light is left
+}
+
+#[test]
+fn a_head_can_go_without_its_own_shadow() {
+    let Some(mut s) = setup(Quality::High) else { return };
+    // The whole box is the head.
+    let mut file = box_file(toon([1.0; 4], json!({"shadeColorFactor": [0.0, 0.0, 0.0]})), 1.0);
+    file["extensions"]["VRMC_vrm"]["humanoid"]["humanBones"] = json!({"head": {"node": 0}});
+    let gltf = Gltf::from_slice(file.to_string().as_bytes()).unwrap();
+    let place = |s: &Setup, place: Vec3, scale: f32| {
+        let (mut vrm, mut avatar) = s.avatar(&gltf);
+        (vrm.nodes.placement.translation, vrm.nodes.placement.scale) = (place, scale);
+        vrm.update(0.0);
+        avatar.update(&s.gpu.1, &vrm, 0.0);
+        avatar
+    };
+    let head = place(&s, Vec3::ZERO, 1.0);
+    // Both stand between the light and the middle of the front, but not in the camera's way.
+    let hair = place(&s, Vec3::new(0.12, 0.0, 0.62), 0.15);
+    let roof = place(&s, Vec3::new(1.0, 0.0, 1.5), 0.3);
+    let mut scene = front();
+    scene.style.shadows = true;
+    scene.lighting.direction = Vec3::new(1.0, 0.0, 1.0);
+    scene.lighting.lights = Vec::new();
+    let mut draw = |scene: &Scene, other: &Avatar| at(&s.draw(scene, &[&head, other]), 100, 100);
+    let lit = Scene { style: Style::PLAIN, ..scene.clone() };
+    let lit = draw(&lit, &hair);
+    assert!(draw(&scene, &hair)[0] + 40 < lit[0]);
+    scene.style.head_shadows = false;
+    assert_eq!(draw(&scene, &hair), lit);
+    assert!(draw(&scene, &roof)[0] + 40 < lit[0], "only what is close is left out");
+}
+
+/// A pipeline that covers the picture with one color at one depth.
+fn curtain(s: &Setup, color: [f32; 4], depth: f32) -> wgpu::RenderPipeline {
+    let [r, g, b, a] = color;
+    let code = format!(
+        "@vertex fn corner(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {{
+          return vec4f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, {depth:?}, 1.0);
+        }}
+        @fragment fn paint() -> @location(0) vec4f {{ return vec4f({r:?}, {g:?}, {b:?}, {a:?}); }}"
+    );
+    let source = wgpu::ShaderSource::Wgsl(code.into());
+    let module = &s.gpu.0.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source });
+    s.gpu.0.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: None,
+        layout: None,
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: None,
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: Default::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: Layer::DEPTH,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: wgpu::MultisampleState { count: s.renderer.samples(), ..Default::default() },
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: None,
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: Layer::COLOR,
+                blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+#[test]
+fn apps_draw_behind_and_in_front() {
+    for quality in [Quality::Low, Quality::High] {
+        let Some(mut s) = setup(quality) else { return };
+        let (_, avatar) =
+            s.avatar(&box_with(toon([1.0, 0.0, 0.0, 1.0], json!({"shadeColorFactor": [0.0, 0.0, 0.0]}))));
+        let mut scene = front();
+        // This one finds out what is visible first.
+        let mut careful = front();
+        careful.style.shadows = true;
+        careful.style.body_shadow = Some(BodyShadow::default());
+        // The box is 9.5 m away, and the depth is the near distance divided by the distance.
+        let (nearer, farther) = (scene.camera.near / 9.0, scene.camera.near / 12.0);
+        let wall = curtain(&s, [0.0, 0.0, 1.0, 1.0], farther);
+        let near_wall = curtain(&s, [0.0, 0.0, 1.0, 1.0], nearer);
+        let steam = curtain(&s, [0.0, 0.25, 0.0, 0.0], nearer);
+        let hidden_steam = curtain(&s, [0.0, 0.25, 0.0, 0.0], farther);
+        let mut draw = |scene: &Scene, behind: Option<&wgpu::RenderPipeline>, front: Option<&_>| {
+            let Setup { gpu, renderer } = &mut s;
+            let mut places = Vec::new();
+            let pixels = common::picture_of(gpu, SIZE, |view| {
+                let layers = &mut |layer: &mut Layer| {
+                    places.push(layer.place);
+                    let pipeline = if layer.place == Place::Behind { behind } else { front };
+                    // Work of the app's own has to come after what is there already.
+                    let new = gpu.0.create_command_encoder(&Default::default());
+                    gpu.1.submit([std::mem::replace(layer.encoder, new).finish()]);
+                    if let Some(pipeline) = pipeline {
+                        let mut pass = layer.begin();
+                        pass.set_pipeline(pipeline);
+                        pass.draw(0..3, 0..1);
+                    }
+                };
+                renderer.render_with_layers(&gpu.0, &gpu.1, view, SIZE, scene, &[&avatar], &[], layers);
+            });
+            assert_eq!(places, [Place::Behind, Place::Front]);
+            pixels.chunks(4).map(|p| p.try_into().unwrap()).collect::<Vec<[u8; 4]>>()
+        };
+        for scene in [&scene, &careful] {
+            let picture = draw(scene, Some(&wall), None);
+            assert_color(at(&picture, 100, 100), [0.9, 0.0, 0.0], 1.0);
+            assert_color(at(&picture, 10, 10), [0.0, 0.0, 1.0], 1.0);
+            assert_color(at(&draw(scene, Some(&near_wall), None), 100, 100), [0.0, 0.0, 1.0], 1.0);
+            let picture = draw(scene, Some(&wall), Some(&steam));
+            assert_color(at(&picture, 100, 100), [0.9, 0.25, 0.0], 1.0);
+            assert_color(at(&picture, 10, 10), [0.0, 0.25, 1.0], 1.0);
+            assert_color(at(&draw(scene, None, Some(&hidden_steam)), 100, 100), [0.9, 0.0, 0.0], 1.0);
+        }
+        // Drawing nothing changes nothing.
+        scene.style = Style::default();
+        careful.style = Style { body_shadow: careful.style.body_shadow, ..Style::default() };
+        let layered = [&scene, &careful].map(|scene| draw(scene, None, None));
+        assert_eq!(layered, [&scene, &careful].map(|scene| s.draw(scene, &[&avatar])));
+    }
 }
 
 #[test]

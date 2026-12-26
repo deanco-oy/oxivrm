@@ -115,12 +115,23 @@ pub fn picture(
 }
 
 pub fn picture_with_props(
-    (device, queue): &(wgpu::Device, wgpu::Queue),
+    gpu: &(wgpu::Device, wgpu::Queue),
     renderer: &mut Renderer,
     size: (u32, u32),
     scene: &Scene,
     avatars: &[&Avatar],
     props: &[&Model],
+) -> Vec<u8> {
+    picture_of(gpu, size, |view| {
+        renderer.render_with_props(&gpu.0, &gpu.1, view, size, scene, avatars, props);
+    })
+}
+
+/// The pixels of what `draw` puts into a texture.
+pub fn picture_of(
+    (device, queue): &(wgpu::Device, wgpu::Queue),
+    size: (u32, u32),
+    draw: impl FnOnce(&wgpu::TextureView),
 ) -> Vec<u8> {
     let extent = wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 };
     let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -135,7 +146,7 @@ pub fn picture_with_props(
         texture_binding_view_dimension: None,
     });
     let view = texture.create_view(&Default::default());
-    renderer.render_with_props(device, queue, &view, size, scene, avatars, props);
+    draw(&view);
     let row = (size.0 * 4).next_multiple_of(256);
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("picture"),

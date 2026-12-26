@@ -373,7 +373,7 @@ impl Renderer {
         }
         if let (true, Some(depth)) = (rim, &view.scene_depth) {
             let pipelines = [(None, &self.depth)];
-            self.draw_early(encoder, depth, 0.0, &pipelines, &crowd.seen, &view.early_group);
+            self.draw_early(encoder, depth, LoadOp::Clear(0.0), &pipelines, &crowd.seen, &view.early_group);
         }
     }
 
@@ -475,7 +475,7 @@ impl Renderer {
     ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("oxivrm shadows"),
-            depth_stencil_attachment: depth_attachment(map, 1.0, StoreOp::Store),
+            depth_stencil_attachment: depth_attachment(map, wgpu::LoadOp::Clear(1.0), StoreOp::Store),
             ..Default::default()
         });
         if let (Some(import), Some(host)) = (&import, &self.host) {

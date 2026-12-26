@@ -529,7 +529,7 @@ impl Room {
         let Some(key) = self.drawn.as_ref().filter(|_| self.stale) else { return };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("oxivrm room shadows"),
-            depth_stencil_attachment: depth_attachment(&self.map, 1.0, StoreOp::Store),
+            depth_stencil_attachment: depth_attachment(&self.map, wgpu::LoadOp::Clear(1.0), StoreOp::Store),
             ..Default::default()
         });
         let still = props.iter().copied().filter(|p| key.props.contains(&p.version));
