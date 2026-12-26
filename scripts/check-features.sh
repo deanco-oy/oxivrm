@@ -12,10 +12,11 @@ done
 check -p oxivrm-wgpu --features webgl --all-targets
 check --workspace --all-targets
 if rustup target list --installed | grep -q wasm32-unknown-unknown; then
-  check -p oxivrm-web --target wasm32-unknown-unknown --no-default-features
+  check -p oxivrm-web --target wasm32-unknown-unknown --no-default-features --features webgpu
   for feature in layers limbs lines lipsync props record swing touch; do
-    check -p oxivrm-web --target wasm32-unknown-unknown --no-default-features --features "$feature"
+    check -p oxivrm-web --target wasm32-unknown-unknown --no-default-features --features "webgpu,$feature"
   done
+  check -p oxivrm-web --target wasm32-unknown-unknown --no-default-features --features webgl
   check -p oxivrm-web --target wasm32-unknown-unknown
   check -p oxivrm-wgpu --target wasm32-unknown-unknown --no-default-features --features webgl
 fi

@@ -224,9 +224,19 @@ canvas.addEventListener("wheel", (event) => {
   zoom(1.0015 ** event.deltaY, event.clientX, event.clientY);
 }, { passive: false });
 
-const wasm = Uint8Array.from(atob($("wasm").textContent), (c) => c.charCodeAt(0));
-const worker = URL.createObjectURL(new Blob([$("worker").textContent], { type: "text/javascript" }));
-const starting = createViewer(canvas, { wasm, worker });
+const bytesOf = (id) => Uint8Array.from(atob($(id).textContent), (c) => c.charCodeAt(0));
+const scriptOf = (id) => URL.createObjectURL(new Blob([$(id).textContent], { type: "text/javascript" }));
+const webgl = {
+  // Only read where it is needed.
+  get wasm() {
+    return bytesOf("webgl-wasm");
+  },
+  get worker() {
+    return scriptOf("webgl-worker");
+  },
+};
+const graphics = new URLSearchParams(location.search).get("graphics") ?? undefined;
+const starting = createViewer(canvas, { wasm: bytesOf("wasm"), worker: scriptOf("worker"), webgl, graphics });
 starting.then(
   (made) => {
     viewer = made;
@@ -253,6 +263,6 @@ starting.then(
   },
   (error) => {
     $("welcome").hidden = true;
-    say(`This page needs WebGPU, and ${error.message ?? error}. A current Chrome or Edge has it.`, true);
+    say(`This page cannot draw here: ${error.message ?? error}. A current browser can.`, true);
   },
 );

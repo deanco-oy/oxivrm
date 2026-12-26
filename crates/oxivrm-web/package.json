@@ -2,7 +2,7 @@
   "name": "oxivrm",
   "version": "0.1.0",
   "private": true,
-  "description": "Shows VRM avatars on web pages, with Rust and WebGPU",
+  "description": "Shows VRM avatars on web pages, with Rust, WebGPU and WebGL 2",
   "license": "MIT OR Apache-2.0",
   "type": "module",
   "main": "dist/index.js",
@@ -12,7 +12,7 @@
   ],
   "scripts": {
     "build": "node build.mjs",
-    "test": "node tests/browser.mjs && node tests/parts.mjs"
+    "test": "node tests/browser.mjs && node tests/parts.mjs && node tests/browser.mjs --webgl && node tests/parts.mjs --webgl"
   },
   "devDependencies": {
     "binaryen": "^134.0.0",

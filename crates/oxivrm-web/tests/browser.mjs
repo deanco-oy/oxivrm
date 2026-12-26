@@ -1,7 +1,8 @@
 // Opens avatars in dist/demo.html, in a real Chrome, and checks that they are drawn while the
 // page keeps moving and nothing leaves it. `node tests/browser.mjs [files ...] [--motion file]
-// [--pictures folder] [--phone] [--software]`. Without files it takes the sample avatars. With --phone, the
+// [--pictures folder] [--phone] [--software] [--webgl]`. Without files it takes the sample avatars. With --phone, the
 // graphics card reads ASTC textures and no BC7, as in phones. With --software there is none.
+// With --webgl the browser does not know WebGPU.
 // CHROME is the path of the browser. It draws with Chrome's software renderer, so times
 // say nothing about a graphics card.
 import assert from "node:assert/strict";
@@ -22,14 +23,17 @@ const phone = files.includes("--phone");
 if (phone) files.splice(files.indexOf("--phone"), 1);
 const software = files.includes("--software");
 if (software) files.splice(files.indexOf("--software"), 1);
+const webgl = files.includes("--webgl");
+if (webgl) files.splice(files.indexOf("--webgl"), 1);
 if (pictures) mkdirSync(pictures, { recursive: true });
 if (files.length === 0) {
   const samples = join(here, "../../../avatars");
   files.push(...readdirSync(samples).filter((f) => f.endsWith(".vrm")).map((f) => join(samples, f)));
 }
 
-const args = ["--enable-unsafe-webgpu", "--use-webgpu-adapter=swiftshader", "--enable-features=Vulkan"];
-args.push("--use-angle=swiftshader", "--use-vulkan=swiftshader");
+const args = ["--use-angle=swiftshader"];
+if (webgl) args.push("--disable-features=WebGPU", "--enable-unsafe-swiftshader");
+else args.push("--enable-unsafe-webgpu", "--use-webgpu-adapter=swiftshader", "--enable-features=Vulkan", "--use-vulkan=swiftshader");
 const browser = await chromium.launch({ executablePath: process.env.CHROME ?? "/usr/bin/google-chrome", args });
 let failed = 0;
 
@@ -60,10 +64,12 @@ for (const file of files) {
   const problems = [];
   const started = [];
   page.on("worker", (worker) => started.push(worker.url()));
-  page.on("console", (m) => ["error", "warning"].includes(m.type()) && problems.push(m.text()));
+  page.on("console", (m) => ["error", "warning"].includes(m.type()) && !/GPU stall due to ReadPixels/.test(m.text()) && problems.push(m.text()));
   page.on("pageerror", (e) => problems.push(e.message));
   page.on("request", (r) => /^(https?|wss?):/.test(r.url()) && problems.push(`asked for ${r.url()}`));
-  await page.addInitScript(([phone, software]) => {
+  await page.addInitScript(([phone, software, webgl]) => {
+    [window.formats, window.bitmaps] = [{}, 0];
+    if (webgl) return delete Navigator.prototype.gpu;
     const { values } = GPUSupportedFeatures.prototype;
     const hidden = "texture-compression-bc";
     if (phone) GPUSupportedFeatures.prototype.values = function () {
@@ -71,20 +77,18 @@ for (const file of files) {
     };
     // Software renderers get no compressed textures, so this one claims to be a graphics card.
     if (!software) Object.defineProperty(GPUAdapterInfo.prototype, "isFallbackAdapter", { get: () => false });
-    window.formats = {};
     const { createTexture } = GPUDevice.prototype;
     GPUDevice.prototype.createTexture = function (settings) {
       const kind = settings.format.split("-")[0];
       window.formats[kind] = (window.formats[kind] ?? 0) + 1;
       return createTexture.call(this, settings);
     };
-    window.bitmaps = 0;
     const { copyExternalImageToTexture } = GPUQueue.prototype;
     GPUQueue.prototype.copyExternalImageToTexture = function (...settings) {
       window.bitmaps++;
       return copyExternalImageToTexture.apply(this, settings);
     };
-  }, [phone, software]);
+  }, [phone, software, webgl]);
   try {
     await page.goto(pathToFileURL(join(here, "../dist/demo.html")).href);
     await page.waitForFunction(() => "ready" in document.body.dataset, null, { timeout: 20000 });
@@ -128,7 +132,7 @@ for (const file of files) {
     assert.ok(changed > 100, `only ${changed} of ${pixels.length / 4} pixels changed: the avatar is missing`);
     if (hasImages(file)) {
       const sent = await page.evaluate(() => window.bitmaps);
-      if (phone || software) assert.ok(started.length > 0, "no web worker prepared images");
+      if (phone || software || webgl) assert.ok(started.length > 0, "no web worker prepared images");
       else assert.ok(sent > 0, "the graphics card prepared no images");
     }
     assert.deepEqual(problems, []);

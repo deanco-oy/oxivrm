@@ -16,7 +16,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [features]
-default = ["astc", "convert", "layers", "limbs", "lines", "lipsync", "props", "record", "swing", "touch"]
+default = ["astc", "convert", "layers", "limbs", "lines", "lipsync", "props", "record", "swing", "touch", "webgpu"]
 # Reads FBX, BVH, glTF and VMD animations, besides VRMA.
 convert = ["dep:oxivrm-convert"]
 # What a page draws itself, behind and in front of the avatars.
@@ -37,6 +37,9 @@ swing = []
 touch = []
 # Compressed textures on phones and tablets.
 astc = ["oxivrm-wgpu/astc"]
+# What draws. build.mjs makes a file for each of them, because each browser needs only one.
+webgpu = ["oxivrm-wgpu/webgpu"]
+webgl = ["oxivrm-wgpu/webgl"]
 
 # Empty on other targets, so that the whole workspace can be built and tested as usual.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
@@ -44,11 +47,11 @@ js-sys = "0.3"
 oxivrm = { path = "../oxivrm", default-features = false }
 oxivrm-convert = { path = "../oxivrm-convert", optional = true }
 oxivrm-lipsync = { path = "../oxivrm-lipsync", optional = true }
-oxivrm-wgpu = { path = "../oxivrm-wgpu", default-features = false, features = ["webgpu"] }
+oxivrm-wgpu = { path = "../oxivrm-wgpu", default-features = false }
 serde_json = { version = "1", optional = true }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["HtmlCanvasElement", "ImageBitmap", "console"] }
+web-sys = { version = "0.3", features = ["HtmlCanvasElement", "Event", "EventTarget", "ImageBitmap", "console"] }
 
 [lints.rust]
 missing_docs = "warn"

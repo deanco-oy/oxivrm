@@ -107,13 +107,14 @@ rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version 0.2.131           # the version of wasm-bindgen in Cargo.lock
 npm install
 npm run build                                              # writes dist/ and prints the sizes
-npm test                                                   # opens the sample avatars in Chrome and tries every part
+npm test                                                   # opens the sample avatars in Chrome and tries all parts, twice
 ```
 
 `dist/demo.html` is a viewer in a single file. Open it with a double click and drop an avatar on it.
 
-The download is 535 KB with Brotli. A page that needs less can leave parts out: `node build.mjs --features=limbs,props`
-builds only the ones it names, and `--features=` none, which makes 340 KB.
+The download is 550 KB with Brotli, or 1.1 MB in browsers without WebGPU, which get the folder `webgl` instead. A page
+that needs less can leave parts out: `node build.mjs --features=limbs,props` builds only the ones it names, and
+`--features=` none, which makes 360 KB.
 
 | Feature | Adds | Size |
 | --- | --- | --- |
@@ -126,6 +127,7 @@ builds only the ones it names, and `--features=` none, which makes 340 KB.
 | `record` | making, recording and saving animations | 8 KB |
 | `lines` | `showPhysics`, which draws how hair and clothes swing | 5 KB |
 | `swing` | settings for hair and clothes, `holdStrand` and `push` | 2 KB |
+| `webgl` | the folder `webgl`, for browsers without WebGPU | nothing for the others |
 | `layers` | `setLayers`, for your own drawing in the same picture | 1 KB |
 
 The page that takes dropped files is only in `demo/`, and is not part of the library.
@@ -135,7 +137,12 @@ build stops if a library has a license that is not known to fit.
 
 ## Good to know
 
-- It needs WebGPU, which not every browser and computer has. `createViewer` fails without it, so show a message.
+- It draws with WebGPU. Browsers without it get another file, which draws with WebGL 2. The other browsers never
+  download it. `viewer.graphics` tells which one it is. If a browser has neither, `createViewer` fails, so show a
+  message.
+- With WebGL 2 the picture is nearly the same. Cut-out parts of props have harder edges, and avatars far from the others
+  miss the shadows of furniture. Textures may take more memory, `setLayers` fails, and the page pauses for a moment when
+  the first avatar appears. `createViewer(canvas, { graphics: "webgl" })` shows how a page looks there.
 - It was only tested in Chrome and Edge on computers. Phones, Firefox and Safari are not tested.
 - Serve the files with gzip or Brotli. The core shrinks to a third.
 - The browser reads the images and the graphics card compresses them. On phones, web workers do it, so that the page

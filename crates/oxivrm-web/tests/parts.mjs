@@ -1,7 +1,7 @@
 // Uses every part of dist/ from a page in a real Chrome: rooms and things to hold, layered
 // animations, recording, feet and hands, clicks, lip sync, light, first person, and what happens when
-// the graphics card is reset. `node tests/parts.mjs [--pictures folder]`. Needs a build with every
-// feature. CHROME is the path of the browser.
+// the graphics card is reset. `node tests/parts.mjs [--pictures folder] [--webgl]`. Needs a build with
+// every feature. With --webgl, there is no graphics card for WebGPU. CHROME is the path of the browser.
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -14,6 +14,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const at = process.argv.indexOf("--pictures");
 const pictures = at < 0 ? undefined : process.argv[at + 1];
 if (pictures) mkdirSync(pictures, { recursive: true });
+const webgl = process.argv.includes("--webgl");
 
 /** A .glb file with boxes: a name, the middle and the size of each. The last one goes up and down. */
 function boxes(parts, lamp) {
@@ -121,7 +122,9 @@ args.push("--disable-features=LocalNetworkAccessChecks");
 const browser = await chromium.launch({ executablePath: process.env.CHROME ?? "/usr/bin/google-chrome", args });
 const page = await browser.newPage();
 const problems = [];
-page.on("console", (m) => ["error", "warning"].includes(m.type()) && problems.push(m.text()));
+/** What the browser may say without anything being wrong. */
+let harmless = /GPU stall due to ReadPixels/;
+page.on("console", (m) => ["error", "warning"].includes(m.type()) && !harmless.test(m.text()) && problems.push(m.text()));
 page.on("pageerror", (e) => problems.push(e.message));
 await page.route("**", (route) => {
   const { pathname, port: asked } = new URL(route.request().url());
@@ -131,10 +134,19 @@ await page.route("**", (route) => {
   route.fulfill({ contentType: kinds[pathname.split(".").pop()], body: readFileSync(join(here, "..", pathname)) });
 });
 await page.goto("http://localhost/");
-await page.evaluate(async () => {
+await page.evaluate(async (webgl) => {
+  window.webgl = webgl;
   const { requestDevice } = GPUAdapter.prototype;
   GPUAdapter.prototype.requestDevice = async function (...args) {
     return (window.device = await requestDevice.apply(this, args));
+  };
+  if (webgl) GPU.prototype.requestAdapter = async () => null;
+  /** Takes the graphics card away, as browsers do. */
+  window.reset = () => {
+    if (!webgl) return device.destroy();
+    const context = canvas.getContext("webgl2").getExtension("WEBGL_lose_context");
+    context.loseContext();
+    setTimeout(() => context.restoreContext(), 200);
   };
   window.oxivrm = await import("/dist/index.js");
   window.canvas = document.getElementById("canvas");
@@ -163,7 +175,7 @@ await page.evaluate(async () => {
     }
     return count;
   };
-});
+}, webgl);
 
 let failed = 0;
 /** `inPage` returns what to compare with `expected`, or what `check` looks at. */
@@ -207,7 +219,7 @@ await test(
 await test(
   "the browser reads JPEG and WebP images, also transparent ones",
   async () => {
-    const { prepare } = await import("/dist/image.js");
+    const { prepare } = await import(webgl ? "/dist/webgl/image.js" : "/dist/image.js");
     const found = {};
     for (const [type, alpha, turned] of [["jpeg", 1], ["jpeg", 1, "turned"], ["webp", 1], ["webp", 0.5]]) {
       const drawn = new OffscreenCanvas(64, 32);
@@ -467,6 +479,10 @@ await test(
 await test(
   "a page draws behind and in front of the avatar",
   () => {
+    if (webgl) {
+      viewer.setLayers();
+      try { viewer.setLayers({}); } catch (error) { return { refused: error.message, graphics: viewer.graphics }; }
+    }
     const before = look();
     let made;
     /** Fills a part of the picture, at a distance where the avatar is or in front of it. */
@@ -529,7 +545,8 @@ await test(
     viewer.setLayers();
     return { ...found, asked, off: changes(before, look()) };
   },
-  ({ behind, frontButFar, both, message, asked, off }) => {
+  ({ behind, frontButFar, both, message, asked, off, refused, graphics }) => {
+    if (webgl) return assert.ok(graphics === "webgl" && refused.includes("need WebGPU"));
     assert.ok(behind[0] > 500 && behind[1] === 0 && Math.abs(behind[0] - frontButFar[0]) < 100);
     assert.ok(both[1] > behind[0] && both[0] < behind[0]);
     assert.deepEqual([message, asked, off], ["mine", 3, 0]);
@@ -767,6 +784,8 @@ await test(
   port,
 );
 
+// With WebGL, what was on the graphics card before a reset is still freed and filled for a moment.
+if (webgl) harmless = /object does not belong to this context|no texture bound to target|GPU stall due to ReadPixels/;
 await test(
   "everything comes back after the graphics card was reset",
   async () => {
@@ -783,9 +802,9 @@ await test(
     run(30);
     const before = look();
     const devices = new Set();
-    viewer.setLayers({ front: (layer) => devices.add(layer.device) });
+    if (!webgl) viewer.setLayers({ front: (layer) => devices.add(layer.device) });
     look();
-    device.destroy();
+    reset();
     await recovered(() => !visible());
     const back = await recovered(visible);
     const same = changes(before, look("reset"));
@@ -793,7 +812,7 @@ await test(
     // Also in the middle of loading.
     const loading = viewer.load("/avatar.vrm");
     await new Promise((resolve) => setTimeout(resolve, 60));
-    device.destroy();
+    reset();
     let other;
     loading.then((loaded) => (other = loaded));
     const loaded = (await recovered(() => other && visible())) !== false;
@@ -803,7 +822,7 @@ await test(
     other.free();
     return { back, devices: devices.size, same, loaded, two, removed: changes(before, look()) };
   },
-  (found) => assert.ok(found.back && found.devices === 2 && found.same < 30 && found.loaded && found.two > 200 && found.removed < 30),
+  (found) => assert.ok(found.back && found.devices === (webgl ? 0 : 2) && found.same < 30 && found.loaded && found.two > 200 && found.removed < 30),
 );
 
 // Last, because it makes viewers of its own, with other devices than the tests above use.
@@ -837,7 +856,8 @@ await test(
     return found;
   },
   (found) => {
-    assert.equal(found.gpu[0], true);
+    // With WebGL the graphics card cannot do that.
+    assert.equal(found.gpu[0], !webgl);
     assert.deepEqual(found.workers, [false, found.gpu[1]]);
     assert.equal(found.mine, "mine cannot prepare images");
   },

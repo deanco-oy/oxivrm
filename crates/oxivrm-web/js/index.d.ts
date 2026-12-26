@@ -27,9 +27,22 @@ export interface Options {
    * Web workers do without that, and take one to two seconds longer for such an avatar.
    */
   images?: "gpu" | "workers";
+  // #if webgl
+  /**
+   * WebGPU, or WebGL 2 where that is missing. All viewers of a page use the same, and the first
+   * call decides, also one of `loadMotion`. "webgl" is for trying out how it looks.
+   */
+  graphics?: "webgpu" | "webgl";
+  /** Where the files for browsers without WebGPU are. By default in the folder `webgl`. */
+  webgl?: { wasm?: string | URL | ArrayBuffer | Uint8Array; worker?: string | URL };
+  // #endif
 }
 
+// #if webgl
+/** Prepares a canvas. Fails if the browser or the computer has neither WebGPU nor WebGL 2. */
+// #else
 /** Prepares a canvas. Fails if the browser or the computer has no WebGPU. */
+// #endif
 export function createViewer(canvas: HTMLCanvasElement, options?: Options): Promise<Viewer>;
 
 /** Reads an animation: VRMA, FBX, BVH, glTF or VMD. */
@@ -239,12 +252,17 @@ declare module "./oxivrm_core.js" {
     /** Stops showing an avatar. Its memory is freed once its `free()` was called too. */
     remove(shown: Avatar): void;
     // #endif
+    /** What it draws with. */
+    readonly graphics: "webgpu" | "webgl";
     /** Changes the light to a mood, or to one of your own, over `seconds`. */
     setLighting(light: Mood | Light, seconds?: number): void;
     // #if layers
     /**
      * Calls the page for its own drawing in every frame, behind and in front of the avatars.
      * Without `layers`, it stops.
+     // #if webgl
+     * Fails in browsers without WebGPU: `Viewer.graphics` tells.
+     // #endif
      */
     setLayers(layers?: Layers): void;
     // #endif

@@ -65,11 +65,47 @@ pub struct Gpu {
     config: wgpu::SurfaceConfiguration,
     renderer: Renderer,
     lost: Arc<AtomicBool>,
+    #[cfg(feature = "webgl")]
+    _watch: Watch,
+}
+
+/// If both are built in, WebGL is there to be tried.
+const IS_WEBGL: bool = cfg!(feature = "webgl");
+const NAME: &str = if IS_WEBGL { "WebGL 2" } else { "WebGPU" };
+
+/// Notices when a canvas loses the graphics card. With WebGL only the canvas says so.
+#[cfg(feature = "webgl")]
+struct Watch {
+    canvas: HtmlCanvasElement,
+    listener: Closure<dyn Fn(web_sys::Event)>,
+}
+
+#[cfg(feature = "webgl")]
+impl Watch {
+    const EVENT: &str = "webglcontextlost";
+
+    fn new(canvas: HtmlCanvasElement, lost: Arc<AtomicBool>) -> Self {
+        let listener = Closure::new(move |event: web_sys::Event| {
+            // Otherwise the browser never gives it back.
+            event.prevent_default();
+            lost.store(true, Ordering::Relaxed);
+        });
+        let _ = canvas.add_event_listener_with_callback(Self::EVENT, listener.as_ref().unchecked_ref());
+        Self { canvas, listener }
+    }
+}
+
+#[cfg(feature = "webgl")]
+impl Drop for Watch {
+    fn drop(&mut self) {
+        let listener = self.listener.as_ref().unchecked_ref();
+        let _ = self.canvas.remove_event_listener_with_callback(Self::EVENT, listener);
+    }
 }
 
 #[wasm_bindgen]
 impl Gpu {
-    /// Fails if the browser or the computer has no WebGPU.
+    /// Fails if the browser or the computer cannot draw this way.
     pub async fn open(canvas: HtmlCanvasElement, quality: Option<String>) -> Result<Gpu, JsError> {
         let quality = match quality.as_deref() {
             None | Some("medium") => Quality::Medium,
@@ -78,17 +114,18 @@ impl Gpu {
             Some(other) => return Err(error(format!("{other} is not a quality"))),
         };
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::BROWSER_WEBGPU,
+            backends: if IS_WEBGL { wgpu::Backends::GL } else { wgpu::Backends::BROWSER_WEBGPU },
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
         let surface = instance.create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone())).map_err(error)?;
         let options =
             wgpu::RequestAdapterOptions { compatible_surface: Some(&surface), ..Default::default() };
         let adapter = instance.request_adapter(&options).await;
-        let adapter = adapter.map_err(|_| error("this browser or computer has no WebGPU"))?;
+        let adapter = adapter.map_err(|_| error(format!("this browser or computer has no {NAME}")))?;
         let device = oxivrm_wgpu::device_descriptor(&adapter);
         let (device, queue) = adapter.request_device(&device).await.map_err(error)?;
-        let is_real = adapter.get_info().device_type != wgpu::DeviceType::Cpu;
+        // WebGL has no compute shaders, which work on images.
+        let is_real = !IS_WEBGL && adapter.get_info().device_type != wgpu::DeviceType::Cpu;
         let lost = Arc::new(AtomicBool::new(false));
         device.set_device_lost_callback({
             let lost = lost.clone();
@@ -96,9 +133,23 @@ impl Gpu {
         });
         let config = surface.get_default_config(&adapter, canvas.width().max(1), canvas.height().max(1));
         let mut config = config.ok_or_else(|| error("the GPU cannot draw to this canvas"))?;
-        config.alpha_mode = wgpu::CompositeAlphaMode::PreMultiplied;
+        if !IS_WEBGL {
+            config.alpha_mode = wgpu::CompositeAlphaMode::PreMultiplied;
+        }
         let renderer = Renderer::new(&device, &queue, config.format, quality);
-        Ok(Self { device, queue, is_real, surface, config, renderer, lost })
+        #[cfg(feature = "webgl")]
+        let watch = Watch::new(canvas, lost.clone());
+        Ok(Self {
+            device,
+            queue,
+            is_real,
+            surface,
+            config,
+            renderer,
+            lost,
+            #[cfg(feature = "webgl")]
+            _watch: watch,
+        })
     }
 }
 
@@ -189,6 +240,12 @@ impl Viewer {
         let vrm = Vrm::from_gltf(&gltf).map_err(error)?;
         let loader = self.gpu.renderer.loader(&self.gpu.device, &self.gpu.queue);
         Ok(Loading::avatar(gltf, vrm, loader, &self.gpu, extras, touch))
+    }
+
+    /// `Viewer.graphics` in index.d.ts.
+    #[wasm_bindgen(getter, skip_typescript)]
+    pub fn graphics(&self) -> String {
+        if IS_WEBGL { "webgl".into() } else { "webgpu".into() }
     }
 
     /// Makes the pipelines that show an avatar, and throws them away. `makeAtOnce` in index.js

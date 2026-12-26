@@ -1,38 +1,94 @@
 // build.mjs leaves out what stands between `#if` and `#endif` without that feature of Cargo.toml.
-import { prepare, readBitmap } from "./image.js";
-import init, { Avatar, Gpu, Motion, Viewer } from "./oxivrm_core.js";
+import * as image from "./image.js";
+import * as webgpu from "./oxivrm_core.js";
+
+// They change in browsers without WebGPU, which use another build of the core.
+let { default: init, Gpu } = webgpu;
+let { prepare, readBitmap } = image;
+export let { Avatar, Motion, Viewer } = webgpu;
 // #if props
-import { Prop } from "./oxivrm_core.js";
-export { Prop };
+export let { Prop } = webgpu;
 // #endif
 // #if lipsync
-import { Speech } from "./oxivrm_core.js";
-export { Speech };
+export let { Speech } = webgpu;
 // #endif
-
-export { Avatar, Motion, Viewer };
 
 /** @type {Promise<WebAssembly.Module> | undefined} */
 let core;
 let workerUrl = new URL("./worker.js", import.meta.url);
 
-async function compile(source) {
+async function compile(source, signal) {
   if (source instanceof ArrayBuffer || ArrayBuffer.isView(source)) return WebAssembly.compile(source);
-  const response = await fetch(source);
+  const response = await fetch(source, { signal });
   if (!response.ok) throw new Error(`${response.url} cannot be loaded: ${response.status}`);
   // Servers that call it something else than application/wasm do not get streaming.
   const streams = response.headers.get("content-type")?.startsWith("application/wasm");
   return streams ? WebAssembly.compileStreaming(response) : WebAssembly.compile(await response.arrayBuffer());
 }
 
+/** Compiles the core that fits the browser. All of a page uses the same. */
+function choose(options) {
+  if (options.worker) workerUrl = options.worker;
+  const stop = new AbortController();
+  const usual = () => compile(options.wasm ?? new URL("./oxivrm_core_bg.wasm", import.meta.url), stop.signal);
+  // #if webgl
+  const { graphics, webgl = {} } = options;
+  const instead = async () => {
+    stop.abort();
+    await useWebgl();
+    workerUrl = webgl.worker ?? new URL("./webgl/worker.js", import.meta.url);
+    return compile(webgl.wasm ?? new URL("./webgl/oxivrm_core_bg.wasm", import.meta.url));
+  };
+  if (graphics === "webgl" || (!navigator.gpu && !graphics)) return instead();
+  if (!graphics) {
+    // Some browsers know WebGPU but have no graphics card for it. Do not wait for the answer.
+    const compiled = usual();
+    compiled.catch(() => {});
+    const adapter = navigator.gpu.requestAdapter().catch(() => null);
+    return adapter.then((adapter) => (adapter ? compiled : instead()));
+  }
+  // #endif
+  return usual();
+}
+// #if webgl
+
+/** Whether everything is drawn with WebGL 2. */
+let isWebgl = false;
+
+async function useWebgl() {
+  const [other, images] = await Promise.all([import("./webgl/oxivrm_core.js"), import("./webgl/image.js")]);
+  if (isWebgl) return;
+  isWebgl = true;
+  // #if layers
+  other.Viewer.prototype.setLayers = (layers) => {
+    if (layers) throw new Error("own layers need WebGPU, which this browser does not have");
+  };
+  // #endif
+  // What this file adds to the classes.
+  for (const [from, to] of [[Viewer, other.Viewer], [Avatar, other.Avatar], [Motion, other.Motion]]) {
+    for (const [name, value] of Object.entries(Object.getOwnPropertyDescriptors(from.prototype))) {
+      if (!Object.hasOwn(to.prototype, name)) Object.defineProperty(to.prototype, name, value);
+    }
+  }
+  ({ default: init, Gpu, Avatar, Motion, Viewer } = other);
+  // #if props
+  ({ Prop } = other);
+  // #endif
+  // #if lipsync
+  ({ Speech } = other);
+  // #endif
+  ({ prepare, readBitmap } = images);
+}
+// #endif
+
 async function start(options) {
   if (!core) {
-    if (options.worker) workerUrl = options.worker;
-    core = compile(options.wasm ?? new URL("./oxivrm_core_bg.wasm", import.meta.url));
+    const chosen = (core = choose(options));
     // A later try may work.
-    core.catch(() => (core = undefined));
+    chosen.catch(() => (core = undefined));
   }
-  await init({ module_or_path: await core });
+  const module = await core;
+  await init({ module_or_path: module });
 }
 
 /**
@@ -42,10 +98,17 @@ async function start(options) {
 const viewers = new WeakMap();
 
 export async function createViewer(canvas, options = {}) {
-  if (!navigator.gpu) throw new Error("this browser has no WebGPU");
   const { images = "gpu" } = options;
   if (images !== "gpu" && images !== "workers") throw new Error(`${images} cannot prepare images`);
+  // #if webgl
   await start(options);
+  if (options.graphics && isWebgl !== (options.graphics === "webgl")) {
+    throw new Error(`this page already draws with ${isWebgl ? "WebGL" : "WebGPU"}`);
+  }
+  // #else
+  if (!navigator.gpu) throw new Error("this browser has no WebGPU");
+  await start(options);
+  // #endif
   const viewer = new Viewer(canvas, await Gpu.open(canvas, options.quality));
   viewers.set(viewer, { canvas, quality: options.quality, images, sources: new Map(), resets: 0 });
   makeAtOnce(viewer);
@@ -108,8 +171,8 @@ const pause = () =>
     port2.postMessage(0);
   });
 
-/** Not every browser tells. */
-const deviceOf = (viewer) => viewers.get(viewer).canvas.getContext("webgpu").getConfiguration?.()?.device;
+/** Not every browser tells, and with WebGL there is none. */
+const deviceOf = (viewer) => viewers.get(viewer).canvas.getContext("webgpu")?.getConfiguration?.()?.device;
 
 /** By graphics card: the pipelines that are ready, and when those that images need are. */
 const pipelines = new WeakMap();
@@ -324,6 +387,15 @@ Viewer.prototype.remove = function (shown) {
   this.drop(shown.key);
 };
 
+// #if webgl
+
+/** With WebGL the canvas says when the graphics card can be used again. */
+async function contextIsBack(canvas) {
+  if (!isWebgl || !canvas.getContext("webgl2")?.isContextLost()) return;
+  await new Promise((resolve) => canvas.addEventListener("webglcontextrestored", resolve, { once: true }));
+}
+// #endif
+
 /** Connects to the graphics card again, and sends it every avatar and prop again. */
 function recover(viewer) {
   const known = viewers.get(viewer);
@@ -332,6 +404,9 @@ function recover(viewer) {
     for (const wait of [0, 1, 3, 10, 30]) {
       await new Promise((resolve) => setTimeout(resolve, wait * 1000));
       try {
+        // #if webgl
+        await contextIsBack(known.canvas);
+        // #endif
         viewer.replaceGpu(await Gpu.open(known.canvas, known.quality));
         makeAtOnce(viewer);
         known.resets++;
