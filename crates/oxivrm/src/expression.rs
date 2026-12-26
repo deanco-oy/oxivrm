@@ -52,7 +52,7 @@ impl AsRef<str> for Preset {
 }
 
 /// What an expression does to lip sync, blinking or gaze while it is active.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum Override {
     /// Leaves them alone.
     #[default]
@@ -61,6 +61,20 @@ pub enum Override {
     Block,
     /// Fades them out as the expression fades in.
     Blend,
+    /// Like `Blend`, but takes away only this part, from 0 to 1. With 0.3, a
+    /// blink under the full expression still closes the eyes by 70%.
+    ///
+    /// Files cannot say this, so set it yourself:
+    ///
+    /// ```no_run
+    /// use oxivrm::{Override, Preset};
+    ///
+    /// # let mut avatar = oxivrm::Vrm::from_slice(&[]).unwrap();
+    /// if let Some(angry) = avatar.expressions.get_mut(Preset::Angry) {
+    ///     angry.override_blink = Override::Partly(0.3);
+    /// }
+    /// ```
+    Partly(f32),
 }
 
 /// Expressions that others can override as a group.
@@ -525,6 +539,7 @@ impl Expressions {
                     Override::None => 0.0,
                     Override::Block => f32::from(snapped(i) > 0.0),
                     Override::Blend => snapped(i),
+                    Override::Partly(part) => snapped(i) * part.clamp(0.0, 1.0),
                 }
             });
             (1.0 - suppressed.sum::<f32>()).max(0.0)

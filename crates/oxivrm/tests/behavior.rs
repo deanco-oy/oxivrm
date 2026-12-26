@@ -133,6 +133,21 @@ fn binary_expressions_follow_the_specification() {
 }
 
 #[test]
+fn a_face_can_take_away_a_part_of_blinks() {
+    let Some(mut vrm) = load(SAMPLE_A) else { return };
+    let faces = &mut vrm.expressions;
+    let angry = faces.get_mut(Preset::Angry).unwrap();
+    (angry.is_binary, angry.override_blink) = (false, Override::Partly(0.3));
+    faces.set(Preset::Blink, 1.0);
+    for (angry, expected) in [(0.0, 1.0), (0.5, 0.85), (1.0, 0.7)] {
+        faces.set(Preset::Angry, angry);
+        let blink = faces.list().iter().position(|e| e.name == "blink").unwrap();
+        let weight = faces.effective_weights()[blink];
+        assert!((weight - expected).abs() < 1e-6, "{weight} at {angry}");
+    }
+}
+
+#[test]
 fn layers_crossfade_and_let_go() {
     let (Some(mut vrm), Some(motion)) = (load(SAMPLE_C), avatar(MOTION)) else { return };
     let motion = Arc::new(Animation::from_slice(&motion).unwrap());
