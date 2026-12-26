@@ -61,6 +61,7 @@ walk.extras = { steps: [0.2, 0.7] };                       // your notes, saved 
 if (avatar.events.some(({ kind }) => kind === "ended")) next();
 
 viewer.setStyle({ bodyShadow: true, film: 1 });            // or headShadows: false, for faces without shadows of hair
+viewer.setStyle({ from: "web" });                          // the look of the usual web libraries, with their light values
 
 canvas.onclick = ({ offsetX, offsetY }) => viewer.pick(avatar, offsetX, offsetY)?.bone; // "head"
 

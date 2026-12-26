@@ -289,6 +289,10 @@ pub struct Style {
     /// `protect_highlights`. It is the ACES curve as fitted by Stephen Hill, made
     /// brighter as is common on the web, and 1 is its normal exposure. It changes all colors of avatars and props.
     pub film: Option<f32>,
+    /// Whether [`Lighting`] is in the units of physically based renderers: white light shows
+    /// textures in their own colors at a brightness of π instead of 1. Applies to all lights, but
+    /// not to the rim light. The moods get dark with it.
+    pub physical_lights: bool,
 }
 
 impl Style {
@@ -305,7 +309,12 @@ impl Style {
         outline_pixels: (0.0, f32::MAX),
         protect_highlights: false,
         film: None,
+        physical_lights: false,
     };
+    /// For apps that show avatars with the usual web libraries and should keep their look. Copy the
+    /// lights with their numbers, and set [`Glow::strength`] to 0. If the app has an ACES film curve,
+    /// its exposure goes into `film`. If it has shadows, turn on `shadows`.
+    pub const WEB: Self = Self { physical_lights: true, ..Self::PLAIN };
 }
 
 impl Default for Style {
@@ -322,6 +331,7 @@ impl Default for Style {
             outline_pixels: (0.5, 4.0),
             protect_highlights: true,
             film: None,
+            physical_lights: false,
         }
     }
 }

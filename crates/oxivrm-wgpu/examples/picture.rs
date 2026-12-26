@@ -9,7 +9,7 @@ use std::error::Error;
 
 use oxivrm::{
     Bone, Gltf, PhysicsView, Vrm,
-    glam::{EulerRot, Quat, Vec3},
+    glam::{EulerRot, Mat4, Quat, Vec3},
 };
 use oxivrm_wgpu::{
     Avatar, Background, Camera, Glow, Light, Lighting, Quality, Renderer, RimLight, Scene, Style,
@@ -54,7 +54,11 @@ fn scene(shot: &Value) -> Scene {
     let mut camera = Camera::look_at(target + turn * Vec3::Z * number(&shot["dist"], 1.6), target);
     camera.fov = number(&shot["fov"], 30.0).to_radians();
     camera.orthographic = shot["height"].as_f64().map(|height| height as f32);
-    let mut style = if shot["plain"] == true { Style::PLAIN } else { Style::default() };
+    let mut style = match () {
+        _ if shot["web"] == true => Style::WEB,
+        _ if shot["plain"] == true => Style::PLAIN,
+        _ => Style::default(),
+    };
     style.shadows = shot["shadow"].as_bool().unwrap_or(style.shadows);
     style.head_shadows = shot["head_shadows"].as_bool().unwrap_or(true);
     if shot["body_shadow"] == true {
@@ -105,6 +109,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         avatar.warnings.iter().chain(&vrm.warnings).for_each(|w| eprintln!("warning: {w}"));
         let size = (number(&shot["w"], 640.0) as u32, number(&shot["h"], 640.0) as u32);
         let mut scene = scene(shot);
+        // Avatars differ in height, so "at" names a bone to look at instead of a "target".
+        if let Some(bone) = shot["at"].as_str().and_then(Bone::from_name)
+            && let Some((place, _)) = vrm.humanoid.world(&vrm.nodes, bone)
+        {
+            scene.camera.view *=
+                Mat4::from_translation(Vec3::from(three(&shot["target"], [0.0, 1.3, 0.0])) - place);
+        }
         // "own" leaves the head out, as the avatar sees itself, and "eyes" also looks from there.
         scene.first_person = (shot["own"] == true || shot["eyes"] == true).then_some(0);
         if shot["eyes"] == true {

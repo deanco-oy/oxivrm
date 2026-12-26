@@ -76,6 +76,7 @@ pub(crate) fn restyle(value: &JsValue, style: &mut Style, glow: &mut Glow) -> Re
         None => {}
         Some("default") => (*style, *glow) = (Style::default(), Glow::default()),
         Some("plain") => (*style, *glow) = (Style::PLAIN, Glow { strength: 0.0, ..Glow::default() }),
+        Some("web") => (*style, *glow) = (Style::WEB, Glow { strength: 0.0, ..Glow::default() }),
         Some(other) => return Err(error(format!("{other} is not a style"))),
     }
     let flags = [
@@ -84,6 +85,7 @@ pub(crate) fn restyle(value: &JsValue, style: &mut Style, glow: &mut Glow) -> Re
         ("headShadows", &mut style.head_shadows),
         ("lampShadows", &mut style.lamp_shadows),
         ("protectHighlights", &mut style.protect_highlights),
+        ("physicalLights", &mut style.physical_lights),
     ];
     for (key, part) in flags {
         *part = flag(key).unwrap_or(*part);

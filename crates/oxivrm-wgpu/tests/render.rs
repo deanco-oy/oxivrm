@@ -926,6 +926,23 @@ fn body_shadows_leave_the_head_alone() {
 }
 
 #[test]
+fn lights_can_be_in_physical_units() {
+    let Some(mut s) = setup(Quality::Low) else { return };
+    let (_, avatar) = s.avatar(&box_with(toon([0.9, 0.5, 0.4, 1.0], json!({}))));
+    let mut scene = front();
+    let lamp = |k: f32| Light::Point { position: Vec3::Z * 3.0, color: [0.4 * k, 0.2 * k, 0.0] };
+    scene.lighting.lights = vec![lamp(1.0)];
+    let plain = s.draw(&scene, &[&avatar]);
+    let times = |color: [f32; 3]| color.map(|c| c * std::f32::consts::PI);
+    let lighting = &mut scene.lighting;
+    (lighting.color, lighting.sky) = (times(lighting.color), times(lighting.sky));
+    (lighting.ground, lighting.lights) = (times(lighting.ground), vec![lamp(std::f32::consts::PI)]);
+    scene.style = Style::WEB;
+    let web = s.draw(&scene, &[&avatar]);
+    assert!(plain.iter().flatten().zip(web.iter().flatten()).all(|(a, b)| a.abs_diff(*b) <= 1));
+}
+
+#[test]
 fn the_film_curve_is_the_fitted_aces_curve() {
     let Some(mut s) = setup(Quality::Low) else { return };
     let (_, avatar) = s.avatar(&box_with(toon([1.0; 4], json!({}))));

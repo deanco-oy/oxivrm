@@ -138,8 +138,11 @@ export interface Light {
 
 /** How avatars are drawn. What is left out stays as it is. */
 export interface Style {
-  /** Starts from the usual style, or from plain MToon as other viewers draw it. */
-  from?: "default" | "plain";
+  /**
+   * Starts from the usual style, or from plain MToon as other viewers draw it. "web" is plain with
+   * `physicalLights`: with the lights of an app that uses the usual web libraries, avatars look as they do there.
+   */
+  from?: "default" | "plain" | "web";
   /** Gap-free outlines, crisp shadow edges, and light and rim light in the colors of the scene. */
   extras?: boolean;
   /** Whether the main light casts shadows. */
@@ -155,6 +158,8 @@ export interface Style {
   bodyShadow?: boolean | { color?: Color; softness?: number };
   /** More contrast, as in films, at this exposure. `true` is 1. Off by default. */
   film?: boolean | number;
+  /** Whether white light shows textures in their own colors at a brightness of π instead of 1, as in physically based renderers. */
+  physicalLights?: boolean;
   /** Lets bright colors keep their hue instead of turning white. `film` replaces it. */
   protectHighlights?: boolean;
   /** How much the shading on faces is calmed, from 0 to 1. */

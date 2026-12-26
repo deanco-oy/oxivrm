@@ -116,9 +116,12 @@ impl FrameUniform {
     ) -> Self {
         let (style, lighting) = (&scene.style, &scene.lighting);
         let rgb = |c: [f32; 3], w: f32| Vec4::new(c[0], c[1], c[2], w);
+        let unit = if style.physical_lights { std::f32::consts::FRAC_1_PI } else { 1.0 };
+        let light = |c: [f32; 3]| rgb(c.map(|c| c * unit), 0.0);
         let mut lights = [LightUniform::zeroed(); Lighting::MAX_LIGHTS];
-        for (slot, light) in lights.iter_mut().zip(&lighting.lights) {
-            *slot = LightUniform::new(light);
+        for (slot, lamp) in lights.iter_mut().zip(&lighting.lights) {
+            *slot = LightUniform::new(lamp);
+            slot.color = slot.color.truncate().map(|c| c * unit).extend(slot.color.w);
         }
         let flag = |on: bool| if on { 1.0 } else { 0.0 };
         Self {
@@ -136,9 +139,9 @@ impl FrameUniform {
                 scene.camera.orthographic.map_or(scene.camera.near, |_| DEPTH_RANGE),
             ),
             key_direction: lighting.direction.normalize_or(Vec3::Y).extend(0.0),
-            key_color: rgb(lighting.color, 0.0),
-            sky: rgb(lighting.sky, 0.0),
-            ground: rgb(lighting.ground, 0.0),
+            key_color: light(lighting.color),
+            sky: light(lighting.sky),
+            ground: light(lighting.ground),
             rim: rgb(lighting.rim.color, if on.1 { lighting.rim.width } else { 0.0 }),
             shadow: Vec4::new(
                 flag(on.0),
@@ -1434,6 +1437,23 @@ mod tests {
 
     fn made(renderer: &Renderer) -> usize {
         renderer.all().filter(|pipeline| pipeline.is_ready()).count()
+    }
+
+    #[test]
+    fn body_shadows_look_in_every_direction_first() {
+        let shader = include_str!("shaders/avatar.wgsl");
+        let start = shader.find("fn body_shadow_at").unwrap();
+        let first = &shader[start..start + shader[start..].find("if (lit <= 0.0").unwrap()];
+        let lists = first.split("wide * vec4f(").skip(1).map(|rest| rest.split(')').next().unwrap());
+        let lists: Vec<Vec<f32>> =
+            lists.map(|list| list.split(", ").map(|n| n.parse().unwrap()).collect()).collect();
+        let points = lists.chunks(2).flat_map(|xy| xy[0].iter().zip(&xy[1]));
+        let mut angles: Vec<f32> = points.map(|(x, y)| y.atan2(*x).to_degrees()).collect();
+        angles.sort_by(f32::total_cmp);
+        assert_eq!(angles.len(), 8);
+        // Otherwise shadows get steps where an edge passes between them.
+        angles.push(angles[0] + 360.0);
+        assert!(angles.windows(2).all(|pair| pair[1] - pair[0] < 60.0), "{angles:?}");
     }
 
     #[test]

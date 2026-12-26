@@ -31,6 +31,19 @@ switched off.
 - `style.film = Some(1.0)` replaces the default color curve with the ACES film curve, as fitted by Stephen Hill
   ([licenses]).
 
+If your avatars already look right in an app that uses the usual web libraries, start from `Style::WEB` with a glow of
+0. It draws them as those do, and takes the numbers of that app's lights as they are. An ACES curve there goes into
+`film`, with its exposure, and `shadows` turns shadows on.
+
+`Vrm::materials` can be changed at any time, for example to dye hair. The next `vrm.update` and `avatar.update` show it.
+Expressions that change colors still work on top.
+
+```rust
+for material in vrm.materials.iter_mut().filter(|material| material.name.contains("Hair")) {
+    material.color = [1.0, 0.4, 0.6, 1.0];
+}
+```
+
 To look through an avatar's eyes, use this as the scene of that one camera:
 
 ```rust

@@ -284,6 +284,14 @@ fn on_head(vrm: &Vrm, node: usize) -> bool {
     vrm.humanoid.node(Bone::Head).is_some_and(|head| vrm.nodes.is_ancestor(head, node))
 }
 
+/// How much a vertex is shaded as a part of the body, by how much it follows the head. The upper
+/// half of a neck mostly follows the head too, but should be as dark as the rest under the chin.
+/// So only what follows nothing else is all head, and the change is soft.
+fn body_share(on_head: f32) -> f32 {
+    let share = (on_head * 5.0 - 4.0).clamp(0.0, 1.0);
+    1.0 - share * share
+}
+
 /// The most bytes that a buffer of the meshes may take. Small files that use the same data again
 /// and again could fill all memory otherwise.
 pub(crate) fn most_bytes(gltf: &Gltf) -> usize {
@@ -1102,7 +1110,7 @@ impl Builder {
             let average = sums[place_of[i] as usize].normalize_or_zero();
             // The two sides of a thin sheet cancel out. Keep them apart.
             let normal = if average.dot(self.normals[i]) > 0.25 { average } else { self.normals[i] };
-            vertex.smooth_normal = pack_normal_and(normal.normalize_or(Vec3::Y), 1.0 - self.on_head[i]);
+            vertex.smooth_normal = pack_normal_and(normal.normalize_or(Vec3::Y), body_share(self.on_head[i]));
         }
     }
 
@@ -1852,6 +1860,13 @@ impl Avatar {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn necks_belong_to_the_body_up_to_the_chin() {
+        assert_eq!([0.0, 0.5, 0.8].map(body_share), [1.0; 3]);
+        assert_eq!(body_share(1.0), 0.0);
+        assert!((0.7..0.8).contains(&body_share(0.9)), "no edge below the chin");
+    }
 
     #[test]
     fn packed_weights_add_up() {

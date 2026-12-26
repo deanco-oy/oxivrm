@@ -110,7 +110,7 @@ struct VertexOut {
   @location(0) world: vec3f,
   @location(1) normal: vec3f,
   @location(2) uv: vec4f,
-  @location(3) body: f32, // 0 for the head and what hangs from it, 1 for the rest
+  @location(3) body: f32, // 0 for the head and what hangs from it, 1 for the rest, soft along the chin
 };
 
 fn has(flag: u32) -> bool { return (material.flags.x & flag) != 0u; }
@@ -350,16 +350,17 @@ fn body_shadow_at(world: vec3f, normal: vec3f) -> f32 {
   if (any(uv < vec2f(0.0)) || any(uv > vec2f(1.0))) { return far_shadow_at(world, normal); }
   let wide = radius / frame.shadow.z * frame.shadow.y;
   // The 32 points are spread evenly over a disk. Most of the body is fully lit
-  // or fully dark, and every fourth point is enough to see that.
-  var lit = four(uv, q.z, wide * vec4f(-0.159645, 0.349803, -0.503642, 0.634370), wide * vec4f(0.146248, -0.222515, 0.207894, -0.139462));
-  lit += four(uv, q.z, wide * vec4f(-0.738879, 0.812359, -0.850446, 0.849905), wide * vec4f(0.030551, 0.109307, -0.271323, 0.446696));
+  // or fully dark. The first 8 points go around the rim of the disk, where any edge
+  // that crosses it shows up.
+  var lit = four(uv, q.z, wide * vec4f(0.849905, -0.944037, 0.536604, -0.357895), wide * vec4f(0.446696, 0.248836, -0.834525, 0.855153));
+  lit += four(uv, q.z, wide * vec4f(-0.319400, 0.826105, 0.435028, -0.850446), wide * vec4f(-0.888036, -0.381674, 0.759194, -0.271323));
   if (lit <= 0.0 || lit >= 8.0) { return lit / 8.0; }
-  lit += four(uv, q.z, wide * vec4f(0.125000, 0.024436, 0.201222, -0.369267), wide * vec4f(0.000000, -0.278438, 0.262459, -0.065319));
-  lit += four(uv, q.z, wide * vec4f(-0.117003, -0.223135, 0.484115, 0.242790), wide * vec4f(0.435242, -0.429635, 0.176799, -0.518824));
-  lit += four(uv, q.z, wide * vec4f(0.179412, -0.540756, -0.387148, -0.089437), wide * vec4f(0.572002, -0.313382, 0.550674, -0.690200));
-  lit += four(uv, q.z, wide * vec4f(0.549070, 0.538958, -0.036063, -0.512814), wide * vec4f(0.462761, -0.536329, 0.779791, -0.614530));
-  lit += four(uv, q.z, wide * vec4f(-0.688314, 0.188092, 0.435028, 0.826105), wide * vec4f(0.478904, -0.836060, 0.759194, -0.381674));
-  lit += four(uv, q.z, wide * vec4f(-0.357895, -0.319400, -0.944037, 0.536604), wide * vec4f(0.855153, -0.888036, 0.248836, -0.834525));
+  lit += four(uv, q.z, wide * vec4f(-0.159645, 0.349803, -0.503642, 0.634370), wide * vec4f(0.146248, -0.222515, 0.207894, -0.139462));
+  lit += four(uv, q.z, wide * vec4f(-0.738879, 0.812359, 0.125000, 0.024436), wide * vec4f(0.030551, 0.109307, 0.000000, -0.278438));
+  lit += four(uv, q.z, wide * vec4f(0.201222, -0.369267, -0.117003, -0.223135), wide * vec4f(0.262459, -0.065319, 0.435242, -0.429635));
+  lit += four(uv, q.z, wide * vec4f(0.484115, 0.242790, 0.179412, -0.540756), wide * vec4f(0.176799, -0.518824, 0.572002, -0.313382));
+  lit += four(uv, q.z, wide * vec4f(-0.387148, -0.089437, 0.549070, 0.538958), wide * vec4f(0.550674, -0.690200, 0.462761, -0.536329));
+  lit += four(uv, q.z, wide * vec4f(-0.036063, -0.512814, -0.688314, 0.188092), wide * vec4f(0.779791, -0.614530, 0.478904, -0.836060));
   return lit / 32.0;
 }
 
@@ -512,7 +513,7 @@ fn shade(in: VertexOut, front: bool, outline: bool) -> vec4f {
   let ambient_even = 0.5 * (frame.ground.rgb + frame.sky.rgb);
   let shadowed = frame.shadow.x > 0.5 && !outline;
   // Looking for shadows from a point closer to the light skips what is in between.
-  let skipped = frame.style.w * (1.0 - in.body) * material.uv_motion.w;
+  let skipped = frame.style.w * smoothstep(0.0, 0.25, 1.0 - in.body) * material.uv_motion.w;
   let lifted = in.world + l * skipped;
 
   if (!has(TOON)) {
