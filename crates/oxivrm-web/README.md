@@ -51,6 +51,8 @@ viewer.run(canvas, beforeFrame, () => {                    // your own movement 
   avatar.adjustBone("head", ...nod(x, y, z, w));           // for this frame only
 });
 
+const [, y, , w] = avatar.worldRotation("head");           // where the face points in the last picture
+
 avatar.setSwing({ stiffness: 0.5, gravity: 0.2 }, "ribbon_L"); // a name from avatar.swingingBones, and all below it
 const { strand } = avatar.nearestStrand(x, y, z);          // then holdStrand every time the mouse moves, and dropStrand
 avatar.holdStrand(strand, x, y, z);

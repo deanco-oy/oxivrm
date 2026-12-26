@@ -307,10 +307,26 @@ await test(
       return { left, down: -up };
     };
     const settle = () => (run(150), turn());
+    /** How far something is turned to the left, in degrees. */
+    const degrees = ([, y, , w]) => (2 * Math.atan2(y, w) * 180) / Math.PI;
     const start = settle();
     avatar.lookToward(40, 0);
     const left = settle().left - start.left;
     look("look-left");
+    const head = degrees(avatar.worldRotation("head"));
+    const shares = ["neck", "head"].map((bone) => degrees(avatar.shownRotation(bone)));
+    const pose = degrees(avatar.boneRotation("head"));
+    avatar.place(0, 0, 0, Math.PI / 2);
+    look();
+    const placed = [avatar.worldRotation("head"), avatar.shownRotation("head"), avatar.shownRotation("hips")].map(degrees);
+    avatar.place(0, 0, 0);
+    // Where nothing comes on top, both say the same.
+    const before = avatar.boneRotation("leftUpperArm");
+    avatar.setBone("leftUpperArm", 0.1, 0.2, 0.3, 0.927);
+    look();
+    const [set, shown] = [avatar.boneRotation("leftUpperArm"), avatar.shownRotation("leftUpperArm")];
+    const apart = Math.max(...set.map((value, i) => Math.abs(value - shown[i])));
+    avatar.setBone("leftUpperArm", ...before);
     avatar.lookToward(-40, 0);
     const right = settle().left - start.left;
     avatar.lookToward(0, 30);
@@ -323,9 +339,16 @@ await test(
     avatar.setFollow({});
     avatar.lookFreely();
     settle();
-    return { left, right, down, little, still };
+    return { left, right, down, little, still, head, shares, pose, placed, apart };
   },
-  ({ left, right, down, little, still }) => {
+  ({ left, right, down, little, still, head, shares, pose, placed, apart }) => {
+    const near = (a, b) => assert.ok(Math.abs(a - b) < 1, `${a} is not ${b}`);
+    // Of 40 degrees, the eyes do 12.
+    near(head, 28);
+    shares.forEach((share) => near(share, 14));
+    near(pose, 0);
+    placed.forEach((angle, i) => near(angle, [118, 14, 0][i]));
+    assert.ok(apart < 1e-4);
     assert.ok(left > 0.001 && right < -0.001 && down > 0.001 && little < left / 2 && Math.abs(still) < 0.001);
   },
 );

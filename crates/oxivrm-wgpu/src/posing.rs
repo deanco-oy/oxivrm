@@ -38,11 +38,23 @@ pub(crate) fn shader(
     })
 }
 
+/// Goes by lines, because Git may write files with `\r\n` on Windows.
 fn without_marked(source: &str) -> String {
-    let mut parts = source.split("// not on WebGL {\n");
-    let first = parts.next().unwrap_or_default();
-    let rest = parts.map(|part| part.split_once("\n// }\n").map_or("", |(_, after)| after));
-    std::iter::once(first).chain(rest).collect()
+    let mut kept = String::with_capacity(source.len());
+    let (mut marks, mut is_marked) = (0, false);
+    for line in source.lines() {
+        match line {
+            "// not on WebGL {" => (marks, is_marked) = (marks + 1, true),
+            "// }" if is_marked => is_marked = false,
+            _ if is_marked => {}
+            _ => {
+                kept.push_str(line);
+                kept.push('\n');
+            }
+        }
+    }
+    assert!(marks > 0 && !is_marked, "a shader has no parts marked for WebGL, or one without an end");
+    kept
 }
 
 /// Which numbers something holds.
@@ -315,5 +327,29 @@ mod tests {
     fn marked_parts_are_left_out() {
         let source = "a\n// not on WebGL {\nb\n// }\nc\n// not on WebGL {\nd\ne\n// }\nf\n";
         assert_eq!(without_marked(source), "a\nc\nf\n");
+        assert_eq!(without_marked(&source.replace('\n', "\r\n")), "a\nc\nf\n");
+    }
+
+    #[test]
+    fn shaders_work_with_the_line_ends_of_windows() {
+        let shaders = [
+            (include_str!("shaders/avatar.wgsl"), include_str!("shaders/avatar_webgl.wgsl")),
+            (include_str!("shaders/pose.wgsl"), include_str!("shaders/pose_webgl.wgsl")),
+            (include_str!("shaders/prop.wgsl"), include_str!("shaders/prop_webgl.wgsl")),
+        ];
+        for (source, other) in shaders {
+            let unix = source.replace("\r\n", "\n");
+            let windows = unix.replace('\n', "\r\n");
+            assert_eq!(without_marked(&windows), without_marked(&unix));
+            for text in [without_marked(&windows) + other, windows] {
+                wgpu::naga::front::wgsl::parse_str(&text).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "no parts marked")]
+    fn a_shader_without_marks_is_noticed() {
+        without_marked("a\nb\n");
     }
 }

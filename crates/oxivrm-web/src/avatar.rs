@@ -295,10 +295,37 @@ impl Avatar {
     }
 
     /// How a bone is turned now, as `[x, y, z, w]` like in `setBone`. After the animations have
-    /// moved, this is what they did.
+    /// moved, this is what they did. It leaves out what comes on top of them, such as a head that
+    /// follows the gaze: `shownRotation` has that.
     #[wasm_bindgen(js_name = boneRotation)]
     pub fn bone_rotation(&self, bone: &str) -> Result<Vec<f32>, JsError> {
         Ok(self.0.borrow().vrm.humanoid.rotation(crate::bone(bone)?).to_array().to_vec())
+    }
+
+    /// How a bone was turned in the last picture, relative to the bone above it, as `[x, y, z, w]`.
+    /// Unlike `boneRotation`, it includes a head that follows the gaze, planted feet, reaching
+    /// hands and breathing. `undefined` if the avatar lacks the bone.
+    #[wasm_bindgen(js_name = shownRotation)]
+    pub fn shown_rotation(&self, bone: &str) -> Result<Option<Vec<f32>>, JsError> {
+        let bone = crate::bone(bone)?;
+        let vrm = &self.0.borrow().vrm;
+        if vrm.humanoid.node(bone).is_none() {
+            return Ok(None);
+        }
+        let turn = |bone| vrm.humanoid.world(&vrm.nodes, bone).map(|(_, rotation)| rotation);
+        let above = bone.parent().and_then(turn).unwrap_or(vrm.nodes.placement.rotation);
+        Ok(turn(bone).map(|rotation| (above.inverse() * rotation).normalize().to_array().to_vec()))
+    }
+
+    /// How a bone was turned in the last picture, away from an avatar in T-pose that faces +Z, as
+    /// `[x, y, z, w]`. For the head, this tells where the face points. `undefined` if the avatar
+    /// lacks the bone.
+    #[wasm_bindgen(js_name = worldRotation)]
+    pub fn world_rotation(&self, bone: &str) -> Result<Option<Vec<f32>>, JsError> {
+        let bone = crate::bone(bone)?;
+        let vrm = &self.0.borrow().vrm;
+        let found = vrm.humanoid.node(bone).and_then(|_| vrm.humanoid.world(&vrm.nodes, bone));
+        Ok(found.map(|(_, rotation)| rotation.to_array().to_vec()))
     }
 
     /// Turns a bone on top of what animations do, for this frame only. Call it in the

@@ -9,6 +9,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { brotliCompressSync, gzipSync } from "node:zlib";
 import { build, transformSync } from "esbuild";
+import { choose } from "./choose.mjs";
 import { notices } from "./notices.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -51,24 +52,8 @@ if (included.includes("webgl")) {
   compile(folders[1], [...parts.filter((name) => name !== "layers"), "webgl"]);
 }
 
-/** Leaves out what stands between `// #if feature` and `// #endif`, or `// #else`, without it. */
-const choose = (text) => {
-  /** For each `#if` around a line, whether to keep it. */
-  const keep = [];
-  return text
-    .split("\n")
-    .filter((line) => {
-      const [, word, feature] = /^\s*\/\/ #(if|else|endif) ?(\w*)$/.exec(line) ?? [];
-      if (word === "if" && !everything.includes(feature)) throw new Error(`there is no feature ${feature}`);
-      if (word === "if") keep.push(included.includes(feature));
-      if (word === "else") keep.push(!keep.pop());
-      if (word === "endif") keep.pop();
-      return !word && !keep.includes(false);
-    })
-    .join("\n");
-};
 for (const file of ["index.js", "index.d.ts"]) {
-  writeFileSync(join(dist, file), choose(readFileSync(join(here, "js", file), "utf8")));
+  writeFileSync(join(dist, file), choose(readFileSync(join(here, "js", file), "utf8"), included, everything));
 }
 for (const folder of folders) writeFileSync(join(folder, "image.js"), readFileSync(join(here, "js/image.js")));
 const legal = notices(root, only([...included, "webgpu"]));
