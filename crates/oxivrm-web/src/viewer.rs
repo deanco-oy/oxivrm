@@ -7,7 +7,7 @@ use std::{
     },
 };
 
-use oxivrm::{Gltf, Vrm, glam::Vec3};
+use oxivrm::{Vrm, glam::Vec3};
 use oxivrm_wgpu::{Background, Camera, Glow, Lighting, Quality, Renderer, Scene, Style, Surroundings, wgpu};
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
@@ -22,7 +22,7 @@ use crate::{
     avatar::{Avatar, Character},
     error,
     lighting::{lighting, restyle},
-    loading::{Loading, What},
+    loading::{Loading, What, open},
     values::{channel, linear},
 };
 
@@ -235,11 +235,16 @@ impl Viewer {
     /// Reads a VRM file. Call `step` until it returns false, prepare the images and give them
     /// to `add`, then call `finish` or `renew`. `extras` is for `finish`.
     #[wasm_bindgen(js_name = beginAvatar, skip_typescript)]
-    pub fn begin_avatar(&self, bytes: Vec<u8>, extras: bool, touch: bool) -> Result<Loading, JsError> {
-        let gltf = Gltf::from_vec(bytes).map_err(error)?;
+    pub fn begin_avatar(
+        &self,
+        file: js_sys::Uint8Array,
+        extras: bool,
+        touch: bool,
+    ) -> Result<Loading, JsError> {
+        let gltf = open(&file)?;
         let vrm = Vrm::from_gltf(&gltf).map_err(error)?;
         let loader = self.gpu.renderer.loader(&self.gpu.device, &self.gpu.queue);
-        Ok(Loading::avatar(gltf, vrm, loader, &self.gpu, extras, touch))
+        Ok(Loading::avatar(file, gltf, vrm, loader, &self.gpu, extras, touch))
     }
 
     /// `Viewer.graphics` in index.d.ts.
@@ -269,12 +274,12 @@ impl Viewer {
     /// Like `beginAvatar`, for a glTF file without an avatar.
     #[cfg(feature = "props")]
     #[wasm_bindgen(js_name = beginProp, skip_typescript)]
-    pub fn begin_prop(&self, bytes: Vec<u8>) -> Result<Loading, JsError> {
+    pub fn begin_prop(&self, file: js_sys::Uint8Array) -> Result<Loading, JsError> {
         let Gpu { device, queue, renderer, .. } = &self.gpu;
-        let gltf = Gltf::from_vec(bytes).map_err(error)?;
+        let gltf = open(&file)?;
         let prop = oxivrm::Prop::from_gltf(&gltf).map_err(error)?;
         let jobs = oxivrm_wgpu::Model::images(device, queue, renderer, &gltf, &prop);
-        Ok(Loading::prop(gltf, prop, renderer.loader(device, queue), jobs, &self.gpu))
+        Ok(Loading::prop(file, gltf, prop, renderer.loader(device, queue), jobs, &self.gpu))
     }
 
     /// Shows the avatar or prop, without the images that are missing, and returns it.

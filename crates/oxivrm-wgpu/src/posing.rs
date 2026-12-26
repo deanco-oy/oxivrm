@@ -259,11 +259,7 @@ impl Posing {
     pub fn filled(&self, device: &wgpu::Device, queue: &wgpu::Queue, kind: Kind, contents: &[u8]) -> Data {
         let contents = if contents.is_empty() { &[0u8; 16] } else { contents };
         if self.has_buffers() {
-            return Data::Buffer(device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(kind.label()),
-                contents,
-                usage: BufferUsages::STORAGE,
-            }));
+            return Data::Buffer(filled_buffer(device, queue, kind.label(), contents, BufferUsages::STORAGE));
         }
         let data = self.empty(device, kind, contents.len());
         data.write(queue, contents);
@@ -317,6 +313,34 @@ impl Posing {
             }
         }
     }
+}
+
+/// A buffer that holds something from the start. `contents` must not be empty.
+pub(crate) fn filled_buffer(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    label: &str,
+    contents: &[u8],
+    usage: BufferUsages,
+) -> wgpu::Buffer {
+    let label = Some(label);
+    if cfg!(not(target_family = "wasm")) {
+        return device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label, contents, usage });
+    }
+    // The other way makes a second copy in the memory of WebAssembly, which never shrinks again.
+    let size = contents.len().next_multiple_of(4) as u64;
+    let usage = usage | BufferUsages::COPY_DST;
+    let buffer =
+        device.create_buffer(&wgpu::BufferDescriptor { label, size, usage, mapped_at_creation: false });
+    // Sizes have to be multiples of 4.
+    let (whole, rest) = contents.as_chunks::<4>();
+    queue.write_buffer(&buffer, 0, whole.as_flattened());
+    if !rest.is_empty() {
+        let mut last = [0; 4];
+        last[..rest.len()].copy_from_slice(rest);
+        queue.write_buffer(&buffer, whole.as_flattened().len() as u64, &last);
+    }
+    buffer
 }
 
 #[cfg(test)]

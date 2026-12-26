@@ -1,4 +1,7 @@
-use std::collections::VecDeque;
+use std::{
+    cell::RefCell,
+    collections::{HashMap, VecDeque},
+};
 
 use oxivrm::{Gltf, Vrm};
 use oxivrm_wgpu::{Compression, GpuImages, ImageJob, Loader, Meshes, ReadyImage, UploadedImage, wgpu};
@@ -9,6 +12,8 @@ use crate::{avatar::Extras, error, viewer::Gpu};
 /// An avatar or a prop that is not complete yet. index.js drives it.
 #[wasm_bindgen(skip_typescript)]
 pub struct Loading {
+    /// What `gltf` reads from.
+    file: js_sys::Uint8Array,
     pub(crate) gltf: Gltf,
     pub(crate) what: What,
     pub(crate) loader: Loader,
@@ -32,6 +37,38 @@ pub(crate) enum What {
     Prop(oxivrm::Prop),
 }
 
+thread_local! {
+    /// The files that are being read. [`Gltf`] can go to other threads and objects of JavaScript
+    /// can't, so it only knows the number of its file.
+    static FILES: RefCell<HashMap<u32, js_sys::Uint8Array>> = RefCell::default();
+}
+
+/// Forgets a file once nothing reads it anymore.
+struct FileNumber(u32);
+
+impl Drop for FileNumber {
+    fn drop(&mut self) {
+        FILES.with_borrow_mut(|files| files.remove(&self.0));
+    }
+}
+
+/// Reads a file that stays with JavaScript. The memory of WebAssembly never shrinks, so it should
+/// not grow by a whole file.
+pub(crate) fn open(file: &js_sys::Uint8Array) -> Result<Gltf, JsError> {
+    let number = FILES.with_borrow_mut(|files| {
+        let number = (0..).find(|number| !files.contains_key(number)).unwrap_or_default();
+        files.insert(number, file.clone());
+        FileNumber(number)
+    });
+    let read = move |start: usize, part: &mut [u8]| {
+        // The closure has to own all of `number`, and not only what is in it.
+        let FileNumber(number) = &number;
+        let file = FILES.with_borrow(|files| files[number].clone());
+        file.subarray(start as u32, (start + part.len()) as u32).copy_to(part);
+    };
+    Gltf::from_parts(file.length() as usize, read).map_err(error)
+}
+
 /// What there is to do besides the images. Each takes a moment, and `Meshes` several.
 enum Step {
     Meshes,
@@ -42,7 +79,15 @@ enum Step {
 }
 
 impl Loading {
-    pub(crate) fn avatar(gltf: Gltf, vrm: Vrm, loader: Loader, gpu: &Gpu, extras: bool, touch: bool) -> Self {
+    pub(crate) fn avatar(
+        file: js_sys::Uint8Array,
+        gltf: Gltf,
+        vrm: Vrm,
+        loader: Loader,
+        gpu: &Gpu,
+        extras: bool,
+        touch: bool,
+    ) -> Self {
         let steps = [
             Some(Step::Meshes),
             #[cfg(feature = "props")]
@@ -53,21 +98,24 @@ impl Loading {
         let _ = (extras, touch);
         let jobs = loader.images(&gltf, &vrm);
         let what = What::Avatar { vrm, meshes: Meshes::default(), extras: Extras::default() };
-        Self::new(gltf, what, loader, jobs, gpu, steps.into_iter().flatten().collect())
+        Self::new(file, gltf, what, loader, jobs, gpu, steps.into_iter().flatten().collect())
     }
 
     #[cfg(feature = "props")]
     pub(crate) fn prop(
+        file: js_sys::Uint8Array,
         gltf: Gltf,
         prop: oxivrm::Prop,
         loader: Loader,
         jobs: Vec<ImageJob>,
         gpu: &Gpu,
     ) -> Self {
-        Self::new(gltf, What::Prop(prop), loader, jobs, gpu, VecDeque::new())
+        Self::new(file, gltf, What::Prop(prop), loader, jobs, gpu, VecDeque::new())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn new(
+        file: js_sys::Uint8Array,
         gltf: Gltf,
         what: What,
         loader: Loader,
@@ -78,7 +126,7 @@ impl Loading {
         let images = vec![Err("it is damaged".into()); jobs.len()];
         let queue = gpu.queue.clone();
         let gpu = gpu.is_real.then(|| (GpuImages::new(&loader, jobs.len()), Vec::new()));
-        Self { gltf, what, loader, jobs, images, queue, gpu, steps }
+        Self { file, gltf, what, loader, jobs, images, queue, gpu, steps }
     }
 }
 
@@ -92,7 +140,11 @@ impl Loading {
 
     /// The content of an image file.
     pub fn file(&self, index: usize) -> Option<js_sys::Uint8Array> {
-        let bytes = self.gltf.image_bytes(self.jobs.get(index)?.image).ok()?;
+        let image = self.jobs.get(index)?.image;
+        if let Some(place) = self.gltf.image_place(image) {
+            return Some(self.file.slice(place.start as u32, place.end as u32));
+        }
+        let bytes = self.gltf.image_bytes(image).ok()?;
         Some(js_sys::Uint8Array::from(&bytes[..]))
     }
 

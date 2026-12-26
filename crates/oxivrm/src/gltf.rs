@@ -6,7 +6,10 @@
 use std::{
     borrow::Cow,
     collections::HashMap,
+    fmt,
+    ops::Range,
     path::{Component, Path, PathBuf},
+    sync::Arc,
 };
 
 use base64::Engine;
@@ -28,6 +31,24 @@ pub struct Gltf {
     buffers: Vec<Vec<u8>>,
     /// Images that are files of their own.
     images: HashMap<usize, Vec<u8>>,
+    /// The first buffer, if it is not in memory.
+    outside: Option<Outside>,
+}
+
+/// Binary data that stays where it is until it is needed.
+#[derive(Clone)]
+struct Outside {
+    place: Range<usize>,
+    read: Arc<Read>,
+}
+
+/// Gets a position in the file, and fills the slice with what is there.
+type Read = dyn Fn(usize, &mut [u8]) + Send + Sync;
+
+impl fmt::Debug for Outside {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.place.fmt(f)
+    }
 }
 
 /// The glTF JSON root.
@@ -334,8 +355,8 @@ impl Gltf {
     /// Parses a binary glTF (`.vrm`, `.vrma`, `.glb`) or a self-contained JSON glTF.
     /// This copies the binary data out of `bytes`. [`Gltf::from_vec`] does not.
     pub fn from_slice(bytes: &[u8]) -> Result<Self, Error> {
-        let chunks = Chunks::find(bytes)?;
-        let (json, warnings) = chunks.parse(bytes)?;
+        let chunks = Chunks::of(bytes)?;
+        let (json, warnings) = chunks.parse(&bytes[chunks.json.clone()])?;
         Self::new(json, warnings, bytes[chunks.bin].to_vec(), &mut |_| None)
     }
 
@@ -366,8 +387,8 @@ impl Gltf {
         mut bytes: Vec<u8>,
         mut read: impl FnMut(&str) -> Option<Vec<u8>>,
     ) -> Result<Self, Error> {
-        let chunks = Chunks::find(&bytes)?;
-        let (json, warnings) = chunks.parse(&bytes)?;
+        let chunks = Chunks::of(&bytes)?;
+        let (json, warnings) = chunks.parse(&bytes[chunks.json.clone()])?;
         bytes.truncate(chunks.bin.end);
         bytes.drain(..chunks.bin.start);
         Self::new(json, warnings, bytes, &mut read)
@@ -377,6 +398,30 @@ impl Gltf {
     /// so that a large file is in memory only once.
     pub fn from_vec(bytes: Vec<u8>) -> Result<Self, Error> {
         Self::from_vec_with(bytes, |_| None)
+    }
+
+    /// Reads a file that is somewhere else and leaves its meshes and images there. Whatever needs
+    /// them later gets just that part, so little of a large file is in memory at any time. It takes
+    /// longer than [`Gltf::from_vec`] if reading is slow, as some parts are read more than once.
+    ///
+    /// `size` is that of the file. `read` gets a position in the file, and fills the slice with what
+    /// is there.
+    pub fn from_parts(
+        size: usize,
+        read: impl Fn(usize, &mut [u8]) + Send + Sync + 'static,
+    ) -> Result<Self, Error> {
+        let four_at = |at| {
+            let mut bytes = [0; 4];
+            read(at, &mut bytes);
+            bytes
+        };
+        let chunks = Chunks::find(size, four_at)?;
+        let mut json = vec![0; chunks.json.len()];
+        read(chunks.json.start, &mut json);
+        let (json, warnings) = chunks.parse(&json)?;
+        let is_outside = json.buffers.first().is_some_and(|buffer| buffer.uri.is_none());
+        let outside = is_outside.then(|| Outside { place: chunks.bin, read: Arc::new(read) });
+        Ok(Self { outside, ..Self::new(json, warnings, Vec::new(), &mut |_| None)? })
     }
 
     fn new(
@@ -409,16 +454,54 @@ impl Gltf {
                 None => warnings.push(external(uri).to_string()),
             }
         }
-        Ok(Self { json, warnings, buffers, images })
+        Ok(Self { json, warnings, buffers, images, outside: None })
     }
 
     /// The bytes of a buffer view.
-    pub fn buffer_view(&self, index: usize) -> Result<&[u8], Error> {
+    pub fn buffer_view(&self, index: usize) -> Result<Cow<'_, [u8]>, Error> {
+        let (buffer, range) = self.view(index)?;
+        Ok(self.bytes(buffer, range))
+    }
+
+    /// The buffer of a buffer view, and which part of it exists.
+    fn view(&self, index: usize) -> Result<(usize, Range<usize>), Error> {
         let view = self.json.buffer_views.get(index);
         let view = view.ok_or_else(|| malformed(format!("buffer view {index} does not exist")))?;
+        let size = match &self.outside {
+            Some(outside) if view.buffer == 0 => Some(outside.place.len()),
+            _ => self.buffers.get(view.buffer).map(Vec::len),
+        };
         let end = view.byte_offset.checked_add(view.byte_length);
-        end.and_then(|end| self.buffers.get(view.buffer)?.get(view.byte_offset..end))
+        end.filter(|end| size.is_some_and(|size| *end <= size))
+            .map(|end| (view.buffer, view.byte_offset..end))
             .ok_or_else(|| malformed(format!("buffer view {index} is out of range")))
+    }
+
+    /// A part of a buffer that exists.
+    fn bytes(&self, buffer: usize, range: Range<usize>) -> Cow<'_, [u8]> {
+        match &self.outside {
+            Some(outside) if buffer == 0 => {
+                let mut bytes = vec![0; range.len()];
+                (outside.read)(outside.place.start + range.start, &mut bytes);
+                bytes.into()
+            }
+            _ => self.buffers[buffer][range].into(),
+        }
+    }
+
+    /// Where the bytes of an image are in the file, if [`Gltf::from_parts`] left them there.
+    pub fn image_place(&self, index: usize) -> Option<Range<usize>> {
+        let outside = self.outside.as_ref()?;
+        let (buffer, range) = self.view(self.json.images.get(index)?.buffer_view?).ok()?;
+        (buffer == 0).then(|| outside.place.start + range.start..outside.place.start + range.end)
+    }
+
+    /// The size of an image file in bytes, without reading it.
+    pub fn image_size(&self, index: usize) -> Option<usize> {
+        match self.json.images.get(index)?.buffer_view {
+            Some(view) => Some(self.view(view).ok()?.1.len()),
+            None => Some(self.image_bytes(index).ok()?.len()),
+        }
     }
 
     /// The encoded bytes (usually PNG or JPEG) of an image.
@@ -426,7 +509,7 @@ impl Gltf {
         let image = self.json.images.get(index);
         let image = image.ok_or_else(|| malformed(format!("image {index} does not exist")))?;
         match (image.buffer_view, &image.uri) {
-            (Some(view), _) => Ok(self.buffer_view(view)?.into()),
+            (Some(view), _) => self.buffer_view(view),
             (None, Some(uri)) => match self.images.get(&index) {
                 Some(bytes) => Ok(bytes.into()),
                 None => Ok(decode_data_uri(uri)?.into()),
@@ -463,7 +546,19 @@ impl Gltf {
     /// Bytes of binary data in the file. A mesh that needs far more memory than this uses the same
     /// data again and again.
     pub fn binary_size(&self) -> usize {
-        self.buffers.iter().map(Vec::len).sum()
+        let outside = self.outside.as_ref().map_or(0, |outside| outside.place.len());
+        self.buffers.iter().map(Vec::len).sum::<usize>() + outside
+    }
+
+    /// How many elements of an accessor are in the file. Damaged files may promise more.
+    pub fn stored(&self, accessor: usize) -> usize {
+        let stored = |accessor: &Accessor| {
+            let view = accessor.buffer_view?;
+            let packed = component_size(accessor.component_type)? * component_count(&accessor.kind)?;
+            let stride = self.json.buffer_views.get(view)?.byte_stride.filter(|s| *s > 0).unwrap_or(packed);
+            Some(accessor.count.min(self.view(view).ok()?.1.len() / stride + 1))
+        };
+        self.json.accessors.get(accessor).and_then(stored).unwrap_or(0)
     }
 
     /// The packing that hides the meshes from this reader, if any.
@@ -521,19 +616,24 @@ impl Gltf {
             parts
         };
         if let Some(view) = accessor.buffer_view {
-            let data = self.buffer_view(view)?;
+            let (buffer, range) = self.view(view)?;
             let stride = self.json.buffer_views[view].byte_stride.filter(|s| *s > 0);
             let stride = stride.unwrap_or(size * width);
+            // Not the whole view, as many accessors may share it.
+            let start = accessor.byte_offset.min(range.len());
+            let last = accessor.count.saturating_sub(1).saturating_mul(stride);
+            let needed = last.saturating_add(size * width).min(range.len() - start);
+            let data = self.bytes(buffer, range.start + start..range.start + start + needed);
             // Reserve only what the data can hold, whatever `count` claims.
             out.reserve_exact(accessor.count.min(data.len() / stride + 1) * width);
             let packed = accessor.count.checked_mul(stride).filter(|_| stride == size * width);
-            let packed = packed.and_then(|len| data.get(accessor.byte_offset..)?.get(..len));
+            let packed = packed.and_then(|len| data.get(..len));
             if let Some(packed) = packed {
                 // The usual case, and much faster.
                 out.extend(packed.chunks_exact(size).map(|b| decode(b, ty, accessor.normalized)));
             }
             for i in out.len() / width..accessor.count {
-                let start = i.checked_mul(stride).and_then(|s| s.checked_add(accessor.byte_offset));
+                let start = i.checked_mul(stride);
                 let element = start.and_then(|s| data.get(s..s.checked_add(size * width)?));
                 let element = element.ok_or_else(|| bad("runs past its buffer view"))?;
                 out.extend_from_slice(&parts(element)[..width]);
@@ -561,20 +661,24 @@ impl Gltf {
 
 /// Where the parts of a file are.
 struct Chunks {
-    json: std::ops::Range<usize>,
-    bin: std::ops::Range<usize>,
+    json: Range<usize>,
+    bin: Range<usize>,
     /// Whether the file ends too early.
     cut: bool,
 }
 
 impl Chunks {
-    fn find(bytes: &[u8]) -> Result<Self, Error> {
-        if !bytes.starts_with(b"glTF") {
-            return Ok(Self { json: 0..bytes.len(), bin: 0..0, cut: false });
+    fn of(bytes: &[u8]) -> Result<Self, Error> {
+        Self::find(bytes.len(), |at| bytes[at..at + 4].try_into().unwrap_or_default())
+    }
+
+    /// `four_at` returns the four bytes at a position in the file, whose size is `size`.
+    fn find(size: usize, four_at: impl Fn(usize) -> [u8; 4]) -> Result<Self, Error> {
+        if size < 4 || four_at(0) != *b"glTF" {
+            return Ok(Self { json: 0..size, bin: 0..0, cut: false });
         }
         let u32_at = |at: usize| -> Option<usize> {
-            let b = bytes.get(at..at.checked_add(4)?)?;
-            Some(u32::from_le_bytes(b.try_into().ok()?) as usize)
+            (at.checked_add(4)? <= size).then(|| u32::from_le_bytes(four_at(at)) as usize)
         };
         match u32_at(4) {
             Some(2) => {}
@@ -586,11 +690,11 @@ impl Chunks {
             let start = at + 8;
             let end = start.saturating_add(len);
             // An unfinished download still shows whatever arrived, but not without its JSON.
-            if end > bytes.len() && kind == 0x4E4F_534A {
+            if end > size && kind == 0x4E4F_534A {
                 return Err(malformed("GLB JSON chunk runs past the end of the file"));
             }
-            cut |= end > bytes.len();
-            let end = end.min(bytes.len());
+            cut |= end > size;
+            let end = end.min(size);
             match kind {
                 0x4E4F_534A if json.is_none() => json = Some(start..end),
                 0x004E_4942 if bin.is_none() => bin = Some(start..end),
@@ -602,8 +706,7 @@ impl Chunks {
         Ok(Self { json, bin: bin.unwrap_or(0..0), cut })
     }
 
-    fn parse(&self, bytes: &[u8]) -> Result<(Root, Vec<String>), Error> {
-        let json = &bytes[self.json.clone()];
+    fn parse(&self, json: &[u8]) -> Result<(Root, Vec<String>), Error> {
         let mut warnings = Vec::new();
         if self.cut {
             warnings.push("the file is cut off, so some meshes or images may be missing".to_owned());
@@ -818,7 +921,7 @@ mod tests {
 
         let json = br#"{"buffers": [{}], "bufferViews": [{"buffer": 0, "byteLength": 4}, {"buffer": 0, "byteOffset": 4, "byteLength": 4}]}"#;
         let g = Gltf::from_slice(&glb(json, &[1, 2, 3, 4], 8)).unwrap();
-        assert_eq!(g.buffer_view(0).unwrap(), [1, 2, 3, 4]);
+        assert_eq!(g.buffer_view(0).unwrap()[..], [1, 2, 3, 4]);
         assert!(g.buffer_view(1).is_err());
         assert_eq!(g.warnings.len(), 1);
     }
@@ -838,7 +941,7 @@ mod tests {
         let missing = Gltf::from_path(folder.join("room/none.gltf"));
         std::fs::remove_dir_all(&folder).unwrap();
         let g = g.unwrap();
-        assert_eq!(g.buffer_view(0).unwrap(), [1, 2, 3]);
+        assert_eq!(g.buffer_view(0).unwrap()[..], [1, 2, 3]);
         assert_eq!(g.image_bytes(0).unwrap()[..], [4, 5]);
         assert!(g.image_bytes(1).is_err());
         assert_eq!((g.warnings.len(), g.json.textures[0].source), (1, Some(0)));
@@ -853,9 +956,40 @@ mod tests {
         file.extend(*b"\x01\0\0\0MORE\x09");
         for g in [Gltf::from_slice(&file), Gltf::from_vec(file.clone())] {
             let g = g.unwrap();
-            assert_eq!((g.buffer_view(0).unwrap(), g.buffers[0].len()), (&[2, 3, 4][..], 4));
+            assert_eq!((&g.buffer_view(0).unwrap()[..], g.buffers[0].len()), (&[2, 3, 4][..], 4));
         }
         assert!(Gltf::from_vec(json.to_vec()).unwrap().buffer_view(0).is_err());
         assert!(Gltf::from_vec(Vec::new()).is_err());
+    }
+
+    #[test]
+    fn a_file_can_stay_elsewhere() {
+        let json = br#"{"buffers": [{}], "bufferViews": [
+                {"buffer": 0, "byteOffset": 2, "byteLength": 2},
+                {"buffer": 0, "byteOffset": 4, "byteLength": 6, "byteStride": 3},
+                {"buffer": 0, "byteOffset": 9, "byteLength": 2}],
+            "accessors": [
+                {"bufferView": 1, "byteOffset": 1, "componentType": 5121, "count": 2, "type": "SCALAR"},
+                {"bufferView": 1, "byteOffset": 1, "componentType": 5121, "count": 3, "type": "SCALAR"},
+                {"bufferView": 0, "componentType": 5121, "count": 9, "type": "SCALAR"}],
+            "images": [{"bufferView": 0}, {"bufferView": 2}, {"uri": "data:;base64,AQI="}]}"#;
+        let file = glb(json, &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 10);
+        let (size, all) = (file.len(), Gltf::from_slice(&file).unwrap());
+        let copy = file.clone();
+        let read = move |at: usize, part: &mut [u8]| part.copy_from_slice(&copy[at..at + part.len()]);
+        let parts = Gltf::from_parts(size, read).unwrap();
+        assert!(parts.buffers[0].is_empty());
+        for gltf in [&all, &parts] {
+            assert_eq!(gltf.binary_size(), 10);
+            assert_eq!(gltf.read_u32(0).unwrap(), [6, 9]);
+            assert!(gltf.read_u32(1).is_err() && gltf.read_u32(2).is_err());
+            assert_eq!([0, 1, 2, 3].map(|i| gltf.stored(i)), [2, 3, 3, 0]);
+            assert_eq!(gltf.image_bytes(0).unwrap()[..], [3, 4]);
+            assert_eq!([0, 1, 2, 3].map(|i| gltf.image_size(i)), [Some(2), None, Some(2), None]);
+            assert!(gltf.image_bytes(1).is_err());
+        }
+        assert_eq!(file[parts.image_place(0).unwrap()], [3, 4]);
+        assert!([1, 2, 3].iter().all(|i| parts.image_place(*i).is_none()));
+        assert!(all.image_place(0).is_none());
     }
 }

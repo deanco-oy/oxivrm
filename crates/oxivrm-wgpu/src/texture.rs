@@ -55,14 +55,16 @@ impl<'a> Textures<'a> {
         let compress = Compression::of(device.features()).filter(|_| quality != Quality::High);
         let max_size = quality.texture_size().min(device.limits().max_texture_dimension_2d);
         let (views, samplers) = (HashMap::new(), HashMap::new());
-        let files: Vec<_> = (0..gltf.json.images.len()).map(|image| gltf.image_bytes(image).ok()).collect();
-        let mut lengths: HashMap<usize, u32> = HashMap::new();
-        files.iter().flatten().for_each(|file| *lengths.entry(file.len()).or_insert(0) += 1);
-        // Only files of the same length can be equal, and most have a length of their own.
-        let mut first: HashMap<&[u8], usize> = HashMap::new();
-        let mut originals: Vec<usize> = (0..files.len()).collect();
-        for (i, file) in files.iter().enumerate() {
-            if let Some(file) = file.as_deref().filter(|file| lengths[&file.len()] > 1) {
+        let sizes: Vec<_> = (0..gltf.json.images.len()).map(|image| gltf.image_size(image)).collect();
+        let mut same_size: HashMap<usize, u32> = HashMap::new();
+        sizes.iter().flatten().for_each(|size| *same_size.entry(*size).or_insert(0) += 1);
+        // Only files of the same size can be equal, and most have a size of their own.
+        let mut first = HashMap::new();
+        let mut originals: Vec<usize> = (0..sizes.len()).collect();
+        for (i, size) in sizes.iter().enumerate() {
+            if size.is_some_and(|size| same_size[&size] > 1)
+                && let Ok(file) = gltf.image_bytes(i)
+            {
                 originals[i] = *first.entry(file).or_insert(i);
             }
         }

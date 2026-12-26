@@ -2,7 +2,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    hash::{BuildHasherDefault, Hasher},
+    hash::{Hash, Hasher},
     ops::Range,
     sync::{Arc, Mutex, OnceLock, PoisonError},
 };
@@ -418,6 +418,9 @@ impl Meshes {
     pub fn read_next(&mut self, gltf: &Gltf, vrm: &Vrm) -> bool {
         let b = &mut self.built;
         let most = most_bytes(gltf);
+        if self.next_node == 0 {
+            b.reserve(gltf, vrm);
+        }
         while self.next_node < vrm.nodes.len() {
             let index = self.next_node;
             let node = &vrm.nodes[index];
@@ -471,6 +474,31 @@ impl Builder {
             size_of_val(&self.indices[..]),
         ];
         sizes.into_iter().max().unwrap_or(0)
+    }
+
+    /// Makes room for the vertices and indices of all meshes. Lists that grow bit by bit take up to
+    /// three times as much memory at times, and a browser never gives that back.
+    fn reserve(&mut self, gltf: &Gltf, vrm: &Vrm) {
+        let (mut vertices, mut indices) = (0, 0);
+        for mesh in vrm.nodes.iter().filter_map(|node| gltf.json.meshes.get(node.mesh?)) {
+            let mut known = HashSet::new();
+            for primitive in &mesh.primitives {
+                let position = primitive.attributes.get("POSITION").map_or(0, |p| gltf.stored(*p));
+                if known.insert((&primitive.attributes, &primitive.targets)) {
+                    vertices += position;
+                }
+                indices += primitive.indices.map_or(position, |i| gltf.stored(i));
+            }
+        }
+        let most = most_bytes(gltf);
+        let vertices = vertices.min(most / size_of::<Vertex>());
+        self.vertices.reserve_exact(vertices);
+        self.normals.reserve_exact(vertices);
+        self.faces.reserve_exact(vertices);
+        self.on_head.reserve_exact(vertices);
+        self.uvs.reserve_exact(vertices);
+        self.first_delta.reserve_exact(vertices);
+        self.indices.reserve_exact(indices.min(most / size_of::<u32>()));
     }
 
     /// Meshes often have the same joints. Keeps each once, and only those that move something.
@@ -601,13 +629,14 @@ impl Builder {
             self.joints[joints.clone()].iter().map(|joint| on_head(vrm, joint.node)).collect();
 
         // What each vertex does in each morph, and how many morphs move each vertex.
-        let mut moved: Vec<(u32, Delta)> = Vec::new();
+        let mut moved: Vec<Vec<(u32, Delta)>> = Vec::new();
+        let mut moved_count = 0;
         let mut counts = vec![0; count];
         let mut has_morphs = false;
         let most = most_bytes(gltf) / size_of::<Delta>();
         for (index, target) in primitive.targets.iter().enumerate().take(u16::MAX as usize) {
             // Too many. The caller finds out and gives up.
-            if self.deltas.len() + moved.len() > most {
+            if self.deltas.len() + moved_count > most {
                 break;
             }
             let mut read = |name: &str| -> Vec<f32> {
@@ -627,6 +656,7 @@ impl Builder {
             let target = self.targets.len() as u16;
             self.targets.push((node, index, largest));
             let largest = largest.max(1e-6);
+            let mut moved_by_this = Vec::new();
             for (i, count) in counts.iter_mut().enumerate() {
                 let step = moves.get(i).copied().unwrap_or_default();
                 let turn = turns.get(i).copied().unwrap_or_default();
@@ -639,10 +669,13 @@ impl Builder {
                 let moves = position != [0; 3] && (step * largest).abs().max_element() > 1e-6;
                 if moves || size(&turn) > 0.004 {
                     let [x, y, z] = turn.map(|v| snorm(v * 0.5, 10));
-                    moved.push((i as u32, Delta { target, position, normal: x | y << 10 | z << 20 }));
+                    moved_by_this.push((i as u32, Delta { target, position, normal: x | y << 10 | z << 20 }));
                     *count += 1;
                 }
             }
+            moved_by_this.shrink_to_fit();
+            moved_count += moved_by_this.len();
+            moved.push(moved_by_this);
         }
         // Sorts them by vertex.
         let mut next = self.deltas.len();
@@ -652,8 +685,13 @@ impl Builder {
             next += moves;
             self.first_delta.push(next as u32);
         }
+        if next > self.deltas.capacity() {
+            // The usual doubling would take much more than needed.
+            let len = self.deltas.len();
+            self.deltas.reserve_exact((next - len).max(len / 8));
+        }
         self.deltas.resize(next, Delta::zeroed());
-        for (i, delta) in moved {
+        for (i, delta) in moved.into_iter().flatten() {
             let place = &mut places[i as usize];
             self.deltas[*place] = delta;
             *place += 1;
@@ -704,6 +742,7 @@ impl Builder {
             (order(m), cutout, if m.alpha == Alpha::Blend { (0, 0) } else { (d.material, d.node) })
         });
         let old = std::mem::take(&mut self.indices);
+        self.indices.reserve_exact(old.len());
         let mut merged: Vec<Draw> = Vec::new();
         for mut draw in std::mem::take(&mut self.draws) {
             let start = self.indices.len() as u32;
@@ -1032,29 +1071,38 @@ impl Builder {
     /// Averages the normals of vertices that share a place, so that outlines
     /// do not tear open along hard edges.
     fn smooth_normals(&mut self) {
-        // Vertices in the same place share a sum.
-        let mut places: HashMap<_, usize, BuildHasherDefault<PlaceHasher>> =
-            HashMap::with_capacity_and_hasher(self.vertices.len(), Default::default());
-        let mut sums: Vec<Vec3> = Vec::new();
-        let mut place_of = Vec::with_capacity(self.vertices.len());
-        for ((vertex, face), normal) in self.vertices.iter().zip(&self.faces).zip(&self.normals) {
-            let key = (face.0, vertex.position.map(|v| (v * 20000.0).round() as i32));
-            let place = *places.entry(key).or_insert(sums.len());
-            if place == sums.len() {
-                sums.push(Vec3::ZERO);
+        // Vertices in the same place share a sum. The table has the first vertex of each place, and
+        // `place_of` the number of the place of each vertex. A `HashMap` would take five times as much.
+        const FREE: u32 = u32::MAX;
+        let key =
+            |i: usize| (self.faces[i].0, self.vertices[i].position.map(|v| (v * 20000.0).round() as i32));
+        let mut table = vec![FREE; (self.vertices.len() * 3 / 2 + 1).next_power_of_two()];
+        let mut sums: Vec<Vec3> = Vec::with_capacity(self.vertices.len());
+        let mut place_of: Vec<u32> = Vec::with_capacity(self.vertices.len());
+        for (i, normal) in self.normals.iter().enumerate() {
+            let own = key(i);
+            let mut hasher = PlaceHasher::default();
+            own.hash(&mut hasher);
+            let mut slot = hasher.finish() as usize & (table.len() - 1);
+            while table[slot] != FREE && key(table[slot] as usize) != own {
+                slot = (slot + 1) & (table.len() - 1);
             }
-            sums[place] += *normal;
-            place_of.push(place);
+            if table[slot] == FREE {
+                table[slot] = i as u32;
+                place_of.push(sums.len() as u32);
+                sums.push(*normal);
+            } else {
+                let place = place_of[table[slot] as usize];
+                place_of.push(place);
+                sums[place as usize] += *normal;
+            }
         }
-        let smooth: Vec<Vec3> = (place_of.into_iter().enumerate())
-            .map(|(i, place)| {
-                let average = sums[place].normalize_or_zero();
-                // The two sides of a thin sheet cancel out. Keep them apart.
-                if average.dot(self.normals[i]) > 0.25 { average } else { self.normals[i] }
-            })
-            .collect();
-        for ((vertex, normal), on_head) in self.vertices.iter_mut().zip(smooth).zip(&self.on_head) {
-            vertex.smooth_normal = pack_normal_and(normal.normalize_or(Vec3::Y), 1.0 - on_head);
+        drop(table);
+        for (i, vertex) in self.vertices.iter_mut().enumerate() {
+            let average = sums[place_of[i] as usize].normalize_or_zero();
+            // The two sides of a thin sheet cancel out. Keep them apart.
+            let normal = if average.dot(self.normals[i]) > 0.25 { average } else { self.normals[i] };
+            vertex.smooth_normal = pack_normal_and(normal.normalize_or(Vec3::Y), 1.0 - self.on_head[i]);
         }
     }
 
@@ -1502,11 +1550,7 @@ impl Avatar {
         let mut buffer = |label, contents: &[u8], usage| {
             let contents = if contents.is_empty() { &[0u8; 16] } else { contents };
             bytes += contents.len() as u64;
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(label),
-                contents,
-                usage,
-            })
+            crate::posing::filled_buffer(device, queue, label, contents, usage)
         };
         let shown: HashSet<usize> = built.draws.iter().map(|d| d.material).collect();
         // These are sent before the images are read, so that not everything is in memory at once.
