@@ -1,13 +1,16 @@
 use std::{cell::RefCell, rc::Rc};
 
 use oxivrm::{
-    Animator, Blend, Blinking, Bone, Expression, Follow, Gaze, Mask, MorphBind, Play, Repeat, SpecVersion,
-    Vrm,
+    Animator, Blend, Blinking, Bone, Event, Expression, Follow, Gaze, Mask, MorphBind, Play, Repeat,
+    SpecVersion, Vrm,
     glam::{Quat, Vec3},
 };
 use wasm_bindgen::prelude::*;
 
-use crate::{Motion, error};
+use crate::{
+    Motion, error,
+    values::{number, object},
+};
 
 /// An avatar and everything that moves it.
 pub(crate) struct Character {
@@ -15,6 +18,10 @@ pub(crate) struct Character {
     pub key: u32,
     pub vrm: Vrm,
     pub animator: Animator,
+    /// The bones that the page changed for this frame, and how they were before.
+    adjusted: Vec<(Bone, Quat)>,
+    /// The same for the place of the hips.
+    adjusted_hips: Option<Vec3>,
     /// `None` after the graphics card was reset, until the file is read again.
     pub model: Option<oxivrm_wgpu::Avatar>,
     height: f32,
@@ -27,6 +34,19 @@ pub(crate) struct Character {
     pub recorder: Option<oxivrm::Recorder>,
     #[cfg(feature = "lines")]
     pub shows_physics: bool,
+}
+
+impl Character {
+    /// Undoes what the page changed in the last frame, and moves the animations on.
+    pub fn animate(&mut self, seconds: f32) {
+        for (bone, rotation) in self.adjusted.drain(..) {
+            self.vrm.humanoid.set_rotation(bone, rotation);
+        }
+        if let Some(hips) = self.adjusted_hips.take() {
+            self.vrm.humanoid.set_hips_position(hips);
+        }
+        self.animator.update(seconds, &mut self.vrm);
+    }
 }
 
 /// What only the file tells about an avatar.
@@ -64,6 +84,8 @@ impl Avatar {
             key,
             vrm,
             animator,
+            adjusted: Vec::new(),
+            adjusted_hips: None,
             model: Some(model),
             height,
             warnings,
@@ -201,7 +223,39 @@ impl Avatar {
         self.0.borrow_mut().vrm.look_at_point(Vec3::new(x, y, z));
     }
 
-    /// Stops following a point.
+    /// Turns eyes and head by angles in degrees from straight ahead: to the avatar's left, and down.
+    /// `setFollow` says how much of it the head does.
+    #[wasm_bindgen(js_name = lookToward)]
+    pub fn look_toward(&self, left: f32, down: f32) {
+        if let Some(look_at) = &mut self.0.borrow_mut().vrm.look_at {
+            look_at.gaze = Gaze::Angles { yaw: left, pitch: down };
+        }
+    }
+
+    /// `Avatar.setFollow` in index.d.ts.
+    #[wasm_bindgen(js_name = setFollow, skip_typescript)]
+    pub fn set_follow(&self, settings: &JsValue) {
+        let Some(look_at) = &mut self.0.borrow_mut().vrm.look_at else { return };
+        if *settings == false {
+            look_at.follow = None;
+            return;
+        }
+        let mut follow = Follow::default();
+        let parts = [
+            ("eyesOnly", &mut follow.eyes_only),
+            ("headTurn", &mut follow.head_yaw),
+            ("headNod", &mut follow.head_pitch),
+            ("eyeSeconds", &mut follow.eye_seconds),
+            ("headSeconds", &mut follow.head_seconds),
+            ("giveUp", &mut follow.give_up),
+        ];
+        for (key, part) in parts {
+            *part = number(settings, key).unwrap_or(*part);
+        }
+        look_at.follow = Some(follow);
+    }
+
+    /// Stops following a point or looking toward an angle.
     #[wasm_bindgen(js_name = lookFreely)]
     pub fn look_freely(&self) {
         if let Some(look_at) = &mut self.0.borrow_mut().vrm.look_at {
@@ -217,9 +271,46 @@ impl Avatar {
         let bone = crate::bone(bone)?;
         let character = &mut *self.0.borrow_mut();
         let rotation = Quat::from_xyzw(x, y, z, w);
+        character.adjusted.retain(|(other, _)| *other != bone);
         character.animator.set_base_rotation(bone, rotation);
         character.vrm.humanoid.set_rotation(bone, rotation);
         Ok(())
+    }
+
+    /// How a bone is turned now, as `[x, y, z, w]` like in `setBone`. After the animations have
+    /// moved, this is what they did.
+    #[wasm_bindgen(js_name = boneRotation)]
+    pub fn bone_rotation(&self, bone: &str) -> Result<Vec<f32>, JsError> {
+        Ok(self.0.borrow().vrm.humanoid.rotation(crate::bone(bone)?).to_array().to_vec())
+    }
+
+    /// Turns a bone on top of what animations do, for this frame only. Call it in the
+    /// `afterAnimations` of `Viewer.run` or `Viewer.frame`. Hair, clothes, gaze, and hands that
+    /// reach follow the change.
+    #[wasm_bindgen(js_name = adjustBone)]
+    pub fn adjust_bone(&self, bone: &str, x: f32, y: f32, z: f32, w: f32) -> Result<(), JsError> {
+        let bone = crate::bone(bone)?;
+        let Character { vrm, adjusted, .. } = &mut *self.0.borrow_mut();
+        if adjusted.iter().all(|(other, _)| *other != bone) {
+            adjusted.push((bone, vrm.humanoid.rotation(bone)));
+        }
+        vrm.humanoid.set_rotation(bone, Quat::from_xyzw(x, y, z, w));
+        Ok(())
+    }
+
+    /// Where the hips are now, as `[x, y, z]` in meters from the point between the feet, for an
+    /// avatar at its normal size.
+    #[wasm_bindgen(getter, js_name = hipsPosition)]
+    pub fn hips_position(&self) -> Vec<f32> {
+        self.0.borrow().vrm.humanoid.hips_position().to_array().to_vec()
+    }
+
+    /// Moves the hips on top of what animations do, for this frame only, like `adjustBone`.
+    #[wasm_bindgen(js_name = adjustHips)]
+    pub fn adjust_hips(&self, x: f32, y: f32, z: f32) {
+        let Character { vrm, adjusted_hips, .. } = &mut *self.0.borrow_mut();
+        adjusted_hips.get_or_insert(vrm.humanoid.hips_position());
+        vrm.humanoid.set_hips_position(Vec3::new(x, y, z));
     }
 
     /// Where a bone is in the world, as `[x, y, z]` in meters. `undefined` if the avatar lacks it.
@@ -291,6 +382,19 @@ impl Avatar {
         self.0.borrow().animator.time(layer.unwrap_or(0))
     }
 
+    /// `Avatar.events` in index.d.ts.
+    #[wasm_bindgen(getter, skip_typescript)]
+    pub fn events(&self) -> js_sys::Array {
+        let describe = |event: &Event| {
+            let (layer, kind) = match event {
+                Event::Looped(layer) => (*layer, "looped"),
+                Event::Ended(layer) => (*layer, "ended"),
+            };
+            object([("layer", layer.into()), ("kind", kind.into())])
+        };
+        self.0.borrow().animator.events().iter().map(describe).collect()
+    }
+
     /// Puts the avatar somewhere, in meters, turned by `turn` radians. At 0 it faces +Z.
     pub fn place(&self, x: f32, y: f32, z: f32, turn: Option<f32>, scale: Option<f32>) {
         let placement = &mut self.0.borrow_mut().vrm.nodes.placement;
@@ -316,6 +420,99 @@ impl Avatar {
             vrm.life = alive.then(|| oxivrm::Life::new(seed));
         }
         vrm.expressions.blinking = alive.then(|| Blinking::new(seed));
+    }
+}
+
+/// Swinging hair and clothes. A strand is a bone and everything that swings below it.
+#[cfg(feature = "swing")]
+#[wasm_bindgen]
+impl Avatar {
+    /// The names of the bones that swing, as the file calls them.
+    #[wasm_bindgen(getter, js_name = swingingBones)]
+    pub fn swinging_bones(&self) -> Vec<String> {
+        let vrm = &self.0.borrow().vrm;
+        vrm.springs.joints().iter().filter_map(|joint| vrm.nodes[joint.node].name.clone()).collect()
+    }
+
+    /// `Avatar.getSwing` in index.d.ts.
+    #[wasm_bindgen(js_name = getSwing, skip_typescript)]
+    pub fn get_swing(&self, bone: &str) -> JsValue {
+        let vrm = &self.0.borrow().vrm;
+        let found = |joint: &&oxivrm::Joint| vrm.nodes[joint.node].name.as_deref() == Some(bone);
+        let Some(joint) = vrm.springs.joints().iter().find(found) else { return JsValue::UNDEFINED };
+        let settings = joint.settings;
+        object([
+            ("stiffness", settings.stiffness.into()),
+            ("gravity", settings.gravity_power.into()),
+            ("gravityDirection", crate::values::list(settings.gravity_direction.to_array())),
+            ("drag", settings.drag.into()),
+            ("radius", settings.hit_radius.into()),
+            ("weight", settings.weight.into()),
+        ])
+    }
+
+    /// `Avatar.setSwing` in index.d.ts.
+    #[wasm_bindgen(js_name = setSwing, skip_typescript)]
+    pub fn set_swing(&self, settings: &JsValue, bone: Option<String>) -> Result<bool, JsError> {
+        let direction = crate::values::get(settings, "gravityDirection");
+        let direction = direction.map(|d| crate::values::three(&d)).transpose()?.map(Vec3::from);
+        let vrm = &mut self.0.borrow_mut().vrm;
+        let nodes = &vrm.nodes;
+        let is_below = |node: usize| {
+            let mut above = std::iter::successors(Some(node), |node| nodes[*node].parent());
+            bone.is_none() || above.any(|node| nodes[node].name == bone)
+        };
+        let chosen: Vec<bool> = vrm.springs.joints().iter().map(|joint| is_below(joint.node)).collect();
+        for (joint, _) in vrm.springs.settings_mut().zip(&chosen).filter(|(_, chosen)| **chosen) {
+            let parts = [
+                ("stiffness", &mut joint.stiffness),
+                ("gravity", &mut joint.gravity_power),
+                ("drag", &mut joint.drag),
+                ("radius", &mut joint.hit_radius),
+                ("weight", &mut joint.weight),
+            ];
+            for (key, part) in parts {
+                *part = number(settings, key).unwrap_or(*part);
+            }
+            joint.gravity_direction = direction.unwrap_or(joint.gravity_direction);
+        }
+        Ok(chosen.contains(&true))
+    }
+
+    /// `Avatar.nearestStrand` in index.d.ts.
+    #[wasm_bindgen(js_name = nearestStrand, skip_typescript)]
+    pub fn nearest_strand(&self, x: f32, y: f32, z: f32) -> JsValue {
+        let vrm = &self.0.borrow().vrm;
+        let Some((strand, distance)) = vrm.springs.nearest_joint(&vrm.nodes, Vec3::new(x, y, z)) else {
+            return JsValue::UNDEFINED;
+        };
+        let name = vrm.nodes[vrm.springs.joints()[strand].node].name.as_deref();
+        object([
+            ("strand", (strand as u32).into()),
+            ("bone", name.map_or(JsValue::UNDEFINED, Into::into)),
+            ("distance", distance.into()),
+        ])
+    }
+
+    /// Holds a strand from `nearestStrand` at a point in the world. The bones above it follow.
+    /// Call it again to move the point.
+    #[wasm_bindgen(js_name = holdStrand)]
+    pub fn hold_strand(&self, strand: usize, x: f32, y: f32, z: f32) {
+        self.0.borrow_mut().vrm.springs.grab(strand, Vec3::new(x, y, z));
+    }
+
+    /// Lets go of a strand, which then swings back.
+    #[wasm_bindgen(js_name = dropStrand)]
+    pub fn drop_strand(&self, strand: usize) {
+        self.0.borrow_mut().vrm.springs.release(strand);
+    }
+
+    /// Pushes hair and clothes around a point in the world, for a poke or a pat. The speed is in
+    /// meters per second and fades out toward `radius`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn push(&self, x: f32, y: f32, z: f32, radius: f32, speed_x: f32, speed_y: f32, speed_z: f32) {
+        let speed = Vec3::new(speed_x, speed_y, speed_z);
+        self.0.borrow_mut().vrm.springs.push(Vec3::new(x, y, z), radius, speed);
     }
 }
 

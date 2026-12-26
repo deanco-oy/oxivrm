@@ -44,6 +44,21 @@ avatar.setMorph("smile_left", 0.4);                        // any shape of the f
 const stop = avatar.listen(audioNode);                     // the mouth follows a voice or a microphone
 avatar.speakAlong(await loadSpeech("hello.mp3"), player.currentTime); // every frame; more exact
 
+avatar.lookToward(30, -10);                                // or by angles: to its left, and up
+viewer.run(canvas, beforeFrame, () => {                    // your own movement on top of the animations
+  const [x, y, z, w] = avatar.boneRotation("head");
+  avatar.adjustBone("head", ...nod(x, y, z, w));           // for this frame only
+});
+
+avatar.setSwing({ stiffness: 0.5, gravity: 0.2 }, "ribbon_L"); // a name from avatar.swingingBones, and all below it
+const { strand } = avatar.nearestStrand(x, y, z);          // then holdStrand every time the mouse moves, and dropStrand
+avatar.holdStrand(strand, x, y, z);
+
+walk.extras = { steps: [0.2, 0.7] };                       // your notes, saved in the file by toVrma
+if (avatar.events.some(({ kind }) => kind === "ended")) next();
+
+viewer.setStyle({ bodyShadow: true, film: 1 });            // or headShadows: false, for faces without shadows of hair
+
 canvas.onclick = ({ offsetX, offsetY }) => viewer.pick(avatar, offsetX, offsetY)?.bone; // "head"
 
 avatar.startRecording();
@@ -57,6 +72,33 @@ viewer.setFirstPerson(avatar);                             // what the avatar se
 `dist/index.d.ts` and `dist/oxivrm_core.d.ts` list everything, with types. To drive the loop yourself, call
 `viewer.frame(seconds)` instead of `viewer.run`. Positions are in meters, with +Y up, and avatars face +Z.
 
+### Your own drawing around the avatars
+
+Without colors for `setBackground`, the canvas is see-through. So flat things need nothing from this library: put another
+canvas, a video or any element under or over it, with WebGL or whatever you like.
+
+What has to share depth, glow or film colors with the avatars is drawn into the same picture, with WebGPU:
+
+```js
+viewer.setLayers({
+  behind(layer) { /* before the avatars */ },
+  front({ device, queue, color, depth, samples, viewProjection }) {  // after the avatars, before glow and film colors
+    const encoder = device.createCommandEncoder();
+    const pass = encoder.beginRenderPass({
+      colorAttachments: [{ view: color, loadOp: "load", storeOp: "store" }],
+      depthStencilAttachment: { view: depth, depthLoadOp: "load", depthStoreOp: "store" },
+    });
+    // The pipeline needs layer.colorFormat, layer.depthFormat and layer.samples.
+    pass.end();
+    queue.submit([encoder.finish()]);
+  },
+});
+```
+
+Colors are linear and multiplied by their opacity, and depth is 1 near the camera and 0 far away, so pipelines compare
+with `"greater-equal"`. Make pipelines and buffers again when `device` is another one than before, because the browser can
+take the graphics card away.
+
 ## Build it
 
 ```sh
@@ -69,7 +111,7 @@ npm test                                                   # opens the sample av
 
 `dist/demo.html` is a viewer in a single file. Open it with a double click and drop an avatar on it.
 
-The download is 520 KB with Brotli. A page that needs less can leave parts out: `node build.mjs --features=limbs,props`
+The download is 535 KB with Brotli. A page that needs less can leave parts out: `node build.mjs --features=limbs,props`
 builds only the ones it names, and `--features=` none, which makes 340 KB.
 
 | Feature | Adds | Size |
@@ -82,6 +124,8 @@ builds only the ones it names, and `--features=` none, which makes 340 KB.
 | `touch` | `pick`, which finds what is under the mouse | 10 KB |
 | `record` | making, recording and saving animations | 8 KB |
 | `lines` | `showPhysics`, which draws how hair and clothes swing | 5 KB |
+| `swing` | settings for hair and clothes, `holdStrand` and `push` | 2 KB |
+| `layers` | `setLayers`, for your own drawing in the same picture | 1 KB |
 
 The page that takes dropped files is only in `demo/`, and is not part of the library.
 

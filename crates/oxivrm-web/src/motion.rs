@@ -36,6 +36,18 @@ impl Motion {
         }
     }
 
+    /// The name in its file.
+    #[wasm_bindgen(getter)]
+    pub fn name(&self) -> Option<String> {
+        self.0.name.clone()
+    }
+
+    /// `Motion.extras` in index.js calls this.
+    #[wasm_bindgen(getter, js_name = extrasJson, skip_typescript)]
+    pub fn extras_json(&self) -> String {
+        self.0.extras.to_string()
+    }
+
     /// Length in seconds.
     #[wasm_bindgen(getter)]
     pub fn duration(&self) -> f32 {
@@ -101,6 +113,13 @@ impl Motion {
     pub fn set_gaze(&mut self, times: &[f32], angles: &[f32], curve: Option<String>) -> Result<(), JsError> {
         let keys = keys::<2>(times, angles)?.map(|(time, [yaw, pitch])| (time, (yaw, pitch)));
         self.change().set_gaze(self::curve(curve)?, keys);
+        Ok(())
+    }
+
+    /// `Motion.extras` in index.js calls this.
+    #[wasm_bindgen(js_name = setExtrasJson, skip_typescript)]
+    pub fn set_extras_json(&mut self, json: &str) -> Result<(), JsError> {
+        self.change().extras = serde_json::from_str(json).map_err(error)?;
         Ok(())
     }
 

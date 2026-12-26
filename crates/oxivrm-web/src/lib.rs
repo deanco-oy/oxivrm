@@ -2,6 +2,8 @@
 #![cfg(target_arch = "wasm32")]
 
 mod avatar;
+#[cfg(feature = "layers")]
+mod layers;
 mod lighting;
 mod loading;
 mod motion;
@@ -9,6 +11,7 @@ mod motion;
 mod prop;
 #[cfg(feature = "lipsync")]
 mod speech;
+mod values;
 mod viewer;
 
 pub use avatar::Avatar;

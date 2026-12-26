@@ -97,6 +97,110 @@ export interface Light {
   /** Up to four more. */
   lamps?: Lamp[];
 }
+
+/** How avatars are drawn. What is left out stays as it is. */
+export interface Style {
+  /** Starts from the usual style, or from plain MToon as other viewers draw it. */
+  from?: "default" | "plain";
+  /** Gap-free outlines, crisp shadow edges, and light and rim light in the colors of the scene. */
+  extras?: boolean;
+  /** Whether the main light casts shadows. */
+  shadows?: boolean;
+  /** Whether hair and hats cast shadows on the face. */
+  headShadows?: boolean;
+  /** Whether lamps cast shadows, like `setLampShadows`. */
+  lampShadows?: boolean;
+  /**
+   * A wide, soft shadow on neck, skin and clothes, for avatars that look flat. `color` is what it
+   * multiplies the colors with, and `softness` how far its edge spreads, in meters. Off by default.
+   */
+  bodyShadow?: boolean | { color?: Color; softness?: number };
+  /** More contrast, as in films, at this exposure. `true` is 1. Off by default. */
+  film?: boolean | number;
+  /** Lets bright colors keep their hue instead of turning white. `film` replaces it. */
+  protectHighlights?: boolean;
+  /** How much the shading on faces is calmed, from 0 to 1. */
+  softFace?: number;
+  /** The thinnest and the thickest outline, in pixels. */
+  outlinePixels?: [number, number];
+  /** How dark rooms and props get where something touches them, from 0 to 1. */
+  contactShadows?: number;
+  /** How soft shadows on rooms and props are, in meters. */
+  roomShadowSoftness?: number;
+  /** How much light spreads from very bright places. 0 is none. */
+  glow?: number;
+  /** What is brighter than this glows. */
+  glowThreshold?: number;
+}
+
+/** How the head follows the eyes. Angles are in degrees. */
+export interface Follow {
+  /** The head stays still while the target is within this angle. 12 by default. */
+  eyesOnly?: number;
+  /** How far the head turns to each side. 55 by default. */
+  headTurn?: number;
+  /** How far the head turns up and down. 30 by default. */
+  headNod?: number;
+  /** Seconds the eyes take. 0.12 by default. */
+  eyeSeconds?: number;
+  /** Seconds the head takes. 0.7 by default. */
+  headSeconds?: number;
+  /** Looks ahead when the target is further to the side than this. 110 by default. */
+  giveUp?: number;
+}
+
+/** Something that happened to an animation. */
+export interface AnimationEvent {
+  layer: number;
+  /** With "once", an animation ends when it begins to fade out. */
+  kind: "looped" | "ended";
+}
+// #if layers
+
+/** The picture while it is made, for drawing with WebGPU. All of it is only for this one call. */
+export interface Layer {
+  /** Another one than before, after the browser took the graphics card away. */
+  device: GPUDevice;
+  queue: GPUQueue;
+  /** What was drawn so far. Load it and store it. Linear, and multiplied by the opacity. */
+  color: GPUTextureView;
+  /** 1 near the camera and 0 far away. Load it and store it. */
+  depth: GPUTextureView;
+  width: number;
+  height: number;
+  /** For the pipeline. */
+  samples: number;
+  colorFormat: GPUTextureFormat;
+  depthFormat: GPUTextureFormat;
+  /** From meters in the world to the picture, column by column. */
+  viewProjection: Float32Array;
+}
+
+/** What a page draws itself. Avatars can be asked there, for `bonePosition` and such, but not changed. */
+export interface Layers {
+  /** Before the avatars, props and rooms. */
+  behind?(layer: Layer): void;
+  /** After everything else, and before glow and film colors. */
+  front?(layer: Layer): void;
+}
+// #endif
+// #if swing
+
+/** How a bone of hair or clothes swings, in the units of VRM files. */
+export interface Swing {
+  /** How strongly it returns to its shape. */
+  stiffness?: number;
+  gravity?: number;
+  /** Down by default. */
+  gravityDirection?: Point;
+  /** How fast it slows down, from 0 to 1. */
+  drag?: number;
+  /** How thick it is when it bumps into something, in meters. */
+  radius?: number;
+  /** How much of the swinging shows, from 0 to 1. */
+  weight?: number;
+}
+// #endif
 // #if touch
 
 /** What is under a point of the canvas. */
@@ -131,6 +235,15 @@ declare module "./oxivrm_core.js" {
     // #endif
     /** Changes the light to a mood, or to one of your own, over `seconds`. */
     setLighting(light: Mood | Light, seconds?: number): void;
+    // #if layers
+    /**
+     * Calls the page for its own drawing in every frame, behind and in front of the avatars.
+     * Without `layers`, it stops.
+     */
+    setLayers(layers?: Layers): void;
+    // #endif
+    /** Changes parts of how avatars are drawn. `setPlain` starts over. */
+    setStyle(style: Style): void;
     /**
      * Gives metal and leather something to reflect: "studio" has soft lights, and a panorama that
      * is twice as wide as high shows all directions. Nothing switches it off. `turn` is in
@@ -153,18 +266,58 @@ declare module "./oxivrm_core.js" {
      * Moves everything on by `seconds` and draws it, as large as `canvas.width` and
      * `canvas.height`. Call it once per animation frame, or let `run` do it. If the graphics
      * card was reset, it loads everything again by itself.
+     *
+     * `afterAnimations` is called when animations have moved the avatars, and nothing else has yet.
+     * There, `Avatar.boneRotation` tells what they did, and `Avatar.adjustBone` changes it.
      */
-    frame(seconds: number): void;
+    frame(seconds: number, afterAnimations?: (seconds: number) => void): void;
     /**
      * Draws the canvas in every animation frame, in the size it has on the page.
-     * Returns a function that stops it.
+     * Returns a function that stops it. For `afterAnimations`, see `frame`.
      */
-    run(canvas: HTMLCanvasElement, beforeFrame?: (seconds: number) => void): () => void;
+    run(
+      canvas: HTMLCanvasElement,
+      beforeFrame?: (seconds: number) => void,
+      afterAnimations?: (seconds: number) => void,
+    ): () => void;
+  }
+
+  interface Motion {
+    // #if record
+    /**
+     * Data that an app keeps in the file of an animation, such as the times of steps or sounds.
+     * Any JSON. `toVrma` saves it.
+     */
+    extras: any;
+    // #else
+    /** Data that an app keeps in the file of an animation, such as the times of steps or sounds. */
+    readonly extras: any;
+    // #endif
   }
 
   interface Avatar {
     /** Plays an animation. It replaces the one on the same layer. */
     play(motion: Motion, options?: PlayOptions): void;
+    /** Which animations started over or ended in the last frame. */
+    readonly events: AnimationEvent[];
+    /**
+     * Changes how the head follows the eyes in `lookAt` and `lookToward`. What is left out gets
+     * its usual value. With `false`, only the eyes move, at once.
+     */
+    setFollow(follow: Follow | false): void;
+    // #if swing
+    /**
+     * Changes how a bone from `swingingBones` and everything below it swings, or all bones without
+     * a name. Returns whether there is one. Use `getSwing` first to change it by a factor.
+     */
+    setSwing(settings: Swing, bone?: string): boolean;
+    getSwing(bone: string): Required<Swing> | undefined;
+    /**
+     * The strand of hair or clothes that ends closest to a point in the world, for `holdStrand`,
+     * and how many meters away that is.
+     */
+    nearestStrand(x: number, y: number, z: number): { strand: number; bone?: string; distance: number } | undefined;
+    // #endif
     /**
      * Adds an expression, or replaces the one with this name. `morphs` are names from
      * `Avatar.morphs` and how far each moves, such as { smile: 1, brow_up: 0.3 }.

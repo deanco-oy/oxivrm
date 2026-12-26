@@ -16,9 +16,11 @@ publish = false
 crate-type = ["cdylib"]
 
 [features]
-default = ["astc", "convert", "limbs", "lines", "lipsync", "props", "record", "touch"]
+default = ["astc", "convert", "layers", "limbs", "lines", "lipsync", "props", "record", "swing", "touch"]
 # Reads FBX, BVH, glTF and VMD animations, besides VRMA.
 convert = ["dep:oxivrm-convert"]
+# What a page draws itself, behind and in front of the avatars.
+layers = []
 # Planted feet, reaching hands, breathing and small glances. Without it, `setAlive` only blinks.
 limbs = ["oxivrm/limbs"]
 # Lines that show how hair and clothes swing.
@@ -28,7 +30,9 @@ lipsync = ["dep:oxivrm-lipsync"]
 # Rooms, furniture and things to hold or wear.
 props = []
 # Making, recording and saving animations.
-record = []
+record = ["dep:serde_json"]
+# Settings for swinging hair and clothes, and holding a strand.
+swing = []
 # Finds what part of an avatar is under the mouse.
 touch = []
 # Compressed textures on phones and tablets.
@@ -41,6 +45,7 @@ oxivrm = { path = "../oxivrm", default-features = false }
 oxivrm-convert = { path = "../oxivrm-convert", optional = true }
 oxivrm-lipsync = { path = "../oxivrm-lipsync", optional = true }
 oxivrm-wgpu = { path = "../oxivrm-wgpu", default-features = false, features = ["webgpu"] }
+serde_json = { version = "1", optional = true }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = ["HtmlCanvasElement", "console"] }

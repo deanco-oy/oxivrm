@@ -1,11 +1,13 @@
-//! Light and colors that come from JavaScript.
+//! Light and style that come from JavaScript.
 
-use js_sys::Reflect;
 use oxivrm::glam::Vec3;
-use oxivrm_wgpu::{Light, Lighting};
+use oxivrm_wgpu::{BodyShadow, Glow, Light, Lighting, Style};
 use wasm_bindgen::prelude::*;
 
-use crate::error;
+use crate::{
+    error,
+    values::{color, get, number, three},
+};
 
 /// One of the moods.
 fn named(name: &str) -> Result<Lighting, JsError> {
@@ -41,8 +43,8 @@ pub(crate) fn lighting(value: &JsValue) -> Result<Lighting, JsError> {
             *part = color(&value)?;
         }
     }
-    if let Some(width) = get(value, "rimWidth").and_then(|width| width.as_f64()) {
-        light.rim.width = width as f32;
+    if let Some(width) = number(value, "rimWidth") {
+        light.rim.width = width;
     }
     if let Some(lamps) = get(value, "lamps") {
         light.lights =
@@ -55,8 +57,8 @@ fn lamp(value: &JsValue) -> Result<Light, JsError> {
     let color = color(&get(value, "color").unwrap_or("#ffffff".into()))?;
     if let (Some(position), Some(toward)) = (get(value, "position"), get(value, "toward")) {
         let position = Vec3::from(three(&position)?);
-        let angle = get(value, "angle").and_then(|angle| angle.as_f64()).unwrap_or(45.0);
-        let outer = (angle as f32 / 2.0).to_radians();
+        let angle = number(value, "angle").unwrap_or(45.0);
+        let outer = (angle / 2.0).to_radians();
         let direction = Vec3::from(three(&toward)?) - position;
         return Ok(Light::Spot { position, direction, color, inner: outer * 0.8, outer });
     }
@@ -67,34 +69,54 @@ fn lamp(value: &JsValue) -> Result<Light, JsError> {
     }
 }
 
-fn get(object: &JsValue, key: &str) -> Option<JsValue> {
-    Reflect::get(object, &key.into()).ok().filter(|value| !value.is_undefined() && !value.is_null())
-}
-
-fn three(value: &JsValue) -> Result<[f32; 3], JsError> {
-    let numbers: Vec<f32> =
-        js_sys::Array::from(value).iter().filter_map(|n| Some(n.as_f64()? as f32)).collect();
-    numbers.try_into().map_err(|_| error("a point, a direction or a color needs three numbers"))
-}
-
-/// "#rrggbb", or three numbers for red, green and blue light, where 1 is not the limit.
-fn color(value: &JsValue) -> Result<[f32; 3], JsError> {
-    match value.as_string() {
-        Some(text) => linear(&text),
-        None => three(value),
+/// Changes what an object like `Style` in index.d.ts names.
+pub(crate) fn restyle(value: &JsValue, style: &mut Style, glow: &mut Glow) -> Result<(), JsError> {
+    let flag = |key: &str| get(value, key).and_then(|flag| flag.as_bool());
+    match get(value, "from").and_then(|from| from.as_string()).as_deref() {
+        None => {}
+        Some("default") => (*style, *glow) = (Style::default(), Glow::default()),
+        Some("plain") => (*style, *glow) = (Style::PLAIN, Glow { strength: 0.0, ..Glow::default() }),
+        Some(other) => return Err(error(format!("{other} is not a style"))),
     }
-}
-
-/// Reads "#rrggbb".
-pub(crate) fn linear(color: &str) -> Result<[f32; 3], JsError> {
-    let wrong = || error(format!("{color} is not a color like #8090ff"));
-    let digits = color.strip_prefix('#').filter(|d| d.len() == 6).ok_or_else(wrong)?;
-    let number = u32::from_str_radix(digits, 16).map_err(|_| wrong())?;
-    Ok([16, 8, 0].map(|shift| channel((number >> shift) as u8)))
-}
-
-/// The light that a number between 0 and 255 in a picture stands for.
-pub(crate) fn channel(number: u8) -> f32 {
-    let c = f32::from(number) / 255.0;
-    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    let flags = [
+        ("extras", &mut style.extras),
+        ("shadows", &mut style.shadows),
+        ("headShadows", &mut style.head_shadows),
+        ("lampShadows", &mut style.lamp_shadows),
+        ("protectHighlights", &mut style.protect_highlights),
+    ];
+    for (key, part) in flags {
+        *part = flag(key).unwrap_or(*part);
+    }
+    let numbers = [
+        ("contactShadows", &mut style.contact_shadows),
+        ("roomShadowSoftness", &mut style.room_shadow_softness),
+        ("softFace", &mut style.soft_face),
+        ("glow", &mut glow.strength),
+        ("glowThreshold", &mut glow.threshold),
+    ];
+    for (key, part) in numbers {
+        *part = number(value, key).unwrap_or(*part);
+    }
+    if let Some(film) = get(value, "film") {
+        style.film = film.as_f64().map(|exposure| exposure as f32).or((film == true).then_some(1.0));
+    }
+    if let Some(shadow) = get(value, "bodyShadow") {
+        style.body_shadow = if shadow == false { None } else { Some(BodyShadow::default()) };
+        if let Some(settings) = &mut style.body_shadow {
+            if let Some(tint) = get(&shadow, "color") {
+                settings.color = color(&tint)?;
+            }
+            settings.softness = number(&shadow, "softness").unwrap_or(settings.softness);
+        }
+    }
+    if let Some(outline) = get(value, "outlinePixels") {
+        let ends: Vec<f32> =
+            js_sys::Array::from(&outline).iter().filter_map(|n| Some(n.as_f64()? as f32)).collect();
+        let &[thinnest, thickest] = &ends[..] else {
+            return Err(error("outlinePixels needs the thinnest and the thickest"));
+        };
+        style.outline_pixels = (thinnest, thickest);
+    }
+    Ok(())
 }

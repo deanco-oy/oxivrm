@@ -12,13 +12,18 @@ use oxivrm_wgpu::{Background, Camera, Glow, Lighting, Quality, Renderer, Scene, 
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 
+#[cfg(feature = "layers")]
+use crate::layers;
+#[cfg(feature = "touch")]
+use crate::values::{list, object};
 #[cfg(feature = "props")]
 use crate::{Prop, prop::Item};
 use crate::{
     avatar::{Avatar, Character},
     error,
-    lighting::{channel, lighting, linear},
+    lighting::{lighting, restyle},
     loading::{Loading, What},
+    values::{channel, linear},
 };
 
 /// Draws avatars into a canvas.
@@ -38,6 +43,9 @@ pub struct Viewer {
     /// The prop whose lamps are on, and how bright they are.
     #[cfg(feature = "props")]
     lamps: Option<(u32, f32)>,
+    /// What the page draws itself: an object with `behind` and `front`.
+    #[cfg(feature = "layers")]
+    layers: Option<JsValue>,
     /// The key for the next avatar or prop.
     next: u32,
     characters: Vec<Rc<RefCell<Character>>>,
@@ -142,6 +150,8 @@ impl Viewer {
             reflections: None,
             #[cfg(feature = "props")]
             lamps: None,
+            #[cfg(feature = "layers")]
+            layers: None,
             next: 0,
             characters: Vec::new(),
             #[cfg(feature = "props")]
@@ -289,52 +299,30 @@ impl Viewer {
         let Some(hit) = body.hit(&character.vrm.nodes, origin, direction) else {
             return Ok(JsValue::UNDEFINED);
         };
-        let three =
-            |v: Vec3| JsValue::from(v.to_array().map(JsValue::from).iter().collect::<js_sys::Array>());
-        let found = js_sys::Object::new();
-        let parts = [
+        Ok(object([
             ("bone", hit.bone.map_or(JsValue::UNDEFINED, |bone| bone.name().into())),
-            ("position", three(hit.position)),
-            ("normal", three(hit.normal)),
+            ("position", list(hit.position.to_array())),
+            ("normal", list(hit.normal.to_array())),
             ("distance", hit.distance.into()),
-        ];
-        for (key, value) in parts {
-            js_sys::Reflect::set(&found, &key.into(), &value).map_err(|_| error("no memory"))?;
-        }
-        Ok(found.into())
+        ]))
     }
 
-    /// Moves everything on by `seconds` and draws it.
+    /// Moves the animations of all avatars on. What the page changes afterwards goes on top of them.
     #[wasm_bindgen(skip_typescript)]
-    pub fn draw(&mut self, seconds: f32) {
-        let mut characters: Vec<_> = self.characters.iter().map(|c| c.borrow_mut()).collect();
-        for character in &mut characters {
-            let Character { vrm, animator, model, .. } = &mut **character;
-            animator.update(seconds, vrm);
-            vrm.update(seconds);
-            if let Some(model) = model {
-                model.update(&self.gpu.queue, vrm, seconds);
-            }
-            #[cfg(feature = "record")]
-            if let Character { vrm, recorder: Some(recorder), .. } = &mut **character {
-                recorder.record(seconds, vrm);
-            }
+    pub fn animate(&mut self, seconds: f32) {
+        for character in &self.characters {
+            character.borrow_mut().animate(seconds);
         }
-        #[cfg(feature = "props")]
-        let mut items: Vec<_> = self.items.iter().map(|i| i.borrow_mut()).collect();
-        #[cfg(feature = "props")]
-        for item in &mut items {
-            item.update(&self.gpu.queue, seconds, characters.iter().map(|c| (c.key, &c.vrm)));
-        }
+    }
 
-        if let Some(fade) = &mut self.fade {
-            fade.passed += seconds;
-            let t = if fade.seconds > 0.0 { (fade.passed / fade.seconds).min(1.0) } else { 1.0 };
-            self.lighting = fade.from.blend(&fade.to, t * t * (3.0 - 2.0 * t));
-            if t >= 1.0 {
-                self.fade = None;
-            }
-        }
+    /// Moves everything else on by `seconds` and draws it. Comes after `animate`.
+    #[wasm_bindgen(skip_typescript)]
+    pub fn draw(&mut self, seconds: f32) -> Result<(), JsValue> {
+        self.advance(seconds);
+        // Only borrowed for reading, so that the page can ask about avatars while it draws layers.
+        let characters: Vec<_> = self.characters.iter().map(|c| c.borrow()).collect();
+        #[cfg(feature = "props")]
+        let items: Vec<_> = self.items.iter().map(|i| i.borrow()).collect();
         self.scene.lighting.clone_from(&self.lighting);
         #[cfg(feature = "props")]
         if let Some((key, brightness)) = self.lamps
@@ -355,7 +343,7 @@ impl Viewer {
         }
 
         if self.gpu.lost.load(Ordering::Relaxed) {
-            return;
+            return Ok(());
         }
         let Gpu { device, queue, surface, config, renderer, .. } = &mut self.gpu;
         let size = (self.canvas.width().max(1), self.canvas.height().max(1));
@@ -374,17 +362,69 @@ impl Viewer {
         }
         use wgpu::CurrentSurfaceTexture as Frame;
         let (Frame::Success(frame) | Frame::Suboptimal(frame)) = surface.get_current_texture() else {
-            return;
+            return Ok(());
         };
         let view = frame.texture.create_view(&Default::default());
         let models: Vec<_> = shown().filter_map(|c| c.model.as_ref()).collect();
         #[cfg(not(feature = "props"))]
-        renderer.render(device, queue, &view, size, &self.scene, &models);
+        let props = [];
         #[cfg(feature = "props")]
         let props: Vec<_> = items.iter().filter_map(|i| i.model.as_ref()).collect();
-        #[cfg(feature = "props")]
+        #[cfg(feature = "layers")]
+        if let Some(layers) = &self.layers {
+            let samples = renderer.samples();
+            let mut result = Ok(());
+            renderer.render_with_layers(
+                device,
+                queue,
+                &view,
+                size,
+                &self.scene,
+                &models,
+                &props,
+                &mut |layer| {
+                    if result.is_ok() {
+                        result = layers::call(layers, device, queue, samples, layer);
+                    }
+                },
+            );
+            queue.present(frame);
+            return result;
+        }
         renderer.render_with_props(device, queue, &view, size, &self.scene, &models, &props);
         queue.present(frame);
+        Ok(())
+    }
+}
+
+impl Viewer {
+    /// Moves everything on that comes after the animations.
+    fn advance(&mut self, seconds: f32) {
+        let mut characters: Vec<_> = self.characters.iter().map(|c| c.borrow_mut()).collect();
+        for character in &mut characters {
+            let Character { vrm, model, .. } = &mut **character;
+            vrm.update(seconds);
+            if let Some(model) = model {
+                model.update(&self.gpu.queue, vrm, seconds);
+            }
+            #[cfg(feature = "record")]
+            if let Character { vrm, recorder: Some(recorder), .. } = &mut **character {
+                recorder.record(seconds, vrm);
+            }
+        }
+        #[cfg(feature = "props")]
+        for item in &self.items {
+            item.borrow_mut().update(&self.gpu.queue, seconds, characters.iter().map(|c| (c.key, &c.vrm)));
+        }
+
+        if let Some(fade) = &mut self.fade {
+            fade.passed += seconds;
+            let t = if fade.seconds > 0.0 { (fade.passed / fade.seconds).min(1.0) } else { 1.0 };
+            self.lighting = fade.from.blend(&fade.to, t * t * (3.0 - 2.0 * t));
+            if t >= 1.0 {
+                self.fade = None;
+            }
+        }
     }
 }
 
@@ -434,6 +474,19 @@ impl Viewer {
         let lamp_shadows = self.scene.style.lamp_shadows;
         self.scene.style = Style { lamp_shadows, ..if plain { Style::PLAIN } else { Style::default() } };
         self.scene.glow = if plain { Glow { strength: 0.0, ..Glow::default() } } else { Glow::default() };
+    }
+
+    /// Changes parts of the style: those that a `Style` has.
+    #[wasm_bindgen(js_name = setStyle, skip_typescript)]
+    pub fn set_style(&mut self, style: &JsValue) -> Result<(), JsError> {
+        restyle(style, &mut self.scene.style, &mut self.scene.glow)
+    }
+
+    /// `Viewer.setLayers` in index.d.ts.
+    #[cfg(feature = "layers")]
+    #[wasm_bindgen(js_name = setLayers, skip_typescript)]
+    pub fn set_layers(&mut self, layers: Option<js_sys::Object>) {
+        self.layers = layers.map(Into::into);
     }
 
     /// Whether lamps cast shadows, besides the main light. Off by default. Each lamp takes about

@@ -276,15 +276,17 @@ function recover(viewer) {
   return known.recovering;
 }
 
-Viewer.prototype.frame = function (seconds) {
+Viewer.prototype.frame = function (seconds, afterAnimations) {
   if (this.lost && !viewers.get(this).gaveUp) recover(this);
   // #if lipsync
   for (const listener of listeners.values()) listener.hear();
   // #endif
+  this.animate(seconds);
+  afterAnimations?.(seconds);
   this.draw(seconds);
 };
 
-Viewer.prototype.run = function (canvas, beforeFrame) {
+Viewer.prototype.run = function (canvas, beforeFrame, afterAnimations) {
   let last;
   let request = requestAnimationFrame(function frame(now) {
     request = requestAnimationFrame(frame.bind(this));
@@ -298,10 +300,21 @@ Viewer.prototype.run = function (canvas, beforeFrame) {
       canvas.height = height;
     }
     beforeFrame?.(seconds);
-    this.frame(seconds);
+    this.frame(seconds, afterAnimations);
   }.bind(this));
   return () => cancelAnimationFrame(request);
 };
+
+Object.defineProperty(Motion.prototype, "extras", {
+  get() {
+    return JSON.parse(this.extrasJson) ?? undefined;
+  },
+  // #if record
+  set(value) {
+    this.setExtrasJson(JSON.stringify(value ?? null));
+  },
+  // #endif
+});
 
 Avatar.prototype.play = function (motion, options = {}) {
   const { layer = 0, fade = 0.4, speed = 1, repeat = "loop", parts = [], add = false } = options;

@@ -12,7 +12,7 @@ done
 check --workspace --all-targets
 if rustup target list --installed | grep -q wasm32-unknown-unknown; then
   check -p oxivrm-web --target wasm32-unknown-unknown --no-default-features
-  for feature in limbs lines lipsync props record touch; do
+  for feature in layers limbs lines lipsync props record swing touch; do
     check -p oxivrm-web --target wasm32-unknown-unknown --no-default-features --features "$feature"
   done
   check -p oxivrm-web --target wasm32-unknown-unknown

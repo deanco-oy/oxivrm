@@ -286,6 +286,257 @@ await test(
 );
 
 await test(
+  "eyes and head turn by angles",
+  () => {
+    /** Where the eyes are: they are in front of the neck, so they move when the head turns. */
+    const turn = () => {
+      const [left, up] = avatar.bonePosition("leftEye");
+      return { left, down: -up };
+    };
+    const settle = () => (run(150), turn());
+    const start = settle();
+    avatar.lookToward(40, 0);
+    const left = settle().left - start.left;
+    look("look-left");
+    avatar.lookToward(-40, 0);
+    const right = settle().left - start.left;
+    avatar.lookToward(0, 30);
+    const down = settle().down - start.down;
+    avatar.lookToward(40, 0);
+    avatar.setFollow({ headTurn: 10 });
+    const little = settle().left - start.left;
+    avatar.setFollow(false);
+    const still = settle().left - start.left;
+    avatar.setFollow({});
+    avatar.lookFreely();
+    settle();
+    return { left, right, down, little, still };
+  },
+  ({ left, right, down, little, still }) => {
+    assert.ok(left > 0.001 && right < -0.001 && down > 0.001 && little < left / 2 && Math.abs(still) < 0.001);
+  },
+);
+
+await test(
+  "a page changes bones on top of an animation",
+  async () => {
+    const close = (a, b) => Math.max(...a.map((value, i) => Math.abs(value - b[i]))) < 1e-5;
+    const pause = await oxivrm.loadMotion("/dance.vrma");
+    avatar.play(pause, { fade: 0, speed: 0, from: 1 });
+    run(2);
+    const played = [...avatar.boneRotation("rightUpperArm")];
+    const hips = [...avatar.hipsPosition];
+    const hand = avatar.bonePosition("rightHand");
+    const seen = [];
+    const change = () => {
+      seen.push(close(avatar.boneRotation("rightUpperArm"), played) && close(avatar.hipsPosition, hips));
+      avatar.adjustBone("rightUpperArm", 0, 0, 0, 1);
+      avatar.adjustBone("rightUpperArm", 0, 0, Math.SQRT1_2, Math.SQRT1_2);
+      avatar.adjustHips(hips[0], hips[1] - 0.1, hips[2]);
+    };
+    for (let i = 0; i < 3; i++) viewer.frame(1 / 60, change);
+    const moved = avatar.bonePosition("rightHand");
+    viewer.frame(1 / 60);
+    const found = { seen, raised: moved[1] - hand[1], back: close(avatar.boneRotation("rightUpperArm"), played) };
+    found.hips = close(avatar.hipsPosition, hips);
+    avatar.stop(0, 0);
+    // The same for a bone that no animation moves.
+    run(2);
+    const rest = [...avatar.boneRotation("neck")];
+    viewer.frame(1 / 60, () => avatar.adjustBone("neck", 0, 1, 0, 0));
+    run(1);
+    found.rest = close(avatar.boneRotation("neck"), rest);
+    try { avatar.adjustBone("tail", 0, 0, 0, 1); } catch (error) { found.message = error.message; }
+    return found;
+  },
+  (found) => {
+    assert.deepEqual(found.seen, [true, true, true]);
+    assert.ok(Math.abs(found.raised) > 0.1 && found.back && found.hips && found.rest && found.message);
+  },
+);
+
+await test(
+  "notes in animations, and when they start over or end",
+  async () => {
+    const motion = oxivrm.Motion.empty();
+    motion.setBone("head", [0, 0.5], [0, 0, 0, 1, 0, 0, 0, 1]);
+    const none = motion.extras;
+    motion.extras = { steps: [0.1, 0.4], tag: "wälk" };
+    const again = await oxivrm.loadMotion(motion.toVrma());
+    const events = [];
+    const count = (frames) => {
+      for (let i = 0; i < frames; i++) {
+        run(1);
+        events.push(...avatar.events.map(({ layer, kind }) => `${layer} ${kind}`));
+      }
+    };
+    avatar.play(again, { fade: 0 });
+    count(70);
+    avatar.play(again, { fade: 0, repeat: "hold", layer: 1 });
+    avatar.stop(0, 0);
+    count(40);
+    avatar.stop(1, 0);
+    run(1);
+    motion.extras = undefined;
+    return { none, extras: again.extras, events, cleared: motion.extras };
+  },
+  (found) => {
+    assert.deepEqual(found.extras, { steps: [0.1, 0.4], tag: "wälk" });
+    assert.deepEqual([found.none, found.cleared], [undefined, undefined]);
+    assert.deepEqual(found.events, ["0 looped", "0 looped", "1 ended"]);
+  },
+);
+
+await test(
+  "hair and clothes swing as the page wants, and can be held",
+  () => {
+    const names = avatar.swingingBones;
+    const swing = avatar.getSwing(names[0]);
+    const before = look();
+    const found = { names: names.length, keys: Object.keys(swing).length, none: avatar.getSwing("nothing") };
+    // Everything floats up.
+    avatar.setSwing({ gravity: 3, gravityDirection: [0, 1, 0], stiffness: 0 });
+    run(90);
+    found.floating = changes(before, look("floating"));
+    found.all = names.every((name) => avatar.getSwing(name).gravity === 3);
+    avatar.setSwing({ gravity: 0.5 }, names[0]);
+    found.some = names.filter((name) => avatar.getSwing(name).gravity === 0.5).length;
+    found.wrong = avatar.setSwing({ gravity: 1 }, "nothing");
+    avatar.setSwing(swing);
+    run(120);
+
+    const at = avatar.bonePosition("head");
+    const near = avatar.nearestStrand(at[0], at[1], at[2] - 0.2);
+    found.near = typeof near.strand === "number" && names.includes(near.bone) && near.distance < 1;
+    const calm = look();
+    avatar.holdStrand(near.strand, at[0] + 0.5, at[1] + 0.2, at[2]);
+    run(60);
+    found.held = changes(calm, look("held"));
+    avatar.dropStrand(near.strand);
+    avatar.dropStrand(99999);
+    avatar.holdStrand(99999, 0, 0, 0);
+    run(180);
+    const after = look();
+    found.dropped = changes(calm, after);
+    avatar.push(at[0], at[1], at[2], 1, 6, 0, 0);
+    run(4);
+    found.pushed = changes(after, look("pushed"));
+    run(180);
+    return found;
+  },
+  (found) => {
+    assert.ok(found.names > 5 && found.keys === 6 && found.none === undefined && found.wrong === false);
+    assert.ok(found.all && found.some >= 1 && found.some < found.names && found.near);
+    assert.ok(found.floating > 30 && found.held > 5 && found.dropped < found.held && found.pushed > 5);
+  },
+);
+
+await test(
+  "the style changes in parts",
+  () => {
+    const before = look();
+    const found = {};
+    const styles = {
+      body: { bodyShadow: { color: [0.1, 0.1, 0.4], softness: 0.03 } },
+      film: { film: 1.2 },
+      hard: { shadows: false, extras: false },
+      outline: { outlinePixels: [4, 8] },
+      glow: { glow: 1, glowThreshold: 0.3 },
+      plain: { from: "plain" },
+    };
+    for (const [name, style] of Object.entries(styles)) {
+      viewer.setStyle(style);
+      found[name] = changes(before, look(`style-${name}`));
+      viewer.setStyle({ from: "default" });
+    }
+    viewer.setStyle({ bodyShadow: true, film: true });
+    look();
+    viewer.setStyle({ bodyShadow: false, film: false });
+    found.back = changes(before, look());
+    const messages = [{ from: "mine" }, { outlinePixels: [1] }].map((style) => {
+      try { viewer.setStyle(style); } catch (error) { return error.message; }
+    });
+    return { ...found, messages };
+  },
+  ({ back, messages, ...found }) => {
+    assert.ok(back < 5 && Object.values(found).every((count) => count > 20));
+    assert.deepEqual(messages, ["mine is not a style", "outlinePixels needs the thinnest and the thickest"]);
+  },
+);
+
+await test(
+  "a page draws behind and in front of the avatar",
+  () => {
+    const before = look();
+    let made;
+    /** Fills a part of the picture, at a distance where the avatar is or in front of it. */
+    const fill = ({ device, queue, color, depth, samples, colorFormat, depthFormat, viewProjection }, z, paint) => {
+      if (made?.device !== device) {
+        const module = device.createShaderModule({ code: `
+          struct Settings { view: mat4x4f, color: vec4f, z: vec4f }
+          @group(0) @binding(0) var<uniform> settings: Settings;
+          @vertex fn corner(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+            let at = vec2f(f32(i % 2u), f32(i / 2u)) * 1.2 - vec2f(1.2, 0.0);
+            return settings.view * vec4f(at, settings.z.x, 1.0);
+          }
+          @fragment fn paint() -> @location(0) vec4f { return settings.color; }` });
+        const pipeline = device.createRenderPipeline({
+          layout: "auto",
+          vertex: { module },
+          fragment: { module, targets: [{ format: colorFormat }] },
+          primitive: { topology: "triangle-strip" },
+          depthStencil: { format: depthFormat, depthWriteEnabled: true, depthCompare: "greater-equal" },
+          multisample: { count: samples },
+        });
+        made = { device, pipeline };
+      }
+      const buffer = device.createBuffer({ size: 96, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      queue.writeBuffer(buffer, 0, new Float32Array([...viewProjection, ...paint, z, 0, 0, 0]));
+      const entries = [{ binding: 0, resource: { buffer } }];
+      const encoder = device.createCommandEncoder();
+      const pass = encoder.beginRenderPass({
+        colorAttachments: [{ view: color, loadOp: "load", storeOp: "store" }],
+        depthStencilAttachment: { view: depth, depthLoadOp: "load", depthStoreOp: "store" },
+      });
+      pass.setPipeline(made.pipeline);
+      pass.setBindGroup(0, device.createBindGroup({ layout: made.pipeline.getBindGroupLayout(0), entries }));
+      pass.draw(4);
+      pass.end();
+      queue.submit([encoder.finish()]);
+    };
+    const [green, red] = [[0, 0.5, 0, 1], [0.5, 0, 0, 1]];
+    /** How many points are green and red. The avatar covers some of what is behind it. */
+    const count = (name) => {
+      const found = [0, 0];
+      const points = look(name);
+      for (let i = 0; i < points.length; i += 4) {
+        const [r, g, b] = points.slice(i, i + 3);
+        if (g > 100 && r < 40 && b < 40) found[0]++;
+        if (r > 100 && g < 40 && b < 40) found[1]++;
+      }
+      return found;
+    };
+    const found = {};
+    viewer.setLayers({ behind: (layer) => fill(layer, -1, green) });
+    found.behind = count("layer-behind");
+    viewer.setLayers({ front: (layer) => fill(layer, -1, green) });
+    found.frontButFar = count("layer-front-far");
+    viewer.setLayers({ front: (layer) => fill(layer, 1, red), behind: (layer) => fill(layer, -1, green) });
+    found.both = count("layer-both");
+    let asked;
+    viewer.setLayers({ front: () => { asked = avatar.bonePosition("head").length; throw new Error("mine"); } });
+    try { look(); } catch (error) { found.message = error.message; }
+    viewer.setLayers();
+    return { ...found, asked, off: changes(before, look()) };
+  },
+  ({ behind, frontButFar, both, message, asked, off }) => {
+    assert.ok(behind[0] > 500 && behind[1] === 0 && Math.abs(behind[0] - frontButFar[0]) < 100);
+    assert.ok(both[1] > behind[0] && both[0] < behind[0]);
+    assert.deepEqual([message, asked, off], ["mine", 3, 0]);
+  },
+);
+
+await test(
   "movement is recorded",
   () => {
     avatar.startRecording();
@@ -510,10 +761,14 @@ await test(
     avatar.setExpression("happy", 1, 0);
     run(30);
     const before = look();
+    const devices = new Set();
+    viewer.setLayers({ front: (layer) => devices.add(layer.device) });
+    look();
     device.destroy();
     await recovered(() => !visible());
     const back = await recovered(visible);
     const same = changes(before, look("reset"));
+    viewer.setLayers();
     // Also in the middle of loading.
     const loading = viewer.load("/avatar.vrm");
     await new Promise((resolve) => setTimeout(resolve, 60));
@@ -525,9 +780,9 @@ await test(
     const two = changes(before, look("reset-two"));
     viewer.remove(other);
     other.free();
-    return { back, same, loaded, two, removed: changes(before, look()) };
+    return { back, devices: devices.size, same, loaded, two, removed: changes(before, look()) };
   },
-  (found) => assert.ok(found.back && found.same < 30 && found.loaded && found.two > 200 && found.removed < 30),
+  (found) => assert.ok(found.back && found.devices === 2 && found.same < 30 && found.loaded && found.two > 200 && found.removed < 30),
 );
 
 if (pictures) {

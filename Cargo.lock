@@ -1402,6 +1402,7 @@ dependencies = [
  "oxivrm-convert",
  "oxivrm-lipsync",
  "oxivrm-wgpu",
+ "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
