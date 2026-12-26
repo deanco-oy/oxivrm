@@ -1,0 +1,103 @@
+# oxivrm for web pages
+
+Shows VRM avatars in a canvas, with [oxivrm] and [oxivrm-wgpu] compiled to
+WebAssembly. Everything happens in the browser: files that people open are not uploaded.
+
+```js
+import { createViewer, loadMotion } from "./dist/index.js";
+
+const viewer = await createViewer(canvas, { quality: "medium" });
+const avatar = await viewer.load("avatar.vrm");            // or a File, Blob or ArrayBuffer
+avatar.setAlive(true);                                     // breathing, blinking, small glances
+avatar.setExpression("happy", 0.7, 0.3);                   // to 0.7, over 0.3 seconds
+avatar.play(await loadMotion("dance.vrma"));               // also FBX, BVH, glTF and VMD
+viewer.setLighting("sunset", 1);
+viewer.setBackground("#5a4b89", "#f99c61");                // without colors, the page shows through
+
+const middle = avatar.height / 2;
+const stop = viewer.run(canvas, (seconds) => {             // draws every animation frame
+  viewer.setCamera(0, middle, 4, 0, middle, 0);
+  avatar.lookAt(0, middle, 4);
+});
+
+stop();
+viewer.remove(avatar);
+avatar.free();                                             // JavaScript does not do this by itself in time
+```
+
+More of what it can do:
+
+```js
+const avatar = await viewer.load(file, { touch: true, progress: (share) => (bar.value = share) });
+const room = await viewer.loadProp("room.glb");            // any glTF binary without an avatar
+viewer.useLampsOf(room);                                   // the lamps in its file
+room.play("door", 1, "hold");                              // its own animations
+const cup = await viewer.loadProp("cup.glb");
+cup.hold(avatar, "rightHand");                             // or cup.wear(avatar), cup.fixTo(avatar, "chest")
+
+avatar.play(walk);                                         // layers: walk, and wave with one arm
+avatar.play(wave, { layer: 1, repeat: "once", parts: ["rightArm"] });
+avatar.plantFeet(true);                                    // no sliding
+avatar.reach("leftHand", 0.3, 1, 0.4);
+avatar.setMorph("smile_left", 0.4);                        // any shape of the face, for face tracking
+
+const stop = avatar.listen(audioNode);                     // the mouth follows a voice or a microphone
+avatar.speakAlong(await loadSpeech("hello.mp3"), player.currentTime); // every frame; more exact
+
+canvas.onclick = ({ offsetX, offsetY }) => viewer.pick(avatar, offsetX, offsetY)?.bone; // "head"
+
+avatar.startRecording();
+const vrma = avatar.stopRecording().toVrma();              // or make a movement: Motion.empty().setBone(...)
+
+viewer.setLighting({ from: "night", color: "#ffd0a0", lamps: [{ position: [1, 2, 1], color: "#ff4000" }] });
+viewer.setReflections("studio");                           // for metal and leather
+viewer.setFirstPerson(avatar);                             // what the avatar sees
+```
+
+`dist/index.d.ts` and `dist/oxivrm_core.d.ts` list everything, with types. To drive the loop yourself, call
+`viewer.frame(seconds)` instead of `viewer.run`. Positions are in meters, with +Y up, and avatars face +Z.
+
+## Build it
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.131           # the version of wasm-bindgen in Cargo.lock
+npm install
+npm run build                                              # writes dist/ and prints the sizes
+npm test                                                   # opens the sample avatars in Chrome and tries every part
+```
+
+`dist/demo.html` is a viewer in a single file. Open it with a double click and drop an avatar on it.
+
+The download is 520 KB with Brotli. A page that needs less can leave parts out: `node build.mjs --features=limbs,props`
+builds only the ones it names, and `--features=` none, which makes 340 KB.
+
+| Feature | Adds | Size |
+| --- | --- | --- |
+| `astc` | compressed textures on phones and tablets, which take a quarter of the memory there | 3 KB |
+| `convert` | FBX, BVH, glTF and VMD animations, besides VRMA | 72 KB |
+| `lipsync` | mouth shapes from sound: `listen` and `loadSpeech` | 33 KB |
+| `props` | rooms, furniture and things to hold or wear | 31 KB |
+| `limbs` | planted feet, reaching hands, and the breathing in `setAlive`, which only blinks without it | 15 KB |
+| `touch` | `pick`, which finds what is under the mouse | 10 KB |
+| `record` | making, recording and saving animations | 8 KB |
+| `lines` | `showPhysics`, which draws how hair and clothes swing | 5 KB |
+
+The page that takes dropped files is only in `demo/`, and is not part of the library.
+
+`dist/THIRD-PARTY-NOTICES.md` has the licenses of everything in the build. Publish it together with the other files. The
+build stops if a library has a license that is not known to fit.
+
+## Good to know
+
+- It needs WebGPU, which not every browser and computer has. `createViewer` fails without it, so show a message.
+- It was only tested in Chrome on a computer. Phones, Firefox and Safari are not tested.
+- Serve the files with gzip or Brotli. The core shrinks to a third.
+- Web workers read the images, so that the page keeps moving. Pages that forbid workers still load avatars, but
+  stutter meanwhile. The policy of a page has to allow `'wasm-unsafe-eval'`.
+- Browsers take the graphics card away at times, such as when its driver is updated or a phone runs out of memory.
+  The viewer then loads all files again by itself, and avatars go on where they were. So keep files reachable at
+  their addresses, or give their content to `load`, which remembers it.
+
+[oxivrm]: https://github.com/deanco-oy/oxivrm/blob/main/README.md
+[oxivrm-wgpu]: https://github.com/deanco-oy/oxivrm/blob/main/crates/oxivrm-wgpu/README.md

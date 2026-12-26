@@ -1,0 +1,60 @@
+# Keep features and dependencies the same as in crates/oxivrm-wgpu/Cargo.toml, except for wgpu.
+[package]
+name = "oxivrm-wgpu30"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "oxivrm-wgpu for wgpu 30, which Bevy 0.20 uses"
+keywords = ["vrm", "avatar", "wgpu", "mtoon", "toon"]
+categories = ["graphics", "rendering", "game-development"]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/deanco-oy/oxivrm"
+readme = "../../oxivrm-wgpu/README.md"
+
+# The same source as oxivrm-wgpu. Once Bevy uses the same wgpu, this package can go.
+[lib]
+name = "oxivrm_wgpu"
+path = "../../oxivrm-wgpu/src/lib.rs"
+doctest = false
+
+[features]
+default = ["astc", "crowds", "jpeg", "pack", "webp", "dx12", "gles", "metal", "vulkan", "webgpu"]
+
+# Compressed textures on phones and tablets. Desktop GPUs do not need it.
+astc = []
+# Simpler meshes for avatars that are far away.
+crowds = []
+# Leaves out the parts of textures that no mesh shows.
+pack = []
+
+# Image formats besides PNG.
+jpeg = ["image/jpeg"]
+webp = ["image/webp"]
+
+# Graphics systems. Each only has an effect where it exists.
+dx12 = ["wgpu/dx12"]
+gles = ["wgpu/gles"]
+metal = ["wgpu/metal"]
+vulkan = ["wgpu/vulkan"]
+webgpu = ["wgpu/webgpu"]
+
+[dependencies]
+bytemuck = { version = "1", features = ["derive"] }
+glam = { version = "0.34", features = ["bytemuck"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+oxivrm = { version = "0.1.0", path = "../../oxivrm", default-features = false }
+thiserror = "2"
+wgpu = { version = "30", default-features = false, features = ["std", "wgsl"] }
+
+[dev-dependencies]
+base64 = "0.22"
+bcdec_rs = "0.2"
+texture2ddecoder = "0.1"
+
+[package.metadata.docs.rs]
+all-features = true
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(oxivrm_wgpu30)"] }

@@ -1,0 +1,540 @@
+// Uses every part of dist/ from a page in a real Chrome: rooms and things to hold, layered
+// animations, recording, feet and hands, clicks, lip sync, light, first person, and what happens when
+// the graphics card is reset. `node tests/parts.mjs [--pictures folder]`. Needs a build with every
+// feature. CHROME is the path of the browser.
+import assert from "node:assert/strict";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
+import { chromium } from "playwright-core";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const at = process.argv.indexOf("--pictures");
+const pictures = at < 0 ? undefined : process.argv[at + 1];
+if (pictures) mkdirSync(pictures, { recursive: true });
+
+/** A .glb file with boxes: a name, the middle and the size of each. The last one goes up and down. */
+function boxes(parts, lamp) {
+  const corners = [];
+  for (const axis of [0, 1, 2]) {
+    for (const side of [-0.5, 0.5]) {
+      for (const [u, v] of [[-1, -1], [1, -1], [1, 1], [-1, -1], [1, 1], [-1, 1]]) {
+        const corner = [0, 0, 0];
+        corner[axis] = side;
+        corner[(axis + 1) % 3] = (side < 0 ? v : u) / 2;
+        corner[(axis + 2) % 3] = (side < 0 ? u : v) / 2;
+        corners.push(corner);
+      }
+    }
+  }
+  const last = parts.at(-1)[1];
+  const up = [last[0], last[1] + 0.5, last[2]];
+  const numbers = new Float32Array([...corners.flat(), 0, 1, 2, ...last, ...up, ...last]);
+  const nodes = parts.map(([name, translation, scale]) => ({ name, translation, scale, mesh: 0 }));
+  const json = {
+    asset: { version: "2.0" },
+    scene: 0,
+    scenes: [{ nodes: [...nodes.keys(), ...(lamp ? [nodes.length] : [])] }],
+    nodes: [...nodes, ...(lamp ? [{ translation: lamp, extensions: { KHR_lights_punctual: { light: 0 } } }] : [])],
+    extensionsUsed: ["KHR_lights_punctual"],
+    extensions: { KHR_lights_punctual: { lights: [{ type: "point", color: [1, 0.2, 0.1], intensity: 5 }] } },
+    meshes: [{ primitives: [{ attributes: { POSITION: 0 }, material: 0 }] }],
+    materials: [{ pbrMetallicRoughness: { baseColorFactor: [0.6, 0.6, 0.6, 1], metallicFactor: 0 } }],
+    buffers: [{ byteLength: numbers.byteLength }],
+    bufferViews: [{ buffer: 0, byteLength: 432 }, { buffer: 0, byteOffset: 432, byteLength: 48 }],
+    accessors: [
+      { bufferView: 0, componentType: 5126, count: 36, type: "VEC3", min: [-0.5, -0.5, -0.5], max: [0.5, 0.5, 0.5] },
+      { bufferView: 1, componentType: 5126, count: 3, type: "SCALAR", min: [0], max: [2] },
+      { bufferView: 1, byteOffset: 12, componentType: 5126, count: 3, type: "VEC3" },
+    ],
+    animations: [{
+      name: "lift",
+      samplers: [{ input: 1, output: 2 }],
+      channels: [{ sampler: 0, target: { node: nodes.length - 1, path: "translation" } }],
+    }],
+  };
+  const text = Buffer.from(JSON.stringify(json));
+  const padded = Buffer.concat([text, Buffer.alloc((4 - (text.length % 4)) % 4, " ")]);
+  const data = Buffer.from(numbers.buffer);
+  const word = (...values) => Buffer.from(new Uint32Array(values).buffer);
+  const all = [word(padded.length, 0x4e4f534a), padded, word(data.length, 0x004e4942), data];
+  return Buffer.concat([word(0x46546c67, 2, 12 + Buffer.concat(all).length), ...all]);
+}
+
+/** A voice that says five vowels between two pauses, as a .wav file: a buzz with their resonances. */
+function voice() {
+  const rate = 16000;
+  const sound = new Array(rate / 2).fill(0);
+  let phase = 0;
+  for (const vowel of [[750, 1200, 2500], [290, 2250, 3000], [320, 1300, 2300], [450, 1950, 2600], [480, 850, 2500]]) {
+    const resonators = vowel.map((hz) => ({ hz, last: 0, before: 0 }));
+    for (let i = 0; i < rate * 0.3; i++) {
+      phase += 120 / rate;
+      let sample = 0;
+      for (let k = 1; k < 40; k++) sample += Math.sin(2 * Math.PI * phase * k) / k;
+      for (const all of resonators) {
+        const r = Math.exp((-Math.PI * (50 + all.hz * 0.04)) / rate);
+        const b = 2 * r * Math.cos((2 * Math.PI * all.hz) / rate);
+        sample = (1 - b + r * r) * sample + b * all.last - r * r * all.before;
+        [all.before, all.last] = [all.last, sample];
+      }
+      const time = i / rate / 0.3;
+      sound.push(sample * 0.05 * Math.min(1, time * 10, (1 - time) * 10));
+    }
+  }
+  sound.push(...new Array(rate / 2).fill(0));
+  const wav = Buffer.alloc(44 + sound.length * 2);
+  wav.write("RIFF    WAVEfmt ");
+  wav.writeUInt32LE(36 + sound.length * 2, 4);
+  [16, 0x10001, rate, rate * 2, 0x100002].forEach((word, i) => wav.writeUInt32LE(word, 16 + i * 4));
+  wav.write("data", 36);
+  wav.writeUInt32LE(sound.length * 2, 40);
+  sound.forEach((sample, i) => wav.writeInt16LE(Math.round(Math.max(-1, Math.min(1, sample)) * 32767), 44 + i * 2));
+  return wav;
+}
+
+const samples = join(here, "../../../avatars");
+const served = {
+  "/": ["text/html", '<!doctype html><canvas id="canvas" width="360" height="480" style="width:360px;height:480px">'],
+  "/room.glb": ["model/gltf-binary", boxes([["floor", [0, -0.05, 0], [6, 0.1, 6]], ["table", [0.8, 0.35, 0], [0.5, 0.7, 0.5]], ["lid", [-0.8, 0.5, 0], [0.4, 0.1, 0.4]]], [0, 1.5, 1])],
+  "/stick.glb": ["model/gltf-binary", boxes([["stick", [0, 0.1, 0], [0.03, 0.5, 0.03]]])],
+  "/speech.wav": ["audio/wav", voice()],
+  "/avatar.vrm": ["model/gltf-binary", readFileSync(join(samples, "sample-a.vrm"))],
+  "/dance.vrma": ["model/gltf-binary", readFileSync(join(samples, "sample.vrma"))],
+};
+// Another site, which sends the avatar compressed. Its headers are mostly hidden from the page.
+const packed = gzipSync(served["/avatar.vrm"][1]);
+const elsewhere = createServer((_, response) => {
+  const headers = { "access-control-allow-origin": "*", "content-encoding": "gzip" };
+  response.writeHead(200, { ...headers, "content-length": packed.length }).end(packed);
+});
+await new Promise((resolve) => elsewhere.listen(0, resolve));
+const { port } = elsewhere.address();
+const kinds = { js: "text/javascript", wasm: "application/wasm" };
+
+const args = ["--enable-unsafe-webgpu", "--use-webgpu-adapter=swiftshader", "--enable-features=Vulkan"];
+args.push("--use-angle=swiftshader", "--use-vulkan=swiftshader", "--autoplay-policy=no-user-gesture-required");
+// The page itself comes from this test and not from the network, so the browser would ask first.
+args.push("--disable-features=LocalNetworkAccessChecks");
+const browser = await chromium.launch({ executablePath: process.env.CHROME ?? "/usr/bin/google-chrome", args });
+const page = await browser.newPage();
+const problems = [];
+page.on("console", (m) => ["error", "warning"].includes(m.type()) && problems.push(m.text()));
+page.on("pageerror", (e) => problems.push(e.message));
+await page.route("**", (route) => {
+  const { pathname, port: asked } = new URL(route.request().url());
+  if (asked === `${port}`) return route.continue();
+  if (served[pathname]) return route.fulfill({ contentType: served[pathname][0], body: served[pathname][1] });
+  if (!pathname.startsWith("/dist/")) return route.fulfill({ status: 404 });
+  route.fulfill({ contentType: kinds[pathname.split(".").pop()], body: readFileSync(join(here, "..", pathname)) });
+});
+await page.goto("http://localhost/");
+await page.evaluate(async () => {
+  const { requestDevice } = GPUAdapter.prototype;
+  GPUAdapter.prototype.requestDevice = async function (...args) {
+    return (window.device = await requestDevice.apply(this, args));
+  };
+  window.oxivrm = await import("/dist/index.js");
+  window.canvas = document.getElementById("canvas");
+  window.viewer = await oxivrm.createViewer(canvas);
+  viewer.setBackground("#8d92a0");
+  viewer.setCamera(0, 0.9, 4, 0, 0.8, 0);
+  /** Moves on without a picture to look at, so it can be tiny, which is faster. */
+  window.run = (frames) => {
+    [canvas.width, canvas.height] = [18, 24];
+    for (let i = 0; i < frames; i++) viewer.frame(1 / 60);
+    [canvas.width, canvas.height] = [360, 480];
+  };
+  /** The canvas can only be read right after it was drawn. */
+  window.look = (name) => {
+    viewer.frame(1 / 60);
+    const small = new OffscreenCanvas(90, 120).getContext("2d", { willReadFrequently: true });
+    small.drawImage(canvas, 0, 0, 90, 120);
+    if (name) (window.pictures ??= {})[name] = canvas.toDataURL("image/png");
+    return small.getImageData(0, 0, 90, 120).data;
+  };
+  /** How many of the 10,800 points of two pictures differ. */
+  window.changes = (a, b) => {
+    let count = 0;
+    for (let i = 0; i < a.length; i += 4) {
+      count += Math.max(...[0, 1, 2].map((c) => Math.abs(a[i + c] - b[i + c]))) > 12;
+    }
+    return count;
+  };
+});
+
+let failed = 0;
+/** `inPage` returns what to compare with `expected`, or what `check` looks at. */
+async function test(name, inPage, check, argument) {
+  let found;
+  try {
+    found = await page.evaluate(inPage, argument);
+    check(found);
+    assert.deepEqual(problems, []);
+    console.log(`ok     ${name}: ${JSON.stringify(found)}`);
+  } catch (error) {
+    failed++;
+    console.log(`FAILED ${name}: ${error.message.split("\n").slice(0, 4).join(" ")} ${JSON.stringify(found) ?? ""}`);
+  }
+  problems.length = 0;
+}
+
+await test(
+  "an avatar loads, says how far it is, and can be clicked",
+  async () => {
+    const shares = [];
+    window.empty = look();
+    window.avatar = await viewer.load("/avatar.vrm", { touch: true, progress: (share) => shares.push(share) });
+    const picked = viewer.pick(avatar, 180, 240);
+    return {
+      changed: changes(empty, look("avatar")),
+      last: shares.at(-1),
+      bone: picked.bone,
+      sizes: [picked.position.length, picked.normal.length],
+      far: Math.round(picked.distance),
+      beside: viewer.pick(avatar, 5, 5) === undefined,
+    };
+  },
+  (found) => {
+    assert.ok(found.changed > 500);
+    assert.deepEqual([found.last, found.sizes, found.far, found.beside], [1, [3, 3], 4, true]);
+    assert.match(found.bone, /hips|spine|chest|Leg|Hand|Arm/i);
+  },
+);
+
+await test(
+  "the browser reads JPEG and WebP images, also transparent ones",
+  async () => {
+    const { prepare } = await import("/dist/image.js");
+    const found = {};
+    for (const [type, alpha, turned] of [["jpeg", 1], ["jpeg", 1, "turned"], ["webp", 1], ["webp", 0.5]]) {
+      const drawn = new OffscreenCanvas(64, 32);
+      const context = drawn.getContext("2d");
+      context.fillStyle = `rgb(200 100 50 / ${alpha})`;
+      context.fillRect(0, 0, 64, 32);
+      context.fillStyle = "#0000ff";
+      context.fillRect(0, 0, 32, 32);
+      let file = new Uint8Array(await (await drawn.convertToBlob({ type: `image/${type}`, quality: 1 })).arrayBuffer());
+      if (turned) {
+        // What cameras write when they are held upright. It is for photos and not for textures.
+        const note = [255, 225, 0, 34, 69, 120, 105, 102, 0, 0, 77, 77, 0, 42, 0, 0, 0, 8, 0, 1, 1, 18, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0];
+        file = new Uint8Array([...file.subarray(0, 2), ...note, ...file.subarray(2)]);
+      }
+      const [width, height, levels, , pixels] = await prepare(file, [1, 0, 4096, 0]);
+      const at = (x) => [...pixels.subarray((16 * 64 + x) * 4, (16 * 64 + x + 1) * 4)];
+      found[`${turned ?? ""} ${type} ${alpha}`] = [width, height, levels, at(8), at(56)];
+    }
+    found.damaged = await prepare(new Uint8Array([0xff, 0xd8, 1, 2]), [1, 0, 4096, 0]).catch(() => "refused");
+    return found;
+  },
+  ({ damaged, ...found }) => {
+    assert.equal(damaged, "refused");
+    for (const [name, [width, height, levels, left, right]] of Object.entries(found)) {
+      assert.deepEqual([width, height, levels], [64, 32, 1]);
+      const wanted = [0, 0, 255, 255, 200, 100, 50, name.endsWith("0.5") ? 128 : 255];
+      assert.ok([...left, ...right].every((value, i) => Math.abs(value - wanted[i]) <= 4), name);
+    }
+  },
+);
+
+await test(
+  "loading can be stopped",
+  async () => {
+    const stop = new AbortController();
+    const loading = viewer.load("/avatar.vrm", { signal: stop.signal });
+    setTimeout(() => stop.abort(), 30);
+    return loading.then(() => "loaded", (error) => error.name);
+  },
+  (found) => assert.equal(found, "AbortError"),
+);
+
+await test(
+  "animations are made, saved, read again and layered",
+  async () => {
+    const half = Math.SQRT1_2;
+    const wave = oxivrm.Motion.empty();
+    wave.setBone("rightUpperArm", [0, 1], [0, 0, 0, 1, 0, 0, -half, half], "smooth");
+    wave.setExpression("happy", [0, 1], [0, 1]);
+    wave.setHips([0], [0, 1, 0]);
+    wave.setGaze([0], [10, 0]);
+    const saved = wave.toVrma();
+    const again = await oxivrm.loadMotion(saved);
+    const before = avatar.bonePosition("rightHand");
+    avatar.play(await oxivrm.loadMotion("/dance.vrma"));
+    avatar.play(again, { layer: 1, fade: 0, repeat: "hold", parts: ["rightArm"] });
+    run(90);
+    const after = avatar.bonePosition("rightHand");
+    const time = avatar.playTime(0);
+    const found = { duration: again.duration, raised: after[1] - before[1], time, upper: avatar.playTime(1) };
+    look("layers");
+    avatar.stop(0, 1);
+    avatar.stop(0);
+    run(2);
+    found.stopped = avatar.playTime(1) === undefined;
+    let message;
+    try { wave.setBone("rightHand", [0], [1]); } catch (error) { message = error.message; }
+    return { ...found, message };
+  },
+  (found) => {
+    assert.equal(found.duration, 1);
+    assert.ok(Math.abs(found.time - 1.5) < 0.05 && found.upper === 1 && found.stopped);
+    assert.ok(found.raised > 0.3);
+    assert.equal(found.message, "1 times need 4 values");
+  },
+);
+
+await test(
+  "movement is recorded",
+  () => {
+    avatar.startRecording();
+    avatar.setExpression("happy", 1, 0);
+    run(61);
+    avatar.setExpression("happy", 0, 0);
+    const motion = avatar.stopRecording();
+    return { seconds: motion.duration, bytes: motion.toVrma().length, twice: avatar.stopRecording() };
+  },
+  (found) => assert.ok(Math.abs(found.seconds - 1) < 0.01 && found.bytes > 1000 && found.twice === undefined),
+);
+
+await test(
+  "shapes of the face move on their own and as new expressions",
+  () => {
+    viewer.setCamera(0, avatar.height * 0.85, 0.9, 0, avatar.height * 0.85, 0);
+    const before = look();
+    const name = avatar.morphs.find((morph) => {
+      avatar.setMorph(morph, 1);
+      const moved = changes(before, look()) > 20;
+      avatar.setMorph(morph);
+      return moved;
+    });
+    avatar.addExpression("mine", { [name]: 1 });
+    avatar.setExpression("mine", 1, 0);
+    const mine = changes(before, look("face"));
+    avatar.setExpression("mine", 0, 0);
+    viewer.setCamera(0, 0.9, 4, 0, 0.8, 0);
+    return { name, mine, known: avatar.expressions.includes("mine"), wrong: avatar.setMorph("nothing", 1) };
+  },
+  (found) => assert.ok(found.name && found.mine > 20 && found.known && !found.wrong),
+);
+
+await test(
+  "a hand reaches a point and lets go",
+  () => {
+    avatar.plantFeet(true);
+    const [x, y, z] = avatar.bonePosition("leftUpperArm");
+    avatar.reach("leftHand", x, y, z + avatar.height * 0.2, 0.3);
+    run(120);
+    const near = avatar.reachDistance("leftHand");
+    look("reach");
+    avatar.reachSurface("leftHand", x, y - 0.1, z + avatar.height * 0.2, 0, 1, 0, 0, 0, 1);
+    avatar.keepReaching("leftHand", x, y - 0.1, z + avatar.height * 0.2);
+    run(60);
+    avatar.stopReaching("leftHand", 0.1);
+    run(60);
+    avatar.plantFeet(false);
+    return { near, after: avatar.reachDistance("leftHand") };
+  },
+  (found) => assert.ok(found.near < 0.03 && found.after === undefined),
+);
+
+await test(
+  "a room and a thing to hold",
+  async () => {
+    const before = look();
+    window.room = await viewer.loadProp("/room.glb");
+    window.stick = await viewer.loadProp("/stick.glb");
+    const shown = look("room");
+    const found = { parts: room.parts, animations: room.animations, room: changes(before, shown) };
+    stick.hold(avatar, "rightHand");
+    const held = look("stick");
+    found.held = changes(shown, held);
+    room.showPart("table", false);
+    found.hidden = changes(held, look());
+    room.play("lift", 1, "hold");
+    run(60);
+    found.lifted = changes(held, look("lift")) - found.hidden;
+    room.stop("lift");
+    const placed = look();
+    room.place(0, 0, -1, 0.5);
+    found.placed = changes(placed, look());
+    room.place(0, 0, 0);
+    stick.fixTo(avatar, "head");
+    stick.wear(avatar);
+    found.worn = changes(placed, look("hat"));
+    stick.letGo();
+    stick.hold(avatar, "rightHand");
+    try { room.showPart("roof", true); } catch (error) { found.message = error.message; }
+    return found;
+  },
+  (found) => {
+    assert.deepEqual(found.parts, ["floor", "table", "lid"]);
+    assert.deepEqual(found.animations, ["lift"]);
+    assert.ok(found.room > 1000 && found.held > 5 && found.hidden > 100 && found.placed > 200 && found.worn > 5);
+    assert.ok(found.lifted > 20);
+    assert.equal(found.message, "there is no part roof");
+  },
+);
+
+await test(
+  "light of its own, lamps of a room, and swinging hair as lines",
+  () => {
+    const before = look();
+    viewer.setLighting({ from: "night", color: "#ff0000", lamps: [{ position: [1, 1, 1], color: [0, 2, 0] }] });
+    const own = changes(before, look("light"));
+    viewer.setLighting("studio");
+    const same = changes(before, look());
+    viewer.useLampsOf(room, 2);
+    const lamps = changes(before, look("lamps"));
+    viewer.useLampsOf();
+    const spot = { position: [2, 2.5, 2], toward: [0, 1, 0], angle: 30, color: [2, 2, 2] };
+    viewer.setLighting({ from: "night", lamps: [spot] });
+    const bright = look("spot");
+    viewer.setLampShadows(true);
+    const shadows = changes(bright, look("lamp-shadows"));
+    viewer.setLampShadows(false);
+    viewer.setLighting("studio");
+    avatar.showPhysics(true);
+    const lines = changes(before, look("lines"));
+    avatar.showPhysics(false);
+    let message;
+    try { viewer.setLighting({ lamps: [{}] }); } catch (error) { message = error.message; }
+    return { own, same, lamps, shadows, lines, off: changes(before, look()), message };
+  },
+  (found) => {
+    assert.ok(found.own > 1000 && found.lamps > 1000 && found.lines > 20 && found.shadows > 50);
+    assert.ok(found.same < 20 && found.off < 20);
+    assert.equal(found.message, "a lamp needs a position or a direction");
+  },
+);
+
+await test(
+  "reflections, and a camera without perspective",
+  async () => {
+    const before = look();
+    await viewer.setReflections("studio");
+    const studio = changes(before, look("studio"));
+    const red = new OffscreenCanvas(64, 32);
+    const context = red.getContext("2d");
+    context.fillStyle = "#ff0000";
+    context.fillRect(0, 0, 64, 32);
+    await viewer.setReflections(await red.convertToBlob(), { brightness: 2 });
+    const panorama = changes(before, look("panorama"));
+    await viewer.setReflections();
+    const off = changes(before, look());
+    viewer.setFlatCamera(2, 2, 4, 0, 0.8, 0, 2.5);
+    const flat = changes(before, look("flat"));
+    viewer.setCamera(0, 0.9, 4, 0, 0.8, 0);
+    return { studio, panorama, off, flat, back: changes(before, look()) };
+  },
+  (found) => assert.ok(found.studio > 20 && found.panorama > 200 && !found.off && found.flat > 1000 && !found.back),
+);
+
+await test(
+  "the picture from the eyes of an avatar",
+  () => {
+    const before = look();
+    viewer.setFirstPerson(avatar, 80);
+    const inside = changes(before, look("eyes"));
+    viewer.setFirstPerson();
+    return { inside, back: changes(before, look()) };
+  },
+  (found) => assert.ok(found.inside > 1000 && found.back < 20),
+);
+
+await test(
+  "lip sync with a recording and with what is playing",
+  async () => {
+    const speech = await oxivrm.loadSpeech("/speech.wav");
+    const most = Math.max(...speech.shapeAt(0.65));
+
+    viewer.setCamera(0, avatar.height * 0.85, 0.9, 0, avatar.height * 0.85, 0);
+    const before = look();
+    for (let i = 0; i < 30; i++) {
+      avatar.speakAlong(speech, 0.6);
+      run(1);
+    }
+    const along = changes(before, look("speech"));
+    run(60);
+    const closed = changes(before, look());
+
+    const live = new AudioContext();
+    const sound = await live.decodeAudioData(await (await fetch("/speech.wav")).arrayBuffer());
+    const player = new AudioBufferSourceNode(live, { buffer: sound, loop: true });
+    const stop = avatar.listen(player);
+    player.connect(live.destination);
+    player.start();
+    let playing = 0;
+    for (let i = 0; i < 60; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      playing = Math.max(playing, changes(before, look()));
+    }
+    stop();
+    stop();
+    run(60);
+    const after = changes(before, look());
+    await live.close();
+    viewer.setCamera(0, 0.9, 4, 0, 0.8, 0);
+    return { most, along, closed, playing, after };
+  },
+  (found) => assert.ok(found.most > 0.2 && found.along > 5 && found.closed < 5 && found.playing > 5 && found.after < 5),
+);
+
+await test(
+  "a compressed avatar from another site loads",
+  async (port) => {
+    const shares = [];
+    const progress = (share) => shares.push(share);
+    const other = await viewer.load(`http://localhost:${port}/`, { progress });
+    viewer.remove(other);
+    other.free();
+    return { last: shares.at(-1), rises: shares.every((share, i) => i === 0 || share >= shares[i - 1]) };
+  },
+  (found) => assert.deepEqual(found, { last: 1, rises: true }),
+  port,
+);
+
+await test(
+  "everything comes back after the graphics card was reset",
+  async () => {
+    const recovered = async (test) => {
+      const start = performance.now();
+      while (!test() && performance.now() - start < 20000) {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        run(1);
+      }
+      return test();
+    };
+    const visible = () => avatar.gpuBytes > 0 && room.gpuBytes > 0 && stick.gpuBytes > 0;
+    avatar.setExpression("happy", 1, 0);
+    run(30);
+    const before = look();
+    device.destroy();
+    await recovered(() => !visible());
+    const back = await recovered(visible);
+    const same = changes(before, look("reset"));
+    // Also in the middle of loading.
+    const loading = viewer.load("/avatar.vrm");
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    device.destroy();
+    let other;
+    loading.then((loaded) => (other = loaded));
+    const loaded = (await recovered(() => other && visible())) !== false;
+    other.place(0.8, 0, 0);
+    const two = changes(before, look("reset-two"));
+    viewer.remove(other);
+    other.free();
+    return { back, same, loaded, two, removed: changes(before, look()) };
+  },
+  (found) => assert.ok(found.back && found.same < 30 && found.loaded && found.two > 200 && found.removed < 30),
+);
+
+if (pictures) {
+  for (const [name, url] of Object.entries(await page.evaluate(() => window.pictures ?? {}))) {
+    writeFileSync(join(pictures, `${name}.png`), Buffer.from(url.split(",")[1], "base64"));
+  }
+}
+await browser.close();
+elsewhere.close();
+process.exitCode = failed ? 1 : 0;

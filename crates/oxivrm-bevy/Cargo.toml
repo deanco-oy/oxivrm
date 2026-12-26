@@ -1,0 +1,54 @@
+# A workspace of its own, so that Bevy is only downloaded and built by those who use it.
+[workspace]
+members = ["renderer"]
+resolver = "3"
+
+[package]
+name = "oxivrm-bevy"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "VRM avatars in the Bevy game engine: toon shading, expressions, hair physics and animations"
+keywords = ["vrm", "avatar", "bevy", "mtoon", "vtuber"]
+categories = ["game-development", "graphics", "rendering"]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/deanco-oy/oxivrm"
+readme = "README.md"
+# The tests need files from elsewhere in the repository.
+exclude = ["tests"]
+
+[features]
+default = ["astc", "convert", "crowds", "jpeg", "limbs", "webp"]
+# Compressed textures on phones and tablets. Desktop GPUs do not need it.
+astc = ["oxivrm-wgpu/astc"]
+# Plays FBX, BVH and VMD animations, besides VRMA.
+convert = ["dep:oxivrm-convert"]
+# Simpler meshes and fewer updates for avatars that are far away.
+crowds = ["oxivrm-wgpu/crowds"]
+# Feet that stay planted, hands that reach for things, and life without an animation.
+limbs = ["oxivrm/limbs"]
+# Image formats in avatars, besides PNG.
+jpeg = ["oxivrm-wgpu/jpeg"]
+webp = ["oxivrm-wgpu/webp"]
+
+[dependencies]
+bevy = { version = "0.20", default-features = false, features = ["bevy_asset", "bevy_core_pipeline", "bevy_log", "bevy_pbr", "bevy_render", "std"] }
+oxivrm = { version = "0.1.0", path = "../oxivrm", default-features = false }
+oxivrm-convert = { version = "0.1.0", path = "../oxivrm-convert", optional = true }
+oxivrm-wgpu = { package = "oxivrm-wgpu30", version = "0.1.0", path = "renderer", default-features = false }
+thiserror = "2"
+
+[dev-dependencies]
+bevy = { version = "0.20", default-features = false, features = ["3d_bevy_render", "bevy_winit", "multi_threaded", "png", "x11"] }
+
+# Dependencies are slow without optimization, and rarely debugged.
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[package.metadata.docs.rs]
+all-features = true
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"

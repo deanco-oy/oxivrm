@@ -1,0 +1,451 @@
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+use oxivrm::{Gltf, Vrm, glam::Vec3};
+use oxivrm_wgpu::{Background, Camera, Glow, Lighting, Quality, Renderer, Scene, Style, Surroundings, wgpu};
+use wasm_bindgen::prelude::*;
+use web_sys::HtmlCanvasElement;
+
+#[cfg(feature = "props")]
+use crate::{Prop, prop::Item};
+use crate::{
+    avatar::{Avatar, Character},
+    error,
+    lighting::{channel, lighting, linear},
+    loading::{Loading, What},
+};
+
+/// Draws avatars into a canvas.
+#[wasm_bindgen]
+pub struct Viewer {
+    canvas: HtmlCanvasElement,
+    gpu: Gpu,
+    scene: Scene,
+    /// The camera for when the picture is not from an avatar's eyes.
+    camera: Camera,
+    /// The avatar whose eyes the camera is at, and the field of view if it isn't the usual one.
+    eyes: Option<(u32, Option<f32>)>,
+    /// The light without the lamps of a prop.
+    lighting: Lighting,
+    fade: Option<Fade>,
+    reflections: Option<Reflections>,
+    /// The prop whose lamps are on, and how bright they are.
+    #[cfg(feature = "props")]
+    lamps: Option<(u32, f32)>,
+    /// The key for the next avatar or prop.
+    next: u32,
+    characters: Vec<Rc<RefCell<Character>>>,
+    #[cfg(feature = "props")]
+    items: Vec<Rc<RefCell<Item>>>,
+}
+
+/// The graphics card, and what is on it for every picture. The browser can take it away at any
+/// time, such as when its driver is updated.
+#[wasm_bindgen(skip_typescript)]
+pub struct Gpu {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    renderer: Renderer,
+    lost: Arc<AtomicBool>,
+}
+
+#[wasm_bindgen]
+impl Gpu {
+    /// Fails if the browser or the computer has no WebGPU.
+    pub async fn open(canvas: HtmlCanvasElement, quality: Option<String>) -> Result<Gpu, JsError> {
+        let quality = match quality.as_deref() {
+            None | Some("medium") => Quality::Medium,
+            Some("low") => Quality::Low,
+            Some("high") => Quality::High,
+            Some(other) => return Err(error(format!("{other} is not a quality"))),
+        };
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::BROWSER_WEBGPU,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let surface = instance.create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone())).map_err(error)?;
+        let options =
+            wgpu::RequestAdapterOptions { compatible_surface: Some(&surface), ..Default::default() };
+        let adapter = instance.request_adapter(&options).await;
+        let adapter = adapter.map_err(|_| error("this browser or computer has no WebGPU"))?;
+        let device = oxivrm_wgpu::device_descriptor(&adapter);
+        let (device, queue) = adapter.request_device(&device).await.map_err(error)?;
+        let lost = Arc::new(AtomicBool::new(false));
+        device.set_device_lost_callback({
+            let lost = lost.clone();
+            move |_, _| lost.store(true, Ordering::Relaxed)
+        });
+        let config = surface.get_default_config(&adapter, canvas.width().max(1), canvas.height().max(1));
+        let mut config = config.ok_or_else(|| error("the GPU cannot draw to this canvas"))?;
+        config.alpha_mode = wgpu::CompositeAlphaMode::PreMultiplied;
+        let renderer = Renderer::new(&device, &queue, config.format, quality);
+        Ok(Self { device, queue, surface, config, renderer, lost })
+    }
+}
+
+/// What shiny things reflect.
+struct Reflections {
+    /// The width of a panorama and its pixels, with four bytes each. `None` for a studio.
+    panorama: Option<(u32, Vec<u8>)>,
+    brightness: f32,
+    turn: f32,
+}
+
+impl Reflections {
+    fn on(&self, gpu: &Gpu) -> Option<Surroundings> {
+        let (device, queue) = (&gpu.device, &gpu.queue);
+        let mut all = match &self.panorama {
+            None => Surroundings::studio(device, queue),
+            Some((width, pixels)) => {
+                let pixels = pixels.as_chunks::<4>().0;
+                let colors: Vec<_> = pixels.iter().map(|[r, g, b, _]| [*r, *g, *b].map(channel)).collect();
+                let height = pixels.len() as u32 / width.max(&1);
+                Surroundings::from_panorama(device, queue, (*width, height), &colors)?
+            }
+        };
+        (all.brightness, all.turn) = (self.brightness, self.turn);
+        Some(all)
+    }
+}
+
+/// A change of lighting that is under way.
+struct Fade {
+    from: Lighting,
+    to: Lighting,
+    seconds: f32,
+    passed: f32,
+}
+
+/// What index.js needs and wraps.
+#[wasm_bindgen]
+impl Viewer {
+    /// `Gpu.open` makes the second one.
+    #[wasm_bindgen(constructor, skip_typescript)]
+    pub fn new(canvas: HtmlCanvasElement, gpu: Gpu) -> Self {
+        gpu.surface.configure(&gpu.device, &gpu.config);
+        Self {
+            canvas,
+            gpu,
+            scene: Scene::default(),
+            camera: Camera::default(),
+            eyes: None,
+            lighting: Lighting::default(),
+            fade: None,
+            reflections: None,
+            #[cfg(feature = "props")]
+            lamps: None,
+            next: 0,
+            characters: Vec::new(),
+            #[cfg(feature = "props")]
+            items: Vec::new(),
+        }
+    }
+
+    /// Whether the graphics card was reset, so that nothing can be drawn anymore.
+    #[wasm_bindgen(getter, skip_typescript)]
+    pub fn lost(&self) -> bool {
+        self.gpu.lost.load(Ordering::Relaxed)
+    }
+
+    /// Goes on with another connection to the graphics card. Everything keeps moving, but
+    /// stays invisible until `renew` gets its file again.
+    #[wasm_bindgen(js_name = replaceGpu, skip_typescript)]
+    pub fn replace_gpu(&mut self, gpu: Gpu) {
+        gpu.surface.configure(&gpu.device, &gpu.config);
+        self.gpu = gpu;
+        let surroundings = self.reflections.as_ref().and_then(|r| r.on(&self.gpu));
+        self.gpu.renderer.set_surroundings(surroundings);
+        self.characters.iter().for_each(|c| c.borrow_mut().model = None);
+        #[cfg(feature = "props")]
+        self.items.iter().for_each(|i| i.borrow_mut().model = None);
+    }
+
+    /// Reads a VRM file. Call `step` until it returns false, prepare the images and give them
+    /// to `add`, then call `finish` or `renew`. `extras` is for `finish`.
+    #[wasm_bindgen(js_name = beginAvatar, skip_typescript)]
+    pub fn begin_avatar(&self, bytes: Vec<u8>, extras: bool, touch: bool) -> Result<Loading, JsError> {
+        let gltf = Gltf::from_vec(bytes).map_err(error)?;
+        let vrm = Vrm::from_gltf(&gltf).map_err(error)?;
+        let loader = self.gpu.renderer.loader(&self.gpu.device, &self.gpu.queue);
+        Ok(Loading::avatar(gltf, vrm, loader, extras, touch))
+    }
+
+    /// Like `beginAvatar`, for a glTF file without an avatar.
+    #[cfg(feature = "props")]
+    #[wasm_bindgen(js_name = beginProp, skip_typescript)]
+    pub fn begin_prop(&self, bytes: Vec<u8>) -> Result<Loading, JsError> {
+        let Gpu { device, queue, renderer, .. } = &self.gpu;
+        let gltf = Gltf::from_vec(bytes).map_err(error)?;
+        let prop = oxivrm::Prop::from_gltf(&gltf).map_err(error)?;
+        let jobs = oxivrm_wgpu::Model::images(device, queue, renderer, &gltf, &prop);
+        Ok(Loading::prop(gltf, prop, renderer.loader(device, queue), jobs))
+    }
+
+    /// Shows the avatar or prop, without the images that are missing, and returns it.
+    #[wasm_bindgen(skip_typescript)]
+    pub fn finish(&mut self, loading: Loading) -> Result<JsValue, JsError> {
+        let Loading { gltf, what, loader, jobs, images, .. } = loading;
+        let images = jobs.into_iter().zip(images);
+        let key = self.next;
+        self.next += 1;
+        match what {
+            What::Avatar { vrm, meshes, extras } => {
+                let model = loader.load_with(&gltf, &vrm, meshes, images).map_err(error)?;
+                drop(gltf);
+                let avatar = Avatar::new(key, vrm, model, extras);
+                self.characters.push(avatar.0.clone());
+                Ok(avatar.into())
+            }
+            #[cfg(feature = "props")]
+            What::Prop(prop) => {
+                let Gpu { device, queue, renderer, .. } = &self.gpu;
+                let model = oxivrm_wgpu::Model::with_images(device, queue, renderer, &gltf, &prop, images);
+                let prop = Prop::new(key, prop, model.map_err(error)?);
+                self.items.push(prop.0.clone());
+                Ok(prop.into())
+            }
+        }
+    }
+
+    /// Makes an avatar or prop visible again after `replaceGpu`. It keeps its pose and settings.
+    #[wasm_bindgen(skip_typescript)]
+    pub fn renew(&mut self, key: u32, loading: Loading) -> Result<(), JsError> {
+        let Loading { gltf, what, loader, jobs, images, .. } = loading;
+        let images = jobs.into_iter().zip(images);
+        match what {
+            What::Avatar { vrm, meshes, .. } => {
+                if let Some(character) = self.characters.iter().find(|c| c.borrow().key == key) {
+                    let model = loader.load_with(&gltf, &vrm, meshes, images).map_err(error)?;
+                    character.borrow_mut().model = Some(model);
+                }
+            }
+            #[cfg(feature = "props")]
+            What::Prop(prop) => {
+                if let Some(item) = self.items.iter().find(|i| i.borrow().key == key) {
+                    let Gpu { device, queue, renderer, .. } = &self.gpu;
+                    let model =
+                        oxivrm_wgpu::Model::with_images(device, queue, renderer, &gltf, &prop, images);
+                    item.borrow_mut().set_model(model.map_err(error)?);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Stops showing an avatar or prop.
+    #[wasm_bindgen(js_name = drop, skip_typescript)]
+    pub fn drop_key(&mut self, key: u32) {
+        self.characters.retain(|c| c.borrow().key != key);
+        #[cfg(feature = "props")]
+        self.items.retain(|i| i.borrow().key != key);
+    }
+
+    /// Sets what shiny things reflect: a panorama as `getImageData` gives it, a studio without
+    /// one, or nothing without a brightness.
+    #[wasm_bindgen(js_name = setSurroundings, skip_typescript)]
+    pub fn set_surroundings(
+        &mut self,
+        brightness: Option<f32>,
+        turn: f32,
+        width: u32,
+        pixels: Option<Vec<u8>>,
+    ) {
+        let panorama = pixels.map(|pixels| (width, pixels));
+        self.reflections = brightness.map(|brightness| Reflections { panorama, brightness, turn });
+        let surroundings = self.reflections.as_ref().and_then(|r| r.on(&self.gpu));
+        self.gpu.renderer.set_surroundings(surroundings);
+    }
+
+    /// Puts the camera at the eyes of an avatar, or back without one.
+    #[wasm_bindgen(js_name = setEyes, skip_typescript)]
+    pub fn set_eyes(&mut self, key: Option<u32>, fov: Option<f32>) {
+        self.eyes = key.map(|key| (key, fov));
+    }
+
+    /// Switches the lamps of a prop on, or off without one.
+    #[cfg(feature = "props")]
+    #[wasm_bindgen(js_name = setLamps, skip_typescript)]
+    pub fn set_lamps(&mut self, key: Option<u32>, brightness: Option<f32>) {
+        self.lamps = key.map(|key| (key, brightness.unwrap_or(1.0)));
+    }
+
+    /// What is at a point of the canvas, in the pixels of the page. Uses the last picture's camera.
+    #[cfg(feature = "touch")]
+    #[wasm_bindgen(skip_typescript)]
+    pub fn pick(&self, avatar: &Avatar, x: f32, y: f32) -> Result<JsValue, JsError> {
+        let character = avatar.0.borrow();
+        let body = character.body.as_ref();
+        let body = body.ok_or_else(|| error("load the avatar with { touch: true } to use pick"))?;
+        let shown = (self.canvas.client_width().max(1) as u32, self.canvas.client_height().max(1) as u32);
+        let (origin, direction) = self.scene.camera.ray(oxivrm::glam::Vec2::new(x, y), shown);
+        let Some(hit) = body.hit(&character.vrm.nodes, origin, direction) else {
+            return Ok(JsValue::UNDEFINED);
+        };
+        let three =
+            |v: Vec3| JsValue::from(v.to_array().map(JsValue::from).iter().collect::<js_sys::Array>());
+        let found = js_sys::Object::new();
+        let parts = [
+            ("bone", hit.bone.map_or(JsValue::UNDEFINED, |bone| bone.name().into())),
+            ("position", three(hit.position)),
+            ("normal", three(hit.normal)),
+            ("distance", hit.distance.into()),
+        ];
+        for (key, value) in parts {
+            js_sys::Reflect::set(&found, &key.into(), &value).map_err(|_| error("no memory"))?;
+        }
+        Ok(found.into())
+    }
+
+    /// Moves everything on by `seconds` and draws it.
+    #[wasm_bindgen(skip_typescript)]
+    pub fn draw(&mut self, seconds: f32) {
+        let mut characters: Vec<_> = self.characters.iter().map(|c| c.borrow_mut()).collect();
+        for character in &mut characters {
+            let Character { vrm, animator, model, .. } = &mut **character;
+            animator.update(seconds, vrm);
+            vrm.update(seconds);
+            if let Some(model) = model {
+                model.update(&self.gpu.queue, vrm, seconds);
+            }
+            #[cfg(feature = "record")]
+            if let Character { vrm, recorder: Some(recorder), .. } = &mut **character {
+                recorder.record(seconds, vrm);
+            }
+        }
+        #[cfg(feature = "props")]
+        let mut items: Vec<_> = self.items.iter().map(|i| i.borrow_mut()).collect();
+        #[cfg(feature = "props")]
+        for item in &mut items {
+            item.update(&self.gpu.queue, seconds, characters.iter().map(|c| (c.key, &c.vrm)));
+        }
+
+        if let Some(fade) = &mut self.fade {
+            fade.passed += seconds;
+            let t = if fade.seconds > 0.0 { (fade.passed / fade.seconds).min(1.0) } else { 1.0 };
+            self.lighting = fade.from.blend(&fade.to, t * t * (3.0 - 2.0 * t));
+            if t >= 1.0 {
+                self.fade = None;
+            }
+        }
+        self.scene.lighting.clone_from(&self.lighting);
+        #[cfg(feature = "props")]
+        if let Some((key, brightness)) = self.lamps
+            && let Some(item) = items.iter().find(|i| i.key == key)
+        {
+            self.scene.lighting.lights.extend(oxivrm_wgpu::Light::from_prop(&item.prop, brightness));
+        }
+
+        self.scene.camera = self.camera;
+        self.scene.first_person = None;
+        let shown = || characters.iter().filter(|c| c.model.is_some());
+        if let Some((key, fov)) = self.eyes
+            && let Some(character) = characters.iter().find(|c| c.key == key)
+            && let Some(eyes) = Camera::from_eyes(&character.vrm)
+        {
+            self.scene.camera = Camera { fov: fov.map_or(eyes.fov, f32::to_radians), ..eyes };
+            self.scene.first_person = shown().position(|c| c.key == key);
+        }
+
+        if self.gpu.lost.load(Ordering::Relaxed) {
+            return;
+        }
+        let Gpu { device, queue, surface, config, renderer, .. } = &mut self.gpu;
+        let size = (self.canvas.width().max(1), self.canvas.height().max(1));
+        if size != (config.width, config.height) {
+            (config.width, config.height) = size;
+            surface.configure(device, config);
+        }
+        #[cfg(feature = "lines")]
+        {
+            let mut lines = Vec::new();
+            for character in shown().filter(|c| c.shows_physics) {
+                let vrm = &character.vrm;
+                oxivrm::PhysicsView::default().lines(&vrm.springs, &vrm.nodes, &mut lines);
+            }
+            renderer.set_lines(device, queue, &lines, 0.3);
+        }
+        use wgpu::CurrentSurfaceTexture as Frame;
+        let (Frame::Success(frame) | Frame::Suboptimal(frame)) = surface.get_current_texture() else {
+            return;
+        };
+        let view = frame.texture.create_view(&Default::default());
+        let models: Vec<_> = shown().filter_map(|c| c.model.as_ref()).collect();
+        #[cfg(not(feature = "props"))]
+        renderer.render(device, queue, &view, size, &self.scene, &models);
+        #[cfg(feature = "props")]
+        let props: Vec<_> = items.iter().filter_map(|i| i.model.as_ref()).collect();
+        #[cfg(feature = "props")]
+        renderer.render_with_props(device, queue, &view, size, &self.scene, &models, &props);
+        queue.present(frame);
+    }
+}
+
+#[wasm_bindgen]
+impl Viewer {
+    /// Puts the camera at the first point, looking at the second. `fov` is the vertical
+    /// field of view in degrees, 30 by default.
+    #[wasm_bindgen(js_name = setCamera)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_camera(&mut self, x: f32, y: f32, z: f32, to_x: f32, to_y: f32, to_z: f32, fov: Option<f32>) {
+        let camera = Camera::look_at(Vec3::new(x, y, z), Vec3::new(to_x, to_y, to_z));
+        self.camera = Camera { fov: fov.unwrap_or(30.0).to_radians(), ..camera };
+    }
+
+    /// Like `setCamera`, but without perspective, as in side-scrolling games: everything is equally
+    /// large at any distance, and the picture shows `height` meters from top to bottom.
+    #[wasm_bindgen(js_name = setFlatCamera)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_flat_camera(&mut self, x: f32, y: f32, z: f32, to_x: f32, to_y: f32, to_z: f32, height: f32) {
+        let camera = Camera::look_at(Vec3::new(x, y, z), Vec3::new(to_x, to_y, to_z));
+        self.camera = Camera { orthographic: Some(height), ..camera };
+    }
+
+    /// Changes the light to a mood, or to a `Light` of your own, over `seconds`.
+    #[wasm_bindgen(js_name = setLighting, skip_typescript)]
+    pub fn set_lighting(&mut self, light: &JsValue, seconds: Option<f32>) -> Result<(), JsError> {
+        let (from, to) = (self.lighting.clone(), lighting(light)?);
+        self.fade = Some(Fade { from, to, seconds: seconds.unwrap_or(0.0), passed: 0.0 });
+        Ok(())
+    }
+
+    /// One color such as "#8090ff", or a second one for the bottom. Without any, the page
+    /// shows through.
+    #[wasm_bindgen(js_name = setBackground)]
+    pub fn set_background(&mut self, top: Option<String>, bottom: Option<String>) -> Result<(), JsError> {
+        self.scene.background = match (top, bottom) {
+            (None, _) => Background::Transparent,
+            (Some(color), None) => Background::Color(linear(&color)?),
+            (Some(top), Some(bottom)) => Background::Gradient(linear(&top)?, linear(&bottom)?),
+        };
+        Ok(())
+    }
+
+    /// Plain MToon without extras, as other VRM viewers draw it.
+    #[wasm_bindgen(js_name = setPlain)]
+    pub fn set_plain(&mut self, plain: bool) {
+        let lamp_shadows = self.scene.style.lamp_shadows;
+        self.scene.style = Style { lamp_shadows, ..if plain { Style::PLAIN } else { Style::default() } };
+        self.scene.glow = if plain { Glow { strength: 0.0, ..Glow::default() } } else { Glow::default() };
+    }
+
+    /// Whether lamps cast shadows, besides the main light. Off by default. Each lamp takes about
+    /// 4 MB of GPU memory. Does nothing at low quality.
+    #[wasm_bindgen(js_name = setLampShadows)]
+    pub fn set_lamp_shadows(&mut self, on: bool) {
+        self.scene.style.lamp_shadows = on;
+    }
+
+    /// Bytes of GPU memory for the picture and the shadows, without avatars and props.
+    #[wasm_bindgen(getter, js_name = gpuBytes)]
+    pub fn gpu_bytes(&self) -> f64 {
+        self.gpu.renderer.gpu_bytes() as f64
+    }
+}

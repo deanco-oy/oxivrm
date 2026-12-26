@@ -1,0 +1,1273 @@
+//! Pipelines, render targets and the order of passes.
+
+mod host;
+mod lamps;
+mod lines;
+
+use std::sync::{OnceLock, PoisonError};
+
+use bytemuck::{Pod, Zeroable, bytes_of, cast_slice};
+use glam::{Mat4, Vec3, Vec4};
+use wgpu::{
+    BindGroupLayout, BindingResource, BindingType, BufferUsages, CompareFunction, LoadOp, RenderPipeline,
+    ShaderStages, StoreOp, TextureFormat, TextureUsages, TextureView, util::DeviceExt,
+};
+
+use self::host::HostPipelines;
+pub use self::host::{HostCaster, HostPicture, HostShadow, HostView};
+use crate::{
+    Avatar, Background, Camera, Light, Lighting, Model, Quality, Scene, Surroundings,
+    avatar::{DrawMaterial, Posed},
+    crowd::{Crowd, Shown, coarser},
+    prop::{Bounds, EMPTY, ModelDraw, ModelMaterial, corners, union},
+    room::{Look, Maps, Room, RoomPipelines, ShadowView, draw_model, overlaps},
+    scene,
+};
+
+pub(crate) const COLOR: TextureFormat = TextureFormat::Rgba16Float;
+pub(crate) const DEPTH: TextureFormat = TextureFormat::Depth32Float;
+const GLOW_LEVELS: u32 = 6;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct LightUniform {
+    /// Where it is and 1, or the direction to it and 0.
+    place: Vec4,
+    /// The last part is the first shadow map plus 1, or 0 for none.
+    color: Vec4,
+    aim: Vec4,
+    /// Factor and offset for the cone, whether there are six shadow maps, and how large their
+    /// pixels are at one meter.
+    cone: Vec4,
+}
+
+impl LightUniform {
+    fn new(light: &Light) -> Self {
+        let rgb = |c: [f32; 3]| Vec4::new(c[0], c[1], c[2], 0.0);
+        // Everything is in the middle of the cone.
+        let (aim, cone) = (Vec4::ZERO, Vec4::new(0.0, 1.0, 0.0, 0.0));
+        match *light {
+            Light::Directional { direction, color } => {
+                Self { place: direction.normalize_or(Vec3::Y).extend(0.0), color: rgb(color), aim, cone }
+            }
+            Light::Point { position, color } => {
+                Self { place: position.extend(1.0), color: rgb(color), aim, cone }
+            }
+            Light::Spot { position, direction, color, inner, outer } => {
+                let outer = outer.clamp(0.0, std::f32::consts::FRAC_PI_2);
+                let edge = outer.cos();
+                let factor = 1.0 / (inner.clamp(0.0, outer).cos() - edge).max(1e-4);
+                Self {
+                    place: position.extend(1.0),
+                    color: rgb(color),
+                    aim: direction.normalize_or(Vec3::NEG_Y).extend(0.0),
+                    cone: Vec4::new(factor, -edge * factor, 0.0, 0.0),
+                }
+            }
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub(crate) struct FrameUniform {
+    view_proj: Mat4,
+    light_view_proj: Mat4,
+    view: Mat4,
+    eye: Vec4,
+    screen: Vec4,
+    key_direction: Vec4,
+    key_color: Vec4,
+    sky: Vec4,
+    ground: Vec4,
+    rim: Vec4,
+    shadow: Vec4,
+    style: Vec4,
+    lights: [LightUniform; Lighting::MAX_LIGHTS],
+    body_shadow: Vec4,
+    far_view_proj: Mat4,
+    far_shadow: Vec4,
+    room_view_proj: Mat4,
+    room_shadow: Vec4,
+    origin: Vec4,
+    /// How bright they are, or 0 for none, and the cosine and sine of their turn.
+    surroundings: Vec4,
+}
+
+impl FrameUniform {
+    /// Everything but the coarser shadow maps, which stay off. `near` is the fine one, with
+    /// `shadow_size` pixels per side. `on` says whether there are shadows and rim light.
+    fn new(
+        scene: &Scene,
+        view_proj: Mat4,
+        size: (u32, u32),
+        near: ShadowView,
+        shadow_size: f32,
+        on: (bool, bool),
+    ) -> Self {
+        let (style, lighting) = (&scene.style, &scene.lighting);
+        let rgb = |c: [f32; 3], w: f32| Vec4::new(c[0], c[1], c[2], w);
+        let mut lights = [LightUniform::zeroed(); Lighting::MAX_LIGHTS];
+        for (slot, light) in lights.iter_mut().zip(&lighting.lights) {
+            *slot = LightUniform::new(light);
+        }
+        let flag = |on: bool| if on { 1.0 } else { 0.0 };
+        Self {
+            view_proj,
+            light_view_proj: near.view_proj,
+            view: scene.camera.view,
+            eye: match scene.camera.orthographic {
+                Some(_) => scene.camera.view.inverse().z_axis.normalize(),
+                None => scene.camera.view.inverse().w_axis,
+            },
+            screen: Vec4::new(
+                size.0 as f32,
+                size.1 as f32,
+                zoom(&scene.camera),
+                scene.camera.orthographic.map_or(scene.camera.near, |_| DEPTH_RANGE),
+            ),
+            key_direction: lighting.direction.normalize_or(Vec3::Y).extend(0.0),
+            key_color: rgb(lighting.color, 0.0),
+            sky: rgb(lighting.sky, 0.0),
+            ground: rgb(lighting.ground, 0.0),
+            rim: rgb(lighting.rim.color, if on.1 { lighting.rim.width } else { 0.0 }),
+            shadow: Vec4::new(
+                flag(on.0),
+                1.0 / shadow_size,
+                near.extent / shadow_size,
+                lighting.lights.len().min(Lighting::MAX_LIGHTS) as f32,
+            ),
+            style: Vec4::new(flag(style.extras), style.outline_pixels.0, style.outline_pixels.1, 0.0),
+            lights,
+            body_shadow: style.body_shadow.map_or(Vec4::ZERO, |s| rgb(s.color, s.softness.max(0.0))),
+            far_view_proj: Mat4::IDENTITY,
+            far_shadow: Vec4::ZERO,
+            room_view_proj: Mat4::IDENTITY,
+            room_shadow: Vec4::ZERO,
+            origin: Vec4::ZERO,
+            surroundings: Vec4::ZERO,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct PoseParams {
+    count: u32,
+    soften: f32,
+    unused: [u32; 2],
+}
+
+/// Textures that depend on the size of the picture.
+struct Targets {
+    size: (u32, u32),
+    /// Which optional textures it has: for rim light and for glow.
+    has: (bool, bool),
+    multisampled: Option<TextureView>,
+    color: TextureView,
+    depth: TextureView,
+    scene_depth: Option<TextureView>,
+    glow: Vec<TextureView>,
+    frame_group: wgpu::BindGroup,
+    /// Reads the picture, then each level of the glow.
+    post_groups: Vec<wgpu::BindGroup>,
+    finish_group: wgpu::BindGroup,
+    bytes: u64,
+}
+
+/// Draws avatars. Make one per output format and keep it.
+pub struct Renderer {
+    quality: Quality,
+    /// For drawing into the picture of another engine.
+    host: Option<HostPipelines>,
+    /// Samples per pixel of the picture that avatars are drawn into.
+    samples: u32,
+    /// The format of that picture.
+    color: TextureFormat,
+    srgb_output: bool,
+    pub(crate) white: TextureView,
+    pub(crate) pose_layout: BindGroupLayout,
+    pub(crate) material_layout: BindGroupLayout,
+    frame_layout: BindGroupLayout,
+    post_layout: BindGroupLayout,
+    pose: wgpu::ComputePipeline,
+    shadow: Early,
+    depth: Early,
+    /// Drawn before the picture, so that hidden parts are never shaded. For
+    /// single-sided materials, then for double-sided ones.
+    first: [Early; 2],
+    /// By [`Blending`], then by double-sided or not.
+    surface: [[RenderPipeline; 2]; 4],
+    outline: [RenderPipeline; 4],
+    /// Cut-out parts after the early depth pass: first what they cover fully,
+    /// then their soft edges. By double-sided or not.
+    inside: [RenderPipeline; 2],
+    soft_edge: [RenderPipeline; 2],
+    bright: RenderPipeline,
+    shrink: RenderPipeline,
+    grow: RenderPipeline,
+    finish: RenderPipeline,
+    frame_buffer: wgpu::Buffer,
+    post_buffer: wgpu::Buffer,
+    shadow_map: TextureView,
+    /// Shadows of everybody else when only the closest avatars fit into the shadow map.
+    far_map: Option<TextureView>,
+    far_frame_buffer: wgpu::Buffer,
+    shadow_sampler: wgpu::Sampler,
+    linear_sampler: wgpu::Sampler,
+    /// Bound while the shadow map and scene depth are being drawn.
+    early_group: wgpu::BindGroup,
+    /// The same while the far shadow map is being drawn.
+    far_early_group: wgpu::BindGroup,
+    no_depth: TextureView,
+    surroundings: Option<Surroundings>,
+    /// Whether props still show the old ones.
+    new_surroundings: bool,
+    /// Bound when there are none.
+    no_surroundings: TextureView,
+    lamps: Option<lamps::Lamps>,
+    /// Bound when no lamp casts a shadow.
+    no_lamps: TextureView,
+    lamp_buffer: wgpu::Buffer,
+    targets: Option<Targets>,
+    /// Made when the first prop is.
+    room_pipelines: OnceLock<RoomPipelines>,
+    room: Option<Room>,
+    /// For [`Background::Picture`].
+    picture: Option<TextureView>,
+    /// Made when there are some.
+    lines: Option<lines::Lines>,
+}
+
+pub(crate) fn texture(
+    device: &wgpu::Device,
+    size: (u32, u32),
+    format: TextureFormat,
+    samples: u32,
+    usage: TextureUsages,
+) -> TextureView {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("oxivrm target"),
+        size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: samples,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage,
+        view_formats: &[],
+        #[cfg(not(oxivrm_wgpu30))]
+        texture_binding_view_dimension: None,
+    });
+    texture.create_view(&Default::default())
+}
+
+/// A white pixel, for materials that lack a texture.
+fn white(device: &wgpu::Device, queue: &wgpu::Queue) -> TextureView {
+    let descriptor = wgpu::TextureDescriptor {
+        label: Some("oxivrm white"),
+        size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: TextureFormat::Rgba8Unorm,
+        usage: TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+        #[cfg(not(oxivrm_wgpu30))]
+        texture_binding_view_dimension: None,
+    };
+    device
+        .create_texture_with_data(queue, &descriptor, Default::default(), &[255; 4])
+        .create_view(&Default::default())
+}
+
+pub(crate) fn layout(device: &wgpu::Device, stages: ShaderStages, types: &[BindingType]) -> BindGroupLayout {
+    let entries = types.iter().enumerate().map(|(i, ty)| wgpu::BindGroupLayoutEntry {
+        binding: i as u32,
+        visibility: stages,
+        ty: *ty,
+        count: None,
+    });
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("oxivrm layout"),
+        entries: &entries.collect::<Vec<_>>(),
+    })
+}
+
+pub(crate) fn group(
+    device: &wgpu::Device,
+    layout: &BindGroupLayout,
+    resources: &[BindingResource],
+) -> wgpu::BindGroup {
+    let entries = resources
+        .iter()
+        .enumerate()
+        .map(|(i, resource)| wgpu::BindGroupEntry { binding: i as u32, resource: resource.clone() });
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("oxivrm group"),
+        layout,
+        entries: &entries.collect::<Vec<_>>(),
+    })
+}
+
+/// Pipelines that draw only depth.
+struct Early {
+    solid: RenderPipeline,
+    cutout: RenderPipeline,
+}
+
+/// How a part mixes with what is behind it. Solid parts have their own pipelines, because
+/// blending and cutting out keep GPUs from skipping hidden pixels.
+#[derive(Clone, Copy, PartialEq)]
+enum Blending {
+    Solid,
+    Cutout,
+    SeeThrough,
+    SeeThroughWithDepth,
+}
+
+impl Blending {
+    const ALL: [Self; 4] = [Self::Solid, Self::Cutout, Self::SeeThrough, Self::SeeThroughWithDepth];
+
+    fn of(material: &DrawMaterial) -> Self {
+        match (material.blend, material.writes_depth) {
+            (false, _) if material.cutout => Self::Cutout,
+            (false, _) => Self::Solid,
+            (true, false) => Self::SeeThrough,
+            (true, true) => Self::SeeThroughWithDepth,
+        }
+    }
+}
+
+/// Which pixels of a cut-out part to draw.
+#[derive(Clone, Copy)]
+enum Part {
+    All,
+    Inside,
+    SoftEdge,
+}
+
+/// What differs between the pipelines that draw avatars.
+struct Kind<'a> {
+    vertex: &'a str,
+    fragment: Option<&'a str>,
+    /// `None` draws only depth.
+    blending: Option<Blending>,
+    cull: Option<wgpu::Face>,
+    compare: CompareFunction,
+    samples: u32,
+    part: Part,
+    /// Whether to keep what is in front of the near plane.
+    unclipped: bool,
+}
+
+impl Renderer {
+    /// Bytes per vertex that the pose pass writes.
+    pub(crate) const POSED_SIZE: u64 = 20;
+
+    /// Prepares drawing into textures of `format`. The device needs compute
+    /// shaders, which every backend except OpenGL ES 3.0 and WebGL 2 has.
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: TextureFormat, quality: Quality) -> Self {
+        Self::with_picture(device, queue, format, quality, None)
+    }
+
+    /// `host` is the format and the samples per pixel of another engine's picture, if avatars
+    /// are drawn into one.
+    fn with_picture(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        format: TextureFormat,
+        quality: Quality,
+        host: Option<(TextureFormat, u32)>,
+    ) -> Self {
+        let (color, samples) = host.unwrap_or((COLOR, quality.samples()));
+        let uniform = BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        };
+        let storage = |read_only| BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        };
+        let sampled = |sample_type| BindingType::Texture {
+            sample_type,
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        };
+        let image = sampled(wgpu::TextureSampleType::Float { filterable: true });
+        let depths = BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Depth,
+            view_dimension: wgpu::TextureViewDimension::D2Array,
+            multisampled: false,
+        };
+        let cube = BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::Cube,
+            multisampled: false,
+        };
+        let depth_image = sampled(wgpu::TextureSampleType::Depth);
+        let filtering = BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
+        let comparison = BindingType::Sampler(wgpu::SamplerBindingType::Comparison);
+        let read = storage(true);
+        let pose_layout =
+            layout(device, ShaderStages::COMPUTE, &[read, read, read, read, read, storage(false), uniform]);
+        let frame_layout = layout(
+            device,
+            ShaderStages::VERTEX_FRAGMENT,
+            &[
+                uniform,
+                depth_image,
+                comparison,
+                depth_image,
+                depth_image,
+                depth_image,
+                cube,
+                filtering,
+                depths,
+                uniform,
+            ],
+        );
+        let mut types = vec![uniform];
+        types.extend([image; 10]);
+        types.extend([filtering; 10]);
+        let material_layout = layout(device, ShaderStages::VERTEX_FRAGMENT, &types);
+        let post_layout = layout(device, ShaderStages::FRAGMENT, &[uniform, filtering, image, image, image]);
+
+        let pipeline_layout = |layouts: &[&BindGroupLayout]| {
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("oxivrm pipeline"),
+                bind_group_layouts: &layouts.iter().map(|l| Some(*l)).collect::<Vec<_>>(),
+                immediate_size: 0,
+            })
+        };
+        let pose_shader = device.create_shader_module(wgpu::include_wgsl!("shaders/pose.wgsl"));
+        let avatar_shader = device.create_shader_module(wgpu::include_wgsl!("shaders/avatar.wgsl"));
+        let post_shader = device.create_shader_module(wgpu::include_wgsl!("shaders/post.wgsl"));
+        let pose = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("oxivrm pose"),
+            layout: Some(&pipeline_layout(&[&pose_layout])),
+            module: &pose_shader,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let avatar_layout = pipeline_layout(&[&frame_layout, &material_layout]);
+        let depth_layout = pipeline_layout(&[&frame_layout]);
+        let position = wgpu::vertex_attr_array![0 => Float32x3];
+        let posed = wgpu::vertex_attr_array![0 => Float32x3, 1 => Uint32, 2 => Uint32];
+        let uvs = wgpu::vertex_attr_array![3 => Float32x2];
+        let second_uvs = wgpu::vertex_attr_array![4 => Float32x2];
+        let vertex_buffer = |array_stride, attributes| {
+            let step_mode = wgpu::VertexStepMode::Vertex;
+            Some(wgpu::VertexBufferLayout { array_stride, step_mode, attributes })
+        };
+        let vertex_buffers =
+            [vertex_buffer(Self::POSED_SIZE, &posed), vertex_buffer(8, &uvs), vertex_buffer(8, &second_uvs)];
+        let position_buffer = [vertex_buffer(Self::POSED_SIZE, &position)];
+        let make = |kind: Kind| {
+            let target = kind.blending.map(|blending| {
+                let blend =
+                    (blending != Blending::Solid).then_some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
+                Some(wgpu::ColorTargetState { format: color, blend, write_mask: wgpu::ColorWrites::ALL })
+            });
+            let cutout = f64::from(kind.blending == Some(Blending::Cutout));
+            let constants = [("CUTOUT", cutout), ("PART", f64::from(kind.part as u32))];
+            // Without a fragment shader, positions are all that is needed.
+            let solid = kind.fragment.is_none();
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(kind.fragment.unwrap_or(kind.vertex)),
+                layout: Some(if solid { &depth_layout } else { &avatar_layout }),
+                vertex: wgpu::VertexState {
+                    module: &avatar_shader,
+                    entry_point: Some(kind.vertex),
+                    compilation_options: Default::default(),
+                    buffers: if solid { &position_buffer } else { &vertex_buffers },
+                },
+                primitive: wgpu::PrimitiveState {
+                    cull_mode: kind.cull,
+                    unclipped_depth: kind.unclipped,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(kind.blending != Some(Blending::SeeThrough)),
+                    depth_compare: Some(kind.compare),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: wgpu::MultisampleState { count: kind.samples, ..Default::default() },
+                fragment: kind.fragment.map(|entry| wgpu::FragmentState {
+                    module: &avatar_shader,
+                    entry_point: Some(entry),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: if kind.blending.is_some() { &constants } else { &[] },
+                        ..Default::default()
+                    },
+                    targets: target.as_slice(),
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let early_with = |solid, (cutout, fragment), compare, cull, samples, unclipped| {
+            let part = Part::All;
+            let make = |vertex, fragment| {
+                make(Kind { vertex, fragment, blending: None, cull, compare, samples, part, unclipped })
+            };
+            Early { solid: make(solid, None), cutout: make(cutout, Some(fragment)) }
+        };
+        let early =
+            |solid, cutout, compare, cull, samples| early_with(solid, cutout, compare, cull, samples, false);
+        // Depth is reversed: 1 is near and 0 is far, which keeps it precise at any distance.
+        let compare = CompareFunction::GreaterEqual;
+        let surface = |blending, part| {
+            [Some(wgpu::Face::Back), None].map(|cull| {
+                let (vertex, fragment) = ("surface_vertex", Some("surface_fragment"));
+                make(Kind {
+                    vertex,
+                    fragment,
+                    blending: Some(blending),
+                    cull,
+                    compare,
+                    samples,
+                    part,
+                    unclipped: false,
+                })
+            })
+        };
+        let outline = Blending::ALL.map(|blending| {
+            let (vertex, fragment, cull) =
+                ("outline_vertex", Some("outline_fragment"), Some(wgpu::Face::Front));
+            let (blending, part) = (Some(blending), Part::All);
+            make(Kind { vertex, fragment, blending, cull, compare, samples, part, unclipped: false })
+        });
+
+        let screen_layout = pipeline_layout(&[&post_layout]);
+        let post = |entry, format, blend| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&screen_layout),
+                vertex: wgpu::VertexState {
+                    module: &post_shader,
+                    entry_point: Some("screen"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &post_shader,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let sum = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        };
+
+        let buffer = |size: usize| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("oxivrm settings"),
+                size: size as u64,
+                usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let frame_buffer = buffer(size_of::<FrameUniform>());
+        let linear = wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        };
+        let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            compare: Some(CompareFunction::LessEqual),
+            ..linear.clone()
+        });
+        let usage = TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING;
+        let empty = texture(device, (1, 1), DEPTH, 1, usage);
+        let far_frame_buffer = buffer(size_of::<FrameUniform>());
+        let no_surroundings = crate::surroundings::nothing(device);
+        let (no_lamps, lamp_buffer) = (lamps::maps(device, 1, 1).0, lamps::uniform(device));
+        let linear_sampler = device.create_sampler(&linear);
+        let early_group = |buffer: &wgpu::Buffer| {
+            let resources = [
+                buffer.as_entire_binding(),
+                BindingResource::TextureView(&empty),
+                BindingResource::Sampler(&shadow_sampler),
+                BindingResource::TextureView(&empty),
+                BindingResource::TextureView(&empty),
+                BindingResource::TextureView(&empty),
+                BindingResource::TextureView(&no_surroundings),
+                BindingResource::Sampler(&linear_sampler),
+                BindingResource::TextureView(&no_lamps),
+                lamp_buffer.as_entire_binding(),
+            ];
+            group(device, &frame_layout, &resources)
+        };
+        let (early_group, far_early_group) = (early_group(&frame_buffer), early_group(&far_frame_buffer));
+        let host = host.map(|_| {
+            // A light's near plane must not cut off what stands closer to it.
+            let unclipped = device.features().contains(wgpu::Features::DEPTH_CLIP_CONTROL);
+            let cast = early_with("surface_depth", ("surface_vertex", "cutout"), compare, None, 1, unclipped);
+            HostPipelines::new(device, cast)
+        });
+        // Each camera of another engine has its own.
+        let shadow_size = if host.is_some() { 1 } else { quality.shadow_size() };
+        Self {
+            host,
+            quality,
+            samples,
+            color,
+            srgb_output: format.remove_srgb_suffix() != format,
+            white: white(device, queue),
+            pose,
+            shadow: early("shadow_depth", ("shadow_vertex", "cutout"), CompareFunction::LessEqual, None, 1),
+            depth: early("surface_depth", ("surface_vertex", "cutout"), compare, None, 1),
+            first: [Some(wgpu::Face::Back), None].map(|cull| {
+                early("surface_depth", ("surface_vertex", "cutout_core"), compare, cull, samples)
+            }),
+            surface: Blending::ALL.map(|blending| surface(blending, Part::All)),
+            inside: surface(Blending::Cutout, Part::Inside),
+            soft_edge: surface(Blending::Cutout, Part::SoftEdge),
+            outline,
+            bright: post("bright", COLOR, None),
+            shrink: post("shrink", COLOR, None),
+            grow: post("grow", COLOR, Some(wgpu::BlendState { color: sum, alpha: sum })),
+            finish: post("finish", format, None),
+            post_buffer: buffer(64),
+            shadow_map: texture(device, (shadow_size, shadow_size), DEPTH, 1, usage),
+            linear_sampler,
+            shadow_sampler,
+            early_group,
+            far_early_group,
+            far_map: None,
+            far_frame_buffer,
+            no_depth: empty,
+            surroundings: None,
+            new_surroundings: false,
+            no_surroundings,
+            lamps: None,
+            no_lamps,
+            lamp_buffer,
+            frame_buffer,
+            pose_layout,
+            material_layout,
+            frame_layout,
+            post_layout,
+            targets: None,
+            room_pipelines: OnceLock::new(),
+            room: None,
+            picture: None,
+            lines: None,
+        }
+    }
+
+    /// Sets the picture for [`Background::Picture`], such as a painted room. It
+    /// fills the output and is cropped where the shapes differ. The view should have
+    /// an sRGB format, unless the picture holds linear colors. To play a video, keep
+    /// the texture and write each frame into it.
+    pub fn set_picture(&mut self, picture: Option<TextureView>) {
+        self.picture = picture;
+        // They refer to the old picture.
+        self.targets = None;
+    }
+
+    /// Sets what shiny surfaces reflect. Without it they show the light from above and below. To
+    /// change the brightness or the turn, set them again; that costs nothing.
+    pub fn set_surroundings(&mut self, surroundings: Option<Surroundings>) {
+        let view = |s: &Option<Surroundings>| s.as_ref().map(|s| s.view.clone());
+        if view(&surroundings) != view(&self.surroundings) {
+            // They refer to the old ones.
+            self.targets = None;
+            self.new_surroundings = true;
+        }
+        self.surroundings = surroundings;
+    }
+
+    /// For the shader.
+    fn reflected(&self) -> Vec4 {
+        let numbers = |s: &Surroundings| Vec4::new(s.brightness, s.turn.cos(), s.turn.sin(), 0.0);
+        self.surroundings.as_ref().map_or(Vec4::ZERO, numbers)
+    }
+
+    fn around(&self) -> &TextureView {
+        self.surroundings.as_ref().map_or(&self.no_surroundings, |s| &s.view)
+    }
+
+    fn lamp_maps(&self) -> &TextureView {
+        self.lamps.as_ref().map_or(&self.no_lamps, |l| l.all())
+    }
+
+    fn maps(&self) -> Maps<'_> {
+        Maps {
+            frame: &self.frame_buffer,
+            near: &self.shadow_map,
+            far: self.far_map.as_ref().unwrap_or(&self.no_depth),
+            shadow_sampler: &self.shadow_sampler,
+            surroundings: self.around(),
+            sampler: &self.linear_sampler,
+            lamps: self.lamp_maps(),
+            no_lamps: &self.no_lamps,
+            lamp_buffer: &self.lamp_buffer,
+        }
+    }
+
+    pub(crate) fn props(&self, device: &wgpu::Device) -> &RoomPipelines {
+        self.room_pipelines.get_or_init(|| RoomPipelines::new(device, self.samples))
+    }
+
+    /// The quality this renderer was made with.
+    pub fn quality(&self) -> Quality {
+        self.quality
+    }
+
+    /// Bytes of GPU memory used for the picture and the shadows, without the avatars.
+    pub fn gpu_bytes(&self) -> u64 {
+        let shadow = self.quality.shadow_size() as u64;
+        let maps = 1 + self.room.is_some() as u64 + self.far_map.is_some() as u64;
+        let lamps = self.lamps.as_ref().map_or(0, |l| l.gpu_bytes());
+        maps * shadow * shadow * 4 + lamps + self.targets.as_ref().map_or(0, |t| t.bytes)
+    }
+
+    fn make_targets(&self, device: &wgpu::Device, size: (u32, u32), has: (bool, bool)) -> Targets {
+        let usage = TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING;
+        let samples = self.quality.samples();
+        let color = texture(device, size, COLOR, 1, usage);
+        let scene_depth = has.0.then(|| texture(device, size, DEPTH, 1, usage));
+        let levels = if has.1 { GLOW_LEVELS } else { 0 };
+        let glow_size = |k: u32| ((size.0 >> k).max(1), (size.1 >> k).max(1));
+        let glow: Vec<_> = (1..=levels).map(|k| texture(device, glow_size(k), COLOR, 1, usage)).collect();
+        let post = |source: &TextureView, glow: &TextureView| {
+            let resources = [
+                self.post_buffer.as_entire_binding(),
+                BindingResource::Sampler(&self.linear_sampler),
+                BindingResource::TextureView(source),
+                BindingResource::TextureView(glow),
+                BindingResource::TextureView(self.picture.as_ref().unwrap_or(&self.white)),
+            ];
+            group(device, &self.post_layout, &resources)
+        };
+        let frame = [
+            self.frame_buffer.as_entire_binding(),
+            BindingResource::TextureView(&self.shadow_map),
+            BindingResource::Sampler(&self.shadow_sampler),
+            BindingResource::TextureView(scene_depth.as_ref().unwrap_or(&self.no_depth)),
+            BindingResource::TextureView(self.far_map.as_ref().unwrap_or(&self.no_depth)),
+            BindingResource::TextureView(self.room.as_ref().map_or(&self.no_depth, |r| &r.map)),
+            BindingResource::TextureView(self.around()),
+            BindingResource::Sampler(&self.linear_sampler),
+            BindingResource::TextureView(self.lamp_maps()),
+            self.lamp_buffer.as_entire_binding(),
+        ];
+        let pixels = size.0 as u64 * size.1 as u64;
+        let glow_bytes: u64 = (1..=levels).map(|k| glow_size(k).0 as u64 * glow_size(k).1 as u64 * 8).sum();
+        let own = if samples > 1 { pixels * samples as u64 * 12 } else { pixels * 4 };
+        Targets {
+            size,
+            has,
+            frame_group: group(device, &self.frame_layout, &frame),
+            post_groups: std::iter::once(&color).chain(&glow).map(|v| post(v, &self.white)).collect(),
+            finish_group: post(&color, glow.first().unwrap_or(&self.white)),
+            multisampled: (samples > 1)
+                .then(|| texture(device, size, COLOR, samples, TextureUsages::RENDER_ATTACHMENT)),
+            depth: texture(device, size, DEPTH, samples, TextureUsages::RENDER_ATTACHMENT),
+            color,
+            scene_depth,
+            glow,
+            bytes: pixels * if has.0 { 12 } else { 8 } + own + glow_bytes,
+        }
+    }
+
+    /// Draws the avatars into `view`, which is `size` pixels and gets fully
+    /// overwritten.
+    pub fn render(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        view: &TextureView,
+        size: (u32, u32),
+        scene: &Scene,
+        avatars: &[&Avatar],
+    ) {
+        self.render_with_props(device, queue, view, size, scene, avatars, &[]);
+    }
+
+    /// Like [`Renderer::render`], together with rooms and props. They hide the
+    /// avatars where they stand in front, and shade each other.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_with_props(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        view: &TextureView,
+        size: (u32, u32),
+        scene: &Scene,
+        avatars: &[&Avatar],
+        props: &[&Model],
+    ) {
+        let size = (size.0.max(1), size.1.max(1));
+        let (style, lighting) = (&scene.style, &scene.lighting);
+        let fine = self.quality != Quality::Low;
+        let shadows = style.shadows && fine && !avatars.is_empty();
+        let rim = style.extras && fine && lighting.rim.width > 0.0 && lighting.rim.color != [0.0; 3];
+        let glow = scene.glow.strength > 0.0 && fine;
+        let has = (rim, glow);
+        if !props.is_empty() && self.room.is_none() {
+            self.room = Some(Room::new(device, self.props(device), self.maps(), self.quality.shadow_size()));
+            // They refer to its shadow map.
+            self.targets = None;
+        }
+        let bounds: Vec<Bounds> = avatars.iter().map(|a| a.bounds).collect();
+        let light = shadows.then_some(lighting.direction);
+        let crowd = Crowd::new(avatars, &scene.camera, size, light, !props.is_empty(), scene.first_person);
+        let closest = light.and_then(|light| crowd.closest(&bounds, &scene.camera, light));
+        let mut rebind = std::mem::take(&mut self.new_surroundings);
+        if closest.is_some() && self.far_map.is_none() {
+            let usage = TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING;
+            let size = self.quality.shadow_size();
+            self.far_map = Some(texture(device, (size, size), DEPTH, 1, usage));
+            self.targets = None;
+            rebind = true;
+        }
+        let lamps = match style.lamp_shadows && fine {
+            true => lamps::Plan::new(&lighting.lights, &crowd.seen, !props.is_empty()),
+            false => lamps::Plan::default(),
+        };
+        rebind |= self.fit_lamps(device, &lamps);
+        let lamp_casters = lamps.casters(avatars, self.lamps.as_ref().map_or(1, |l| l.side()));
+        if rebind && let Some(mut room) = self.room.take() {
+            room.bind(device, self.props(device), self.maps());
+            self.room = Some(room);
+        }
+        if self.targets.as_ref().is_none_or(|t| (t.size, t.has) != (size, has)) {
+            // Free the old ones first, so that a change does not need both at once.
+            self.targets = None;
+            self.targets = Some(self.make_targets(device, size, has));
+        }
+        let Some(targets) = &self.targets else { return };
+        let mut room = self.room.take();
+
+        let group = closest.as_deref().unwrap_or(&bounds);
+        let (mut near, mut far_shadow) = (ShadowView::around(group, lighting.direction), None);
+        if let Some(room) = &mut room {
+            (near, far_shadow) = room.plan(group, &bounds, props, scene, style.shadows && fine);
+        }
+        let shadow_size = self.quality.shadow_size() as f32;
+        let mut casters = crowd.casters.clone();
+        let far = closest.is_some().then(|| {
+            // Whoever stands in the light of the closest avatars must be in their map, and whoever
+            // stands in their shadow must not be behind its end.
+            casters.retain(|s| overlaps(near.view_proj, s.avatar.reach));
+            let view_proj = near.view_proj;
+            near.cover(crowd.seen.iter().map(|s| s.avatar.reach).filter(|b| overlaps(view_proj, *b)));
+            near.cover(casters.iter().map(|s| s.avatar.reach));
+            ShadowView::around(&crowd.bounds(), lighting.direction)
+        });
+        if let Some(room) = &room {
+            room.write(queue, &near, far_shadow.as_ref(), avatars, props, scene);
+        }
+        let view_proj = scene.camera.view_projection(size);
+        let rgb = |c: [f32; 3], w: f32| Vec4::new(c[0], c[1], c[2], w);
+        let flag = |on: bool| if on { 1.0 } else { 0.0 };
+        let covers = |view: Option<ShadowView>| {
+            let numbers = |v: ShadowView| Vec4::new(1.0, 1.0 / shadow_size, v.extent / shadow_size, 0.0);
+            (view.map_or(Mat4::IDENTITY, |v| v.view_proj), view.map_or(Vec4::ZERO, numbers))
+        };
+        let (far_view_proj, far_numbers) = covers(far);
+        let (room_view_proj, room_shadow) = covers(far_shadow);
+        let mut frame = FrameUniform {
+            far_view_proj,
+            far_shadow: far_numbers,
+            room_view_proj,
+            room_shadow,
+            surroundings: self.reflected(),
+            ..FrameUniform::new(scene, view_proj, size, near, shadow_size, (shadows, rim))
+        };
+        self.write_lamps(queue, &lamps, &mut frame);
+        if let Some(room) = room.as_mut().filter(|_| !lamps.is_empty()) {
+            self.fit_room_lamps(device, queue, &lamps, room);
+        }
+        queue.write_buffer(&self.frame_buffer, 0, bytes_of(&frame));
+        if far.is_some() {
+            frame.light_view_proj = far_view_proj;
+            queue.write_buffer(&self.far_frame_buffer, 0, bytes_of(&frame));
+        }
+        let (top, bottom) = match scene.background {
+            Background::Transparent => (Vec4::ZERO, Vec4::ZERO),
+            Background::Color(c) => (rgb(c, 1.0), rgb(c, 1.0)),
+            Background::Gradient(top, bottom) => (rgb(top, 1.0), rgb(bottom, 1.0)),
+            Background::Picture => (Vec4::ONE, Vec4::ONE),
+        };
+        let picture = self.picture.as_ref().filter(|_| scene.background == Background::Picture);
+        let mut picture = picture.map_or(Vec4::ZERO, |picture| {
+            let (width, height) = (picture.texture().width() as f32, picture.texture().height() as f32);
+            let wider = (size.0 as f32 / size.1 as f32) / (width / height);
+            Vec4::new(wider.min(1.0), (1.0 / wider).min(1.0), 1.0, 0.0)
+        });
+        picture.w = style.film.map_or(0.0, |exposure| exposure.max(1e-4));
+        let strength = if glow { scene.glow.strength } else { 0.0 };
+        let protect = flag(style.protect_highlights);
+        let post = [
+            Vec4::new(strength, scene.glow.threshold, protect, flag(self.srgb_output)),
+            top,
+            bottom,
+            picture,
+        ];
+        queue.write_buffer(&self.post_buffer, 0, cast_slice(&post));
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let soften = Self::softening(style);
+        self.pose(
+            queue,
+            &mut encoder,
+            crowd.seen.iter().chain(&crowd.casters).chain(lamp_casters.iter().flatten()),
+            soften,
+        );
+        let pipelines = self.room_pipelines.get();
+        if shadows {
+            let all = [(None, &self.shadow)];
+            let casters = coarser(&casters, near.extent / shadow_size);
+            let group = &self.early_group;
+            let mut pass = self.draw_early(&mut encoder, &self.shadow_map, 1.0, &all, &casters, group);
+            if let (Some(room), Some(pipelines)) = (&room, pipelines) {
+                room.draw_near_shadows(&mut pass, pipelines, &near, props);
+            }
+        }
+        if let (Some(map), Some(view)) = (&self.far_map, far) {
+            let casters = coarser(&crowd.casters, view.extent / shadow_size);
+            let pipelines = [(None, &self.shadow)];
+            self.draw_early(&mut encoder, map, 1.0, &pipelines, &casters, &self.far_early_group);
+        }
+        if let (Some(room), Some(pipelines), Some(shadow)) = (&room, pipelines, &far_shadow) {
+            room.draw_room_shadows(&mut encoder, pipelines, shadow, props);
+        }
+        self.draw_lamps(&mut encoder, &lamps, &lamp_casters, room.as_ref().zip(pipelines), props);
+        if let Some(scene_depth) = &targets.scene_depth {
+            let pipelines = [(None, &self.depth)];
+            self.draw_early(&mut encoder, scene_depth, 0.0, &pipelines, &crowd.seen, &self.early_group);
+        }
+        if self.visible_first(&scene.style) {
+            let first = [(Some(false), &self.first[0]), (Some(true), &self.first[1])];
+            self.draw_early(&mut encoder, &targets.depth, 0.0, &first, &crowd.seen, &self.early_group);
+        }
+        self.draw_scene(&mut encoder, targets, scene, view_proj, &crowd.seen, (props, room.as_ref()));
+        let clear = LoadOp::Clear(wgpu::Color::TRANSPARENT);
+        if glow {
+            let levels = &targets.glow;
+            fullscreen(&mut encoder, &levels[0], clear, &self.bright, &targets.post_groups[0]);
+            for k in 1..levels.len() {
+                fullscreen(&mut encoder, &levels[k], clear, &self.shrink, &targets.post_groups[k]);
+            }
+            for k in (0..levels.len() - 1).rev() {
+                let source = &targets.post_groups[k + 2];
+                fullscreen(&mut encoder, &levels[k], LoadOp::Load, &self.grow, source);
+            }
+        }
+        fullscreen(&mut encoder, view, clear, &self.finish, &targets.finish_group);
+        queue.submit([encoder.finish()]);
+        self.room = room;
+    }
+
+    /// How much to calm the shading on faces.
+    fn softening(style: &crate::Style) -> f32 {
+        if style.extras { style.soft_face.clamp(0.0, 1.0) } else { 0.0 }
+    }
+
+    /// Moves the vertices of all avatars that have changed since the last picture.
+    fn pose<'a>(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        avatars: impl Iterator<Item = &'a Shown<'a>>,
+        soften: f32,
+    ) {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&self.pose);
+        for Shown { avatar, level, .. } in avatars {
+            const MOST: u32 = 65535;
+            let count = avatar.vertices(*level);
+            let mut posed = avatar.posed_state.lock().unwrap_or_else(PoisonError::into_inner);
+            if posed.count >= count && posed.soften == soften {
+                continue;
+            }
+            *posed = Posed { count, soften };
+            let params = PoseParams { count, soften, unused: [0; 2] };
+            queue.write_buffer(&avatar.pose_params, 0, bytes_of(&params));
+            let groups = count.div_ceil(64);
+            pass.set_bind_group(0, &avatar.pose_group, &[]);
+            pass.dispatch_workgroups(groups.min(MOST), groups.div_ceil(MOST), 1);
+        }
+    }
+
+    /// Depth only: for the shadow map, for finding the avatar's edges, or to
+    /// know what is visible. Each set of pipelines draws the materials that
+    /// are double-sided or not, or all of them.
+    fn draw_early<'a>(
+        &self,
+        encoder: &'a mut wgpu::CommandEncoder,
+        view: &TextureView,
+        far: f32,
+        pipelines: &[(Option<bool>, &Early)],
+        avatars: &[Shown],
+        frame_group: &wgpu::BindGroup,
+    ) -> wgpu::RenderPass<'a> {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            depth_stencil_attachment: depth_attachment(view, far, StoreOp::Store),
+            ..Default::default()
+        });
+        Self::draw_depth(&mut pass, pipelines, avatars, frame_group);
+        pass
+    }
+
+    /// Draws what [`Renderer::draw_early`] does into a pass that has already begun.
+    fn draw_depth(
+        pass: &mut wgpu::RenderPass,
+        pipelines: &[(Option<bool>, &Early)],
+        avatars: &[Shown],
+        frame_group: &wgpu::BindGroup,
+    ) {
+        pass.set_bind_group(0, frame_group, &[]);
+        for Shown { avatar, level, own } in avatars {
+            bind_meshes(pass, avatar);
+            for (sided, pipelines) in pipelines {
+                pass.set_pipeline(&pipelines.solid);
+                for part in avatar.solid(*level, *own, *sided) {
+                    pass.draw_indexed(part.indices, part.base_vertex, 0..1);
+                }
+            }
+            for (sided, pipelines) in pipelines {
+                pass.set_pipeline(&pipelines.cutout);
+                let wanted = |m: &DrawMaterial| m.cutout && sided.is_none_or(|s| s == m.double_sided);
+                for (part, material) in avatar.visible(*level, *own).filter(|(_, m)| wanted(m)) {
+                    pass.set_bind_group(1, &material.group, &[]);
+                    pass.draw_indexed(part.indices, part.base_vertex, 0..1);
+                }
+            }
+        }
+    }
+
+    /// Whether to find out what is visible before shading it. One more pass over
+    /// all triangles costs time too, and saves more only if shading is expensive.
+    fn visible_first(&self, style: &crate::Style) -> bool {
+        self.quality != Quality::Low && style.shadows && style.body_shadow.is_some_and(|s| s.softness > 0.0)
+    }
+
+    fn draw_scene(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        targets: &Targets,
+        scene: &Scene,
+        view_proj: Mat4,
+        avatars: &[Shown],
+        (props, room): (&[&Model], Option<&Room>),
+    ) {
+        let (view, resolve_target, store) = match &targets.multisampled {
+            Some(multisampled) => (multisampled, Some(&targets.color), StoreOp::Discard),
+            None => (&targets.color, None, StoreOp::Store),
+        };
+        let visible_first = self.visible_first(&scene.style);
+        let load = if visible_first { LoadOp::Load } else { LoadOp::Clear(0.0) };
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("oxivrm scene"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target,
+                ops: wgpu::Operations { load: LoadOp::Clear(wgpu::Color::TRANSPARENT), store },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &targets.depth,
+                depth_ops: Some(wgpu::Operations { load, store: StoreOp::Discard }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        self.draw_in(
+            &mut pass,
+            &targets.frame_group,
+            visible_first,
+            scene,
+            view_proj,
+            avatars,
+            (props, room),
+        );
+    }
+
+    /// Draws avatars and props into a pass that has already begun. `visible_first` says whether
+    /// its depth already holds the avatars.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_in(
+        &self,
+        pass: &mut wgpu::RenderPass,
+        frame_group: &wgpu::BindGroup,
+        visible_first: bool,
+        scene: &Scene,
+        view_proj: Mat4,
+        avatars: &[Shown],
+        (props, room): (&[&Model], Option<&Room>),
+    ) {
+        let room = room.zip(self.room_pipelines.get());
+        if let Some((room, pipelines)) = room {
+            room.draw(pass, pipelines, Look::Holdout, view_proj, props);
+        }
+        pass.set_bind_group(0, frame_group, &[]);
+        #[derive(Clone, Copy)]
+        enum Step {
+            Surface,
+            SoftEdge,
+            Outline,
+        }
+        // Soft edges mix with what is behind them, so that must be there first.
+        for step in [Step::Surface, Step::SoftEdge, Step::Outline] {
+            let wanted = |m: &DrawMaterial| match step {
+                Step::Surface => !m.blend,
+                Step::SoftEdge => visible_first && m.cutout && !m.blend && scene.style.extras,
+                Step::Outline => !m.blend && m.outline,
+            };
+            for Shown { avatar, level, own } in avatars {
+                bind_meshes(pass, avatar);
+                for (part, material) in avatar.visible(*level, *own).filter(|(_, m)| wanted(m)) {
+                    let (blending, sided) = (Blending::of(material) as usize, material.double_sided as usize);
+                    pass.set_pipeline(match step {
+                        Step::Surface if visible_first && material.cutout => &self.inside[sided],
+                        Step::Surface => &self.surface[blending][sided],
+                        Step::SoftEdge => &self.soft_edge[sided],
+                        Step::Outline => &self.outline[blending],
+                    });
+                    pass.set_bind_group(1, &material.group, &[]);
+                    pass.draw_indexed(part.indices.clone(), part.base_vertex, 0..1);
+                }
+            }
+        }
+        if let Some((room, pipelines)) = room {
+            room.draw(pass, pipelines, Look::Solid, view_proj, props);
+            room.draw(pass, pipelines, Look::Cutout, view_proj, props);
+        }
+
+        // See-through parts need everything behind them to be there already.
+        enum SeeThrough<'a> {
+            Avatar(&'a Shown<'a>),
+            Prop(&'a Model, &'a ModelDraw, &'a ModelMaterial),
+        }
+        let depth = |bounds: Bounds| scene.camera.view.transform_point3((bounds.0 + bounds.1) * 0.5).z;
+        let avatars = avatars.iter().map(|a| (depth(a.avatar.bounds), SeeThrough::Avatar(a)));
+        let props = props.iter().flat_map(|p| p.visible().map(move |(d, m)| (p, d, m)));
+        let props =
+            props.filter(|(_, d, m)| Look::of(d, m) == Look::SeeThrough && overlaps(view_proj, d.bounds));
+        let mut far_to_near: Vec<_> =
+            avatars.chain(props.map(|(p, d, m)| (depth(d.bounds), SeeThrough::Prop(p, d, m)))).collect();
+        far_to_near.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, item) in far_to_near {
+            let Shown { avatar, level, own } = match item {
+                SeeThrough::Avatar(shown) => shown,
+                SeeThrough::Prop(prop, draw, material) => {
+                    let Some((room, pipelines)) = room else { continue };
+                    room.begin(pass, prop);
+                    pass.set_pipeline(
+                        &pipelines.surface[Look::SeeThrough as usize][material.double_sided as usize],
+                    );
+                    draw_model(pass, draw, material);
+                    continue;
+                }
+            };
+            pass.set_bind_group(0, frame_group, &[]);
+            bind_meshes(pass, avatar);
+            for (part, material) in avatar.visible(*level, *own).filter(|(_, m)| m.blend) {
+                let blending = Blending::of(material) as usize;
+                pass.set_bind_group(1, &material.group, &[]);
+                pass.set_pipeline(&self.surface[blending][material.double_sided as usize]);
+                pass.draw_indexed(part.indices.clone(), part.base_vertex, 0..1);
+                if material.outline {
+                    pass.set_pipeline(&self.outline[blending]);
+                    pass.draw_indexed(part.indices.clone(), part.base_vertex, 0..1);
+                }
+            }
+        }
+        if let Some(lines) = &self.lines {
+            pass.set_bind_group(0, frame_group, &[]);
+            lines.draw(pass);
+        }
+    }
+}
+
+pub(crate) fn depth_attachment(
+    view: &TextureView,
+    far: f32,
+    store: StoreOp,
+) -> Option<wgpu::RenderPassDepthStencilAttachment<'_>> {
+    let depth_ops = Some(wgpu::Operations { load: LoadOp::Clear(far), store });
+    Some(wgpu::RenderPassDepthStencilAttachment { view, depth_ops, stencil_ops: None })
+}
+
+fn bind_meshes(pass: &mut wgpu::RenderPass, avatar: &Avatar) {
+    pass.set_vertex_buffer(0, avatar.posed.slice(..));
+    pass.set_vertex_buffer(1, avatar.uvs.slice(..));
+    // Without a second set nothing reads this, but the pipelines expect a buffer.
+    pass.set_vertex_buffer(2, avatar.second_uvs.as_ref().unwrap_or(&avatar.uvs).slice(..));
+    pass.set_index_buffer(avatar.indices.slice(..), avatar.index_format);
+}
+
+fn fullscreen(
+    encoder: &mut wgpu::CommandEncoder,
+    view: &TextureView,
+    load: LoadOp<wgpu::Color>,
+    pipeline: &RenderPipeline,
+    group: &wgpu::BindGroup,
+) {
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations { load, store: StoreOp::Store },
+        })],
+        ..Default::default()
+    });
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, group, &[]);
+    pass.draw(0..3, 0..1);
+}
+
+/// 2 divided by the height of the picture, in meters, at a distance of one meter.
+pub(crate) fn zoom(camera: &Camera) -> f32 {
+    if let Some(height) = camera.orthographic {
+        return 2.0 / height.abs().max(1e-3);
+    }
+    1.0 / (camera.fov.clamp(0.01, 3.1) * 0.5).tan()
+}
+
+/// How deep a picture without perspective is, in meters.
+const DEPTH_RANGE: f32 = 1000.0;
+
+/// Reversed depth, with a perspective without a far limit.
+pub(crate) fn projection(camera: &Camera, size: (u32, u32)) -> Mat4 {
+    let zoom = zoom(camera);
+    let aspect = size.0 as f32 / size.1 as f32;
+    if camera.orthographic.is_some() {
+        let depth = 1.0 / DEPTH_RANGE;
+        return Mat4::from_cols(
+            Vec4::new(zoom / aspect, 0.0, 0.0, 0.0),
+            Vec4::new(0.0, zoom, 0.0, 0.0),
+            Vec4::new(0.0, 0.0, depth, 0.0),
+            Vec4::new(camera.shift.x, camera.shift.y, 1.0 + camera.near * depth, 1.0),
+        );
+    }
+    Mat4::from_cols(
+        Vec4::new(zoom / aspect, 0.0, 0.0, 0.0),
+        Vec4::new(0.0, zoom, 0.0, 0.0),
+        Vec4::new(-camera.shift.x, -camera.shift.y, 0.0, -1.0),
+        Vec4::new(0.0, 0.0, camera.near, 0.0),
+    )
+}

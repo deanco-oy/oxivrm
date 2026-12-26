@@ -1,0 +1,4 @@
+target/
+/avatars
+/rooms
+__pycache__

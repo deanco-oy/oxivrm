@@ -1,0 +1,19 @@
+[package]
+name = "oxivrm-lipsync"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Lip sync from sound, live or from a file: mouth shapes for VRM avatars, in any language"
+keywords = ["lipsync", "viseme", "vrm", "avatar", "speech"]
+categories = ["game-development", "multimedia::audio"]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/deanco-oy/oxivrm"
+readme = "README.md"
+
+[dev-dependencies]
+hound = "3.5"
+oxivrm = { version = "0.1.0", path = "../oxivrm" }
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"

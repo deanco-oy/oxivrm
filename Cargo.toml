@@ -1,0 +1,14 @@
+[workspace]
+members = ["crates/*"]
+# A workspace of its own, so that Bevy is only downloaded and built by those who use it.
+exclude = ["crates/oxivrm-bevy"]
+resolver = "3"
+
+# For web pages, where the size of the download counts.
+[profile.web]
+inherits = "release"
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"

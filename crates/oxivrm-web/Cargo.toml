@@ -1,0 +1,49 @@
+[package]
+name = "oxivrm-web"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Shows VRM avatars on web pages, with oxivrm and WebGPU"
+keywords = ["vrm", "avatar", "webgpu", "wasm", "mtoon"]
+categories = ["graphics", "wasm", "web-programming"]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/deanco-oy/oxivrm"
+readme = "README.md"
+# Web pages get it from npm or from a build of their own.
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+default = ["astc", "convert", "limbs", "lines", "lipsync", "props", "record", "touch"]
+# Reads FBX, BVH, glTF and VMD animations, besides VRMA.
+convert = ["dep:oxivrm-convert"]
+# Planted feet, reaching hands, breathing and small glances. Without it, `setAlive` only blinks.
+limbs = ["oxivrm/limbs"]
+# Lines that show how hair and clothes swing.
+lines = []
+# Mouth shapes from sound.
+lipsync = ["dep:oxivrm-lipsync"]
+# Rooms, furniture and things to hold or wear.
+props = []
+# Making, recording and saving animations.
+record = []
+# Finds what part of an avatar is under the mouse.
+touch = []
+# Compressed textures on phones and tablets.
+astc = ["oxivrm-wgpu/astc"]
+
+# Empty on other targets, so that the whole workspace can be built and tested as usual.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
+oxivrm = { path = "../oxivrm", default-features = false }
+oxivrm-convert = { path = "../oxivrm-convert", optional = true }
+oxivrm-lipsync = { path = "../oxivrm-lipsync", optional = true }
+oxivrm-wgpu = { path = "../oxivrm-wgpu", default-features = false, features = ["webgpu"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["HtmlCanvasElement", "console"] }
+
+[lints.rust]
+missing_docs = "warn"

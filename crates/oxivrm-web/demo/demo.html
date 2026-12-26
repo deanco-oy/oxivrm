@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>oxivrm viewer</title>
+<style>
+  :root { color-scheme: dark; font: 15px/1.45 system-ui, sans-serif; color: #eef0f6; background: #16181f; }
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100dvh; overflow: hidden; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+  canvas:active { cursor: grabbing; }
+  [hidden] { display: none !important; }
+  button, .button { font: inherit; color: inherit; background: #ffffff1f; border: 1px solid #ffffff2e; border-radius: 8px; padding: 7px 13px; cursor: pointer; }
+  button:hover, .button:hover { background: #ffffff33; }
+  button[aria-pressed="true"] { background: #eef0f6; color: #16181f; }
+  :focus-visible, .button:focus-within { outline: 2px solid #9db4ff; outline-offset: 2px; }
+  input[type="file"] { position: absolute; opacity: 0; width: 1px; height: 1px; }
+  #welcome { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; gap: 14px; padding: 24px; text-align: center; }
+  #welcome h1 { font-size: 26px; line-height: 1.2; margin: 0; text-wrap: balance; }
+  #welcome p { margin: 0; max-width: 42ch; color: #b6bccb; }
+  #welcome .button { background: #dfe5ff; color: #16181f; border: 0; padding: 11px 20px; font-weight: 600; }
+  #panel { position: fixed; left: 12px; bottom: 12px; max-width: min(430px, calc(100vw - 24px)); max-height: 60dvh; overflow: auto; padding: 14px; background: #16181fd9; border: 1px solid #ffffff1f; border-radius: 12px; }
+  #panel > div { margin-top: 12px; }
+  summary { cursor: pointer; }
+  #panel h2 { font-size: 13px; font-weight: 600; color: #b6bccb; margin: 0 0 6px; }
+  #name { font-weight: 600; overflow-wrap: anywhere; }
+  #by, #help, #numbers { color: #b6bccb; font-size: 13px; overflow-wrap: anywhere; }
+  .row { display: flex; flex-wrap: wrap; gap: 6px; }
+  .row button, .row .button { padding: 4px 10px; font-size: 13px; }
+  #message { position: fixed; top: 14px; left: 50%; transform: translateX(-50%); max-width: calc(100vw - 28px); padding: 9px 15px; border-radius: 8px; background: #16181fee; border: 1px solid #ffffff2e; overflow-wrap: anywhere; }
+  #message.error { background: #5c1d24; border-color: #b9515c; }
+  body.dropping #welcome { visibility: hidden; }
+  body.dropping::after { content: "Drop it here"; position: fixed; inset: 12px; display: grid; place-content: center; font-size: 24px; border: 2px dashed #9db4ff; border-radius: 14px; background: #16181fb3; pointer-events: none; }
+</style>
+<canvas id="canvas" aria-label="The avatar. Drag to turn, scroll to zoom."></canvas>
+<main id="welcome">
+  <h1>Drop a VRM avatar here</h1>
+  <label class="button">Choose a file<input type="file" data-open accept=".vrm,.glb"></label>
+  <p>It opens in your browser and stays on your device. Nothing is uploaded.</p>
+  <button data-licenses>Licenses</button>
+</main>
+<details id="panel" open hidden>
+  <summary><span id="name"></span><br><span id="by"></span></summary>
+  <div><h2>Light</h2><div class="row" id="lights"></div></div>
+  <div id="faces-part"><h2>Face</h2><div class="row" id="faces"></div></div>
+  <div><h2>Movement</h2><div class="row">
+    <label class="button">Open an animation<input type="file" data-open="motion" accept=".vrma,.fbx,.bvh,.vmd,.glb,.gltf"></label>
+    <button id="stop" hidden>Stop it</button>
+    <button id="wind" aria-pressed="false">Wind</button>
+    <button id="plain" aria-pressed="false">Plain MToon</button>
+  </div></div>
+  <div class="row">
+    <label class="button">Open another avatar<input type="file" data-open accept=".vrm,.glb"></label>
+    <label class="button">Open a room<input type="file" data-open accept=".glb"></label>
+    <button id="leave" hidden>Leave it</button>
+  </div>
+  <div id="help">Drag to turn and scroll to zoom to the pointer. Drag with the right button to move.</div>
+  <div id="numbers"></div>
+  <div class="row"><button data-licenses>Licenses</button></div>
+</details>
+<div id="message" role="status" hidden></div>
+<script type="application/octet-stream" id="wasm"><!--WASM--></script>
+<script type="text/plain" id="worker"><!--WORKER--></script>
+<script type="text/plain" id="notices"><!--NOTICES--></script>
+<script type="module"><!--PAGE--></script>
+</html>

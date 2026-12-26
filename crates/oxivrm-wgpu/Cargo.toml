@@ -1,0 +1,72 @@
+[package]
+name = "oxivrm-wgpu"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Draws oxivrm avatars with wgpu: MToon, outlines, soft shadows, rim light, glow and lighting moods"
+keywords = ["vrm", "avatar", "wgpu", "mtoon", "toon"]
+categories = ["graphics", "rendering", "game-development"]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/deanco-oy/oxivrm"
+readme = "README.md"
+# The tests need files from elsewhere in the repository.
+exclude = ["tests"]
+
+[features]
+default = ["astc", "crowds", "jpeg", "pack", "webp", "dx12", "gles", "metal", "vulkan", "webgpu"]
+
+# Compressed textures on phones and tablets. Desktop GPUs do not need it.
+astc = []
+# Simpler meshes for avatars that are far away.
+crowds = []
+# Leaves out the parts of textures that no mesh shows.
+pack = []
+
+# Image formats besides PNG.
+jpeg = ["image/jpeg"]
+webp = ["image/webp"]
+
+# Graphics systems. Each only has an effect where it exists.
+dx12 = ["wgpu/dx12"]
+gles = ["wgpu/gles"]
+metal = ["wgpu/metal"]
+vulkan = ["wgpu/vulkan"]
+webgpu = ["wgpu/webgpu"]
+
+[dependencies]
+bytemuck = { version = "1", features = ["derive"] }
+glam = { version = "0.34", features = ["bytemuck"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+oxivrm = { version = "0.1.0", path = "../oxivrm", default-features = false }
+thiserror = "2"
+wgpu = { version = "31", default-features = false, features = ["std", "wgsl"] }
+
+[dev-dependencies]
+base64 = "0.22"
+bcdec_rs = "0.2"
+texture2ddecoder = "0.1"
+oxivrm = { version = "0.1.0", path = "../oxivrm" }
+pollster = "1"
+serde_json = "1"
+winit = "0.30"
+
+[[example]]
+name = "crowd"
+required-features = ["crowds"]
+
+[[test]]
+name = "crowd"
+required-features = ["crowds"]
+
+[[test]]
+name = "render"
+required-features = ["astc", "jpeg", "pack", "webp"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+# Set by crates/oxivrm-bevy/renderer, which builds this source with wgpu 30.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(oxivrm_wgpu30)"] }

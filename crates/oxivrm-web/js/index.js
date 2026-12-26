@@ -1,0 +1,370 @@
+// build.mjs leaves out what stands between `#if` and `#endif` without that feature of Cargo.toml.
+import { prepare } from "./image.js";
+import init, { Avatar, Gpu, Motion, Viewer } from "./oxivrm_core.js";
+// #if props
+import { Prop } from "./oxivrm_core.js";
+export { Prop };
+// #endif
+// #if lipsync
+import { Speech } from "./oxivrm_core.js";
+export { Speech };
+// #endif
+
+export { Avatar, Motion, Viewer };
+
+/** @type {Promise<WebAssembly.Module> | undefined} */
+let core;
+let workerUrl = new URL("./worker.js", import.meta.url);
+
+async function compile(source) {
+  if (source instanceof ArrayBuffer || ArrayBuffer.isView(source)) return WebAssembly.compile(source);
+  const response = await fetch(source);
+  if (!response.ok) throw new Error(`${response.url} cannot be loaded: ${response.status}`);
+  // Servers that call it something else than application/wasm do not get streaming.
+  const streams = response.headers.get("content-type")?.startsWith("application/wasm");
+  return streams ? WebAssembly.compileStreaming(response) : WebAssembly.compile(await response.arrayBuffer());
+}
+
+async function start(options) {
+  if (!core) {
+    if (options.worker) workerUrl = options.worker;
+    core = compile(options.wasm ?? new URL("./oxivrm_core_bg.wasm", import.meta.url));
+    // A later try may work.
+    core.catch(() => (core = undefined));
+  }
+  await init({ module_or_path: await core });
+}
+
+/**
+ * What index.js knows about each viewer: its canvas and quality, `sources` with the file of each
+ * avatar and prop by key, and `resets`, which counts how often the graphics card was reset.
+ */
+const viewers = new WeakMap();
+
+export async function createViewer(canvas, options = {}) {
+  if (!navigator.gpu) throw new Error("this browser has no WebGPU");
+  await start(options);
+  const viewer = new Viewer(canvas, await Gpu.open(canvas, options.quality));
+  viewers.set(viewer, { canvas, quality: options.quality, sources: new Map(), resets: 0 });
+  return viewer;
+}
+
+/** Reads a file, and says how far it is, because a busy disk or network can take long. */
+async function read(source, { progress, signal } = {}) {
+  if (source instanceof Uint8Array) return source;
+  if (source instanceof ArrayBuffer) return new Uint8Array(source);
+  let stream;
+  let size;
+  if (source instanceof Blob) {
+    if (!progress && !signal) return new Uint8Array(await source.arrayBuffer());
+    [stream, size] = [source.stream(), source.size];
+  } else {
+    const response = await fetch(source, { signal });
+    if (!response.ok) throw new Error(`${source} cannot be loaded: ${response.status}`);
+    // The length is that of the compressed file, if there is one.
+    if (!response.headers.get("content-encoding")) size = Number(response.headers.get("content-length"));
+    if (!progress || !size) return new Uint8Array(await response.arrayBuffer());
+    stream = response.body;
+  }
+  // The size is only a guess: pages are not told that a file from another site was compressed.
+  let bytes = new Uint8Array(Math.min(size, 2 ** 26));
+  const reader = stream.getReader();
+  let length = 0;
+  for (let part = await reader.read(); !part.done; part = await reader.read()) {
+    if (signal?.aborted) {
+      reader.cancel();
+      signal.throwIfAborted();
+    }
+    const needed = length + part.value.length;
+    if (needed > bytes.length) {
+      const larger = new Uint8Array(Math.max(needed, Math.min(bytes.length * 2, size)));
+      larger.set(bytes.subarray(0, length));
+      bytes = larger;
+    }
+    bytes.set(part.value, length);
+    length = needed;
+    progress?.(Math.min(length / size, 1));
+  }
+  return bytes.subarray(0, length);
+}
+
+export async function loadMotion(source) {
+  const bytes = await read(source);
+  await start({});
+  return new Motion(bytes);
+}
+
+/** Lets the page react and draw. Unlike timers, this is not slowed down in hidden tabs. */
+const pause = () =>
+  new Promise((resolve) => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => {
+      port1.close();
+      resolve();
+    };
+    port2.postMessage(0);
+  });
+
+/** Prepares the images of an avatar or prop in web workers, so that the page keeps moving. */
+async function prepareAll(loading, signal) {
+  const total = loading.count;
+  const cores = Math.max(1, (navigator.hardwareConcurrency || 4) - 1);
+  const count = Math.min(4, cores, total);
+  const module = await core;
+  let next = 0;
+  const work = () =>
+    new Promise((resolve) => {
+      let index;
+      let worker;
+      // Ending the worker is also what gives its memory back.
+      const end = () => {
+        worker?.terminate();
+        resolve();
+      };
+      // Some pages do not allow workers. Then the page has to do it, and stutters.
+      const alone = async () => {
+        console.warn("oxivrm: web workers do not start here, so the page stutters while something loads");
+        worker?.terminate();
+        worker = undefined;
+        for (; index !== undefined; index = next < total ? next++ : undefined) {
+          await pause();
+          try {
+            loading.add(index, await prepare(loading.file(index) ?? new Uint8Array(), loading.settings(index)));
+          } catch {
+            // Rust reports it as a warning.
+          }
+        }
+        resolve();
+      };
+      const send = () => {
+        if (next >= total || signal?.aborted) return end();
+        index = next++;
+        const file = loading.file(index) ?? new Uint8Array();
+        worker.postMessage({ file, settings: loading.settings(index) }, [file.buffer]);
+      };
+      try {
+        worker = new Worker(workerUrl);
+      } catch {
+        index = next < total ? next++ : undefined;
+        return alone();
+      }
+      worker.onmessage = ({ data }) => {
+        if (data) loading.add(index, data);
+        send();
+      };
+      worker.onerror = (event) => {
+        event.preventDefault();
+        alone();
+      };
+      worker.postMessage({ module });
+      send();
+    });
+  await Promise.all(Array.from({ length: count }, work));
+}
+
+/** Reads a file and prepares everything that is in it. `begin` gets its content. */
+async function readAll(source, begin, options = {}) {
+  const { signal } = options;
+  const bytes = await read(source, options);
+  signal?.throwIfAborted();
+  const loading = begin(bytes);
+  const steps = async () => {
+    do await pause();
+    while (!signal?.aborted && loading.step());
+  };
+  try {
+    await Promise.all([prepareAll(loading, signal), steps()]);
+    await pause();
+    signal?.throwIfAborted();
+  } catch (error) {
+    loading.free();
+    throw error;
+  }
+  return loading;
+}
+
+/** Loads something and remembers where it came from, for when the graphics card is reset. */
+async function load(viewer, source, begin, options) {
+  const known = viewers.get(viewer);
+  // The browser keeps blobs outside of the memory of the page.
+  if (source instanceof ArrayBuffer || ArrayBuffer.isView(source)) source = new Blob([source]);
+  for (;;) {
+    await known.recovering;
+    if (known.gaveUp) throw new Error("the graphics card was reset too often");
+    const { resets } = known;
+    const loading = await readAll(source, (bytes) => begin(bytes, true), options);
+    // What is ready belongs to a graphics card that is gone.
+    if (viewer.lost || resets !== known.resets) {
+      loading.free();
+      recover(viewer);
+      continue;
+    }
+    const made = viewer.finish(loading);
+    known.sources.set(made.key, { source, begin });
+    return made;
+  }
+}
+
+Viewer.prototype.load = function (source, options = {}) {
+  return load(this, source, (bytes, first) => this.beginAvatar(bytes, first, options.touch === true), options);
+};
+// #if props
+
+Viewer.prototype.loadProp = function (source, options) {
+  return load(this, source, (bytes) => this.beginProp(bytes), options);
+};
+
+Viewer.prototype.useLampsOf = function (prop, brightness) {
+  this.setLamps(prop?.key, brightness);
+};
+// #endif
+
+Viewer.prototype.setFirstPerson = function (avatar, fov) {
+  this.setEyes(avatar?.key, fov);
+};
+
+Viewer.prototype.setReflections = async function (source, { brightness = 1, turn = 0 } = {}) {
+  if (!source || source === "studio") {
+    this.setSurroundings(source ? brightness : undefined, turn, 0);
+    return;
+  }
+  const image = await createImageBitmap(new Blob([await read(source)]));
+  // Reflections show no more than that.
+  const [width, height] = [512, 256];
+  const context = new OffscreenCanvas(width, height).getContext("2d");
+  context.drawImage(image, 0, 0, width, height);
+  image.close();
+  const { data } = context.getImageData(0, 0, width, height);
+  this.setSurroundings(brightness, turn, width, new Uint8Array(data.buffer));
+};
+
+Viewer.prototype.remove = function (shown) {
+  viewers.get(this).sources.delete(shown.key);
+  // #if lipsync
+  listeners.get(shown)?.stop();
+  // #endif
+  this.drop(shown.key);
+};
+
+/** Connects to the graphics card again, and sends it every avatar and prop again. */
+function recover(viewer) {
+  const known = viewers.get(viewer);
+  known.recovering ??= (async () => {
+    // Seconds. The browser may need a while until it has a graphics card again.
+    for (const wait of [0, 1, 3, 10, 30]) {
+      await new Promise((resolve) => setTimeout(resolve, wait * 1000));
+      try {
+        viewer.replaceGpu(await Gpu.open(known.canvas, known.quality));
+        known.resets++;
+      } catch (error) {
+        console.warn("oxivrm: the graphics card does not answer:", error);
+        continue;
+      }
+      for (const [key, { source, begin }] of [...known.sources]) {
+        if (viewer.lost) break;
+        try {
+          viewer.renew(key, await readAll(source, (bytes) => begin(bytes, false)));
+        } catch (error) {
+          console.warn("oxivrm: a file cannot be read again, so it stays invisible:", error);
+        }
+      }
+      if (!viewer.lost) return;
+    }
+    console.error("oxivrm: the graphics card was reset too often, so nothing is drawn anymore");
+    known.gaveUp = true;
+  })().finally(() => (known.recovering = undefined));
+  return known.recovering;
+}
+
+Viewer.prototype.frame = function (seconds) {
+  if (this.lost && !viewers.get(this).gaveUp) recover(this);
+  // #if lipsync
+  for (const listener of listeners.values()) listener.hear();
+  // #endif
+  this.draw(seconds);
+};
+
+Viewer.prototype.run = function (canvas, beforeFrame) {
+  let last;
+  let request = requestAnimationFrame(function frame(now) {
+    request = requestAnimationFrame(frame.bind(this));
+    // A tab in the background gets no frames. Do not make up for minutes at once.
+    const seconds = Math.min((now - (last ?? now)) / 1000, 0.1);
+    last = now;
+    const scale = window.devicePixelRatio || 1;
+    const [width, height] = [canvas.clientWidth * scale, canvas.clientHeight * scale].map(Math.round);
+    if (width > 0 && height > 0 && (canvas.width !== width || canvas.height !== height)) {
+      canvas.width = width;
+      canvas.height = height;
+    }
+    beforeFrame?.(seconds);
+    this.frame(seconds);
+  }.bind(this));
+  return () => cancelAnimationFrame(request);
+};
+
+Avatar.prototype.play = function (motion, options = {}) {
+  const { layer = 0, fade = 0.4, speed = 1, repeat = "loop", parts = [], add = false } = options;
+  this.playOn(motion, layer, fade, speed, repeat, parts, add);
+};
+
+Avatar.prototype.addExpression = function (name, morphs) {
+  this.addShapes(name, Object.keys(morphs), Object.values(morphs));
+};
+// #if lipsync
+
+/** The avatars that speak what an audio node plays. */
+const listeners = new Map();
+
+Avatar.prototype.listen = function (node) {
+  listeners.get(this)?.stop();
+  const { context } = node;
+  const analyser = new AnalyserNode(context, { fftSize: 16384 });
+  const newest = new Float32Array(analyser.fftSize);
+  const speech = new Speech(context.sampleRate);
+  const now = () => Math.round(context.currentTime * context.sampleRate);
+  const begun = now();
+  let heard = begun;
+  node.connect(analyser);
+  const stop = () => {
+    if (listeners.get(this)?.stop !== stop) return;
+    listeners.delete(this);
+    node.disconnect(analyser);
+    speech.free();
+  };
+  const hear = () => {
+    const count = Math.min(now() - heard, newest.length);
+    if (count <= 0) return;
+    heard = now();
+    analyser.getFloatTimeDomainData(newest);
+    speech.hear(newest.subarray(newest.length - count));
+    speech.forgetBefore((heard - begun) / context.sampleRate - 1);
+    const shape = speech.shape();
+    // In silence the mouth closes, and animations get it back.
+    if (shape.some((weight) => weight > 0)) this.speak(...shape);
+  };
+  listeners.set(this, { hear, stop });
+  return stop;
+};
+
+export async function loadSpeech(source) {
+  const bytes = await read(source);
+  await start({});
+  // Lip sync works with 16,000 samples a second, and the browser converts them well.
+  const context = new OfflineAudioContext(1, 1, 16000);
+  const sound = await context.decodeAudioData(bytes.slice().buffer);
+  const speech = new Speech(sound.sampleRate);
+  const channels = Array.from({ length: sound.numberOfChannels }, (_, i) => sound.getChannelData(i));
+  const part = new Float32Array(sound.sampleRate);
+  for (let from = 0; from < sound.length; from += part.length) {
+    await pause();
+    const count = Math.min(part.length, sound.length - from);
+    for (let i = 0; i < count; i++) {
+      part[i] = channels.reduce((sum, channel) => sum + channel[from + i], 0) / channels.length;
+    }
+    speech.hear(part.subarray(0, count));
+  }
+  speech.finish();
+  return speech;
+}
+// #endif

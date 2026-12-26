@@ -1,0 +1,19 @@
+#!/bin/sh
+# Checks the combinations of features that people are likely to use. Run it after changes
+# to anything behind a feature.
+set -eu
+cd "$(dirname "$0")/.."
+check() { echo "== $*"; cargo clippy --quiet "$@" -- -D warnings; }
+check -p oxivrm --no-default-features --all-targets
+check -p oxivrm-wgpu --no-default-features --features vulkan --all-targets
+for feature in astc crowds jpeg pack webp; do
+  check -p oxivrm-wgpu --no-default-features --features "vulkan,$feature"
+done
+check --workspace --all-targets
+if rustup target list --installed | grep -q wasm32-unknown-unknown; then
+  check -p oxivrm-web --target wasm32-unknown-unknown --no-default-features
+  for feature in limbs lines lipsync props record touch; do
+    check -p oxivrm-web --target wasm32-unknown-unknown --no-default-features --features "$feature"
+  done
+  check -p oxivrm-web --target wasm32-unknown-unknown
+fi

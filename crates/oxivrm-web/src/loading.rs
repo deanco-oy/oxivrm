@@ -1,0 +1,170 @@
+use std::collections::VecDeque;
+
+use oxivrm::{Gltf, Vrm};
+use oxivrm_wgpu::{Compression, ImageJob, Loader, Meshes, ReadyImage, UploadedImage};
+use wasm_bindgen::prelude::*;
+
+use crate::{avatar::Extras, error};
+
+/// An avatar or a prop that is not complete yet. index.js drives it.
+#[wasm_bindgen(skip_typescript)]
+pub struct Loading {
+    pub(crate) gltf: Gltf,
+    pub(crate) what: What,
+    pub(crate) loader: Loader,
+    pub(crate) jobs: Vec<ImageJob>,
+    pub(crate) images: Vec<Result<UploadedImage, String>>,
+    steps: VecDeque<Step>,
+}
+
+#[allow(clippy::large_enum_variant)]
+pub(crate) enum What {
+    Avatar {
+        vrm: Vrm,
+        meshes: Meshes,
+        extras: Extras,
+    },
+    #[cfg(feature = "props")]
+    Prop(oxivrm::Prop),
+}
+
+/// What there is to do besides the images. Each takes a moment, and `Meshes` several.
+enum Step {
+    Meshes,
+    #[cfg(feature = "props")]
+    Top,
+    #[cfg(feature = "touch")]
+    Body,
+}
+
+impl Loading {
+    pub(crate) fn avatar(gltf: Gltf, vrm: Vrm, loader: Loader, extras: bool, touch: bool) -> Self {
+        let steps = [
+            Some(Step::Meshes),
+            #[cfg(feature = "props")]
+            extras.then_some(Step::Top),
+            #[cfg(feature = "touch")]
+            (extras && touch).then_some(Step::Body),
+        ];
+        let _ = (extras, touch);
+        let jobs = loader.images(&gltf, &vrm);
+        let what = What::Avatar { vrm, meshes: Meshes::default(), extras: Extras::default() };
+        Self::new(gltf, what, loader, jobs, steps.into_iter().flatten().collect())
+    }
+
+    #[cfg(feature = "props")]
+    pub(crate) fn prop(gltf: Gltf, prop: oxivrm::Prop, loader: Loader, jobs: Vec<ImageJob>) -> Self {
+        Self::new(gltf, What::Prop(prop), loader, jobs, VecDeque::new())
+    }
+
+    fn new(gltf: Gltf, what: What, loader: Loader, jobs: Vec<ImageJob>, steps: VecDeque<Step>) -> Self {
+        let images = vec![Err("it is damaged".into()); jobs.len()];
+        Self { gltf, what, loader, jobs, images, steps }
+    }
+}
+
+#[wasm_bindgen]
+impl Loading {
+    /// How many images there are to prepare.
+    #[wasm_bindgen(getter)]
+    pub fn count(&self) -> usize {
+        self.jobs.len()
+    }
+
+    /// The content of an image file.
+    pub fn file(&self, index: usize) -> Option<js_sys::Uint8Array> {
+        let bytes = self.gltf.image_bytes(self.jobs.get(index)?.image).ok()?;
+        Some(js_sys::Uint8Array::from(&bytes[..]))
+    }
+
+    /// Does a part of the work that needs no images. Returns whether there is more.
+    pub fn step(&mut self) -> bool {
+        #[cfg_attr(not(feature = "props"), allow(irrefutable_let_patterns))]
+        let What::Avatar { vrm, meshes, extras } = &mut self.what else { return false };
+        let _ = &extras;
+        let done = match self.steps.front() {
+            None => return false,
+            Some(Step::Meshes) => !meshes.read_next(&self.gltf, vrm),
+            #[cfg(feature = "props")]
+            Some(Step::Top) => {
+                extras.top = oxivrm::Mount::on_head(&self.gltf, vrm);
+                true
+            }
+            #[cfg(feature = "touch")]
+            Some(Step::Body) => {
+                extras.body = Some(oxivrm::Body::new(&self.gltf, vrm));
+                true
+            }
+        };
+        if done {
+            self.steps.pop_front();
+        }
+        !self.steps.is_empty()
+    }
+
+    /// Sends the result of `prepareImage` to the GPU. One at a time, because the memory of a
+    /// tab grows but never shrinks, and so that the page can draw in between.
+    pub fn add(&mut self, index: usize, image: &js_sys::Array) {
+        if let Some(job) = self.jobs.get(index) {
+            self.images[index] = self.loader.upload(*job, unpack(image));
+        }
+    }
+
+    /// What `prepareImage` needs to know about it.
+    pub fn settings(&self, index: usize) -> Option<Vec<u32>> {
+        let job = self.jobs.get(index)?;
+        Some(vec![job.srgb.into(), job.mipmaps.into(), job.max_size, number_of(job.compress)])
+    }
+}
+
+/// Reads a PNG file and compresses the image, which is the slow part of loading. Works in a web
+/// worker, and returns what `add` wants.
+#[wasm_bindgen(js_name = prepareImage, skip_typescript)]
+pub fn prepare_image(file: &[u8], settings: &[u32]) -> Result<js_sys::Array, JsError> {
+    Ok(pack(job(settings)?.prepare(file).map_err(error)?))
+}
+
+/// Like `prepareImage`, for an image that the browser has read.
+#[wasm_bindgen(js_name = preparePixels, skip_typescript)]
+pub fn prepare_pixels(
+    width: u32,
+    height: u32,
+    pixels: Vec<u8>,
+    settings: &[u32],
+) -> Result<js_sys::Array, JsError> {
+    Ok(pack(job(settings)?.prepare_pixels(width, height, pixels).map_err(error)?))
+}
+
+fn job(settings: &[u32]) -> Result<ImageJob, JsError> {
+    let &[srgb, mipmaps, max_size, compress] = settings else { return Err(error("wrong settings")) };
+    let compress = compression(compress);
+    Ok(ImageJob { image: 0, srgb: srgb != 0, mipmaps: mipmaps != 0, max_size, compress })
+}
+
+fn pack(image: ReadyImage) -> js_sys::Array {
+    let numbers = [image.width, image.height, image.levels, number_of(image.compressed)];
+    let numbers = numbers.into_iter().map(JsValue::from);
+    numbers.chain([js_sys::Uint8Array::from(&image.data[..]).into()]).collect()
+}
+
+const COMPRESSIONS: [Option<Compression>; 3] = [None, Some(Compression::Bc7), Some(Compression::Astc)];
+
+/// JavaScript carries it between workers as a number.
+fn number_of(compression: Option<Compression>) -> u32 {
+    COMPRESSIONS.iter().position(|c| *c == compression).unwrap_or(0) as u32
+}
+
+fn compression(number: u32) -> Option<Compression> {
+    COMPRESSIONS.get(number as usize).copied().flatten()
+}
+
+fn unpack(image: &js_sys::Array) -> ReadyImage {
+    let number = |index| image.get(index).as_f64().unwrap_or(0.0) as u32;
+    ReadyImage {
+        width: number(0),
+        height: number(1),
+        levels: number(2),
+        compressed: compression(number(3)),
+        data: js_sys::Uint8Array::new(&image.get(4)).to_vec(),
+    }
+}
