@@ -224,6 +224,9 @@ The keys of the viewer are listed at the top of [viewer.rs].
 ## Good to know
 
 - It needs compute shaders: Vulkan, Metal, DirectX 12 or WebGPU. For WebGL 2, see above.
+- **Tested** on one graphics card, an NVIDIA GeForce RTX 2080 with Windows 11: Vulkan, DirectX 12, and WebGPU and
+  WebGL 2 in browsers. On Linux only with a software renderer. **Not tested:** AMD, Intel and all other graphics
+  cards, macOS with Metal, and phones. See [Where it was tried].
 - Colors blend in linear light. Some viewers blend them after encoding, so see-through parts and soft edges can look
   slightly different.
 - Outlines measured in screen height follow the specification, which makes them twice as wide on VRM 1.0 avatars
@@ -247,6 +250,7 @@ Mesa's llvmpipe.
 
 [oxivrm]: https://github.com/deanco-oy/oxivrm/blob/main/README.md
 [licenses]: https://github.com/deanco-oy/oxivrm/blob/main/crates/oxivrm-wgpu/THIRD-PARTY-NOTICES.md
+[Where it was tried]: https://github.com/deanco-oy/oxivrm/blob/main/README.md#where-it-was-tried
 [Take only what you need]: https://github.com/deanco-oy/oxivrm/blob/main/README.md#take-only-what-you-need
 [oxivrm-bevy]: https://github.com/deanco-oy/oxivrm/blob/main/crates/oxivrm-bevy/README.md
 [tests/host.rs]: https://github.com/deanco-oy/oxivrm/blob/main/crates/oxivrm-wgpu/tests/host.rs

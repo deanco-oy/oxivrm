@@ -1,0 +1,24 @@
+# Changelog
+
+All crates and the web package have the same version number. Until 1.0, a new second number (0.1 to 0.2) can rename or
+remove things, and a new third number (0.1.0 to 0.1.1) does not.
+
+## 0.1.0, not released yet
+
+The first version.
+
+- **oxivrm**: loads VRM 0.x and 1.0 avatars and `.vrma` animations. Pose, expressions, gaze, constraints, and hair and
+  clothes that swing the same at every frame rate and size. Blends, records and saves animations, plants feet, reaches
+  with hands, and lets avatars breathe, blink and look around. Things to hold, rooms, and clicks on the body.
+- **oxivrm-wgpu**: draws them with wgpu 31. Toon and physically based shading, outlines, shadows, rim light, glow,
+  lamps, reflections, rooms, crowds, see-through windows, first person, and an app's own drawing in the same picture.
+  Compressed textures for desktops (BC7) and phones (ASTC). WebGL 2 with the feature `webgl`.
+- **oxivrm-bevy**, with **oxivrm-wgpu30**: avatars in Bevy 0.20.
+- **oxivrm-web**: a JavaScript interface for pages. It draws with WebGPU, or with WebGL 2 in browsers without it.
+- **oxivrm-convert**: turns FBX, BVH, glTF and VMD animations into `.vrma`.
+- **oxivrm-lipsync**: mouth shapes from speech, live or recorded.
+- **oxivrm-doctor**: checks, repairs and losslessly shrinks avatar files.
+
+It was tested on a single graphics card so far. The readme lists [where it was tried].
+
+[where it was tried]: https://github.com/deanco-oy/oxivrm/blob/main/README.md#where-it-was-tried

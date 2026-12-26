@@ -11,7 +11,9 @@ material values and give them to your renderer. [oxivrm-wgpu] is a ready-made on
 In the [Bevy](https://bevy.org) game engine, use [oxivrm-bevy].
 For web pages, [oxivrm-web] has a JavaScript interface to both.
 
-> Version 0.1. It works, but names and functions can still change between versions.
+> Version 0.1. It works, but names and functions can still change between versions. The [changelog] lists what changed.
+>
+> It was tested on a single graphics card so far, see [Where it was tried](#where-it-was-tried).
 
 oxivrm is an independent project. It is not official, and not connected to the VRM Consortium.
 
@@ -239,12 +241,15 @@ WebP images themselves. More than half of the desktop size is wgpu.
 
 ## Where it was tried
 
-- Windows, on one NVIDIA graphics card, with DirectX 12 and Vulkan.
-- Linux, with a software renderer in place of a graphics card.
-- Web pages: Chrome and Edge.
+| | Tested | Not tested |
+| --- | --- | --- |
+| Graphics cards | one: NVIDIA GeForce RTX 2080 | **AMD, Intel**, Apple, Qualcomm, Arm and all others |
+| Systems | Windows 11; Linux only with a software renderer | Linux with a graphics card, macOS, Android, iOS |
+| Graphics systems | DirectX 12, Vulkan | Metal |
+| Browsers | Chrome and Edge, with WebGPU and with WebGL 2 | Firefox, Safari, everything on phones and tablets |
 
-**Not tested: phones and tablets, Firefox, Safari, macOS, and graphics cards of other makers.** oxivrm is written to
-work there too, but nobody has checked. Reports are welcome.
+oxivrm is written to work in the untested places too, but nobody has checked. Reports are welcome, also when all is
+well: name the graphics card, the system and its version.
 
 ## Tests
 
@@ -281,6 +286,7 @@ Some parts are adapted from other projects, whose licenses are in the notices of
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in oxivrm by you, as
 defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
 
+[changelog]: https://github.com/deanco-oy/oxivrm/blob/main/CHANGELOG.md
 [oxivrm-convert]: https://github.com/deanco-oy/oxivrm/blob/main/crates/oxivrm-convert/README.md
 [oxivrm-doctor]: https://github.com/deanco-oy/oxivrm/blob/main/crates/oxivrm-doctor/README.md
 [oxivrm-wgpu]: https://github.com/deanco-oy/oxivrm/blob/main/crates/oxivrm-wgpu/README.md

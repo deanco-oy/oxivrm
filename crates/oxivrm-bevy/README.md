@@ -57,6 +57,8 @@ look.light = LightSource::Fixed(Lighting::SUNSET);          // ignore the lights
 
 ## Good to know
 
+- **Tested** on one graphics card, an NVIDIA GeForce RTX 2080 with Windows 11, with Vulkan and DirectX 12, and on Linux
+  with a software renderer. **Not tested:** AMD, Intel and all other graphics cards, macOS and phones.
 - Avatars face +Z, while Bevy calls -Z forward.
 - `Held { by: avatar, mount }` keeps an entity and its children in a hand, on the head or on another bone.
 - `FirstPerson(avatar)` on a camera leaves out that avatar's head, but only there. With

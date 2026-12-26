@@ -146,7 +146,9 @@ build stops if a library has a license that is not known to fit.
   for a moment when the first avatar appears. In a test at high quality, Edge held on to about 270 MB more of shared
   graphics memory than with WebGPU, but no more at medium. `createViewer(canvas, { graphics: "webgl" })` shows how a
   page looks there.
-- It was only tested in Chrome and Edge on computers. Phones, Firefox and Safari are not tested.
+- **Tested** in Chrome and Edge on Windows 11 with one graphics card, an NVIDIA GeForce RTX 2080, and in Chrome on Linux
+  with a software renderer. On the graphics card, WebGL 2 ran only in Edge, and only because the page asked for it.
+  **Not tested:** AMD, Intel and all other graphics cards, Firefox, Safari, macOS, phones and tablets.
 - Serve the files with gzip or Brotli. The core shrinks to a third.
 - The browser reads the images and the graphics card compresses them. On phones, web workers do it, so that the page
   keeps moving. Pages that forbid workers still load avatars, but stutter meanwhile on phones. The policy of a page
