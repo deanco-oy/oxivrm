@@ -232,9 +232,10 @@ impl GpuImages {
                 contents: bytes_of(&params),
                 usage: BufferUsages::UNIFORM,
             });
+            let view = view(level);
             let resources = [
                 params.as_entire_binding(),
-                BindingResource::TextureView(&view(level)),
+                BindingResource::TextureView(&view),
                 self.reports.as_entire_binding(),
             ];
             group(device, &pipelines.image_layout, &resources)
@@ -279,7 +280,8 @@ impl GpuImages {
         {
             let mut pass = encoder.begin_compute_pass(&Default::default());
             for level in 1..skip + levels {
-                let resources = [BindingResource::TextureView(&view(level)), tables.as_entire_binding()];
+                let view = view(level);
+                let resources = [BindingResource::TextureView(&view), tables.as_entire_binding()];
                 pass.set_pipeline(&pipelines.halve);
                 pass.set_bind_group(0, &image_group(level - 1, (0, 0)), &[]);
                 pass.set_bind_group(1, &group(device, &pipelines.smaller_layout, &resources), &[]);
