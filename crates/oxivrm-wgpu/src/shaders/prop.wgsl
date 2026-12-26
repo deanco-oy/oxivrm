@@ -116,6 +116,9 @@ struct VertexOut {
 
 fn has(flag: u32) -> bool { return (material.flags.x & flag) != 0u; }
 
+// Without a length there is no direction. GPUs differ in what `normalize` makes of that.
+fn direction_of(v: vec3f) -> vec3f { return v * inverseSqrt(max(dot(v, v), 1e-20)); }
+
 fn decode(e: vec2f) -> vec3f {
   var n = vec3f(e, 1.0 - abs(e.x) - abs(e.y));
   let t = max(-n.z, 0.0);
@@ -285,7 +288,7 @@ struct Surface { diffuse: vec3f, f0: vec3f, rough: f32 };
 
 // Light that a physically based surface sends toward the camera.
 fn reflected(s: Surface, n: vec3f, v: vec3f, l: vec3f) -> vec3f {
-  let h = normalize(l + v);
+  let h = direction_of(l + v);
   let nl = saturate(dot(n, l));
   let nv = saturate(dot(n, v)) + 1e-3;
   let nh = saturate(dot(n, h));
@@ -341,7 +344,7 @@ fn shade(in: VertexOut, front: bool) -> vec4f {
   if (has(UNLIT)) { return base; }
 
   let side = select(-1.0, 1.0, front || !has(DOUBLE_SIDED));
-  let smooth_n = normalize(in.normal) * side;
+  let smooth_n = direction_of(in.normal) * side;
   var n = smooth_n;
   if (has(NORMAL_MAP)) {
     let a = cross(p2, n);
@@ -417,7 +420,7 @@ struct Covered { @location(0) color: vec4f, @builtin(sample_mask) mask: u32 };
 
 // Hides what is behind it, but shows nothing itself except the shadows that fall on it.
 @fragment fn prop_holdout(in: VertexOut) -> @location(0) vec4f {
-  let n = normalize(in.normal);
+  let n = direction_of(in.normal);
   var light = 1.0;
   if (in.look.x > 0.0) { light -= saturate(in.look.x) * (1.0 - shadow_at(in.world, n)); }
   if (in.look.y > 0.0) { light *= 1.0 - saturate(in.look.y) * contact(in.world, n); }

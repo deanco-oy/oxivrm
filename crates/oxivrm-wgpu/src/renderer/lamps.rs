@@ -149,7 +149,7 @@ pub(super) fn maps(device: &wgpu::Device, side: u32, count: u32) -> (TextureView
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: DEPTH,
+        format: SHADOW,
         usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
         // OpenGL wants to know this from the start.
@@ -178,7 +178,7 @@ impl Lamps {
     }
 
     pub fn gpu_bytes(&self) -> u64 {
-        self.layers.len() as u64 * self.side as u64 * self.side as u64 * 4
+        self.layers.len() as u64 * self.side as u64 * self.side as u64 * 2
     }
 }
 

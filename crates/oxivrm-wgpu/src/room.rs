@@ -19,7 +19,7 @@ use crate::{
     lazy::Lazy,
     posing,
     prop::{Bounds, EMPTY, Foot, ModelDraw, ModelMaterial, PLACE_SIZE, SLOTS, VERTEX_SIZE, corners, union},
-    renderer::{COLOR, DEPTH, depth_attachment, group, layout, texture},
+    renderer::{COLOR, DEPTH, SHADOW, depth_attachment, group, layout, texture},
     scene,
 };
 
@@ -186,7 +186,7 @@ impl RoomPipelines {
                         ..Default::default()
                     },
                     depth_stencil: Some(wgpu::DepthStencilState {
-                        format: DEPTH,
+                        format: if look.is_some() { DEPTH } else { SHADOW },
                         depth_write_enabled: Some(!see_through),
                         // In the picture depth is reversed, as for avatars.
                         depth_compare: Some(match look {
@@ -346,8 +346,8 @@ pub(crate) struct Maps<'a> {
 impl Room {
     pub fn new(device: &wgpu::Device, pipelines: &RoomPipelines, maps: Maps, size: u32) -> Self {
         let usage = TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING;
-        let map = texture(device, (size, size), DEPTH, 1, usage);
-        let empty = texture(device, (1, 1), DEPTH, 1, usage);
+        let map = texture(device, (size, size), SHADOW, 1, usage);
+        let empty = texture(device, (1, 1), SHADOW, 1, usage);
         let buffer = |size: usize| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("oxivrm room settings"),

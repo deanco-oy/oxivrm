@@ -116,6 +116,9 @@ struct VertexOut {
 fn has(flag: u32) -> bool { return (material.flags.x & flag) != 0u; }
 fn textured(slot: u32) -> bool { return (material.flags.z & (1u << slot)) != 0u; }
 
+// Without a length there is no direction. GPUs differ in what `normalize` makes of that.
+fn direction_of(v: vec3f) -> vec3f { return v * inverseSqrt(max(dot(v, v), 1e-20)); }
+
 fn decode(e: vec2f) -> vec3f {
   var n = vec3f(e, 1.0 - abs(e.x) - abs(e.y));
   let t = max(-n.z, 0.0);
@@ -225,6 +228,9 @@ fn coverage(alpha: f32, width: f32) -> f32 {
   if (frame.style.x > 0.5) { return saturate((alpha - cutoff) / max(width, 1e-4) + 0.5); }
   return select(0.0, 1.0, alpha >= cutoff);
 }
+
+// For drawing only depth in a pass that has colors.
+@fragment fn nothing() {}
 
 // Leaves only what hides everything behind it, without the soft edge.
 @fragment fn cutout_core(in: VertexOut) {
@@ -399,7 +405,7 @@ struct Surface { diffuse: vec3f, f0: vec3f, rough: f32 };
 
 // Light that a physically based surface sends toward the camera.
 fn reflected(s: Surface, n: vec3f, v: vec3f, l: vec3f) -> vec3f {
-  let h = normalize(l + v);
+  let h = direction_of(l + v);
   let nl = saturate(dot(n, l));
   let nv = saturate(dot(n, v)) + 1e-3;
   let a2 = pow(s.rough, 4.0);
@@ -494,7 +500,7 @@ fn shade(in: VertexOut, front: bool, outline: bool) -> vec4f {
   if (outline && material.outline.w == 0.0) { return vec4f(material.outline.rgb, base.a); }
 
   let side = select(-1.0, 1.0, front || outline || !has(DOUBLE_SIDED));
-  let smooth_n = normalize(in.normal) * side;
+  let smooth_n = direction_of(in.normal) * side;
   var n = smooth_n;
   if (has(NORMAL_MAP)) {
     let a = cross(p2, n);
@@ -556,7 +562,7 @@ fn shade(in: VertexOut, front: bool, outline: bool) -> vec4f {
 
   var rim = vec3f(0.0);
   if (textured(T_MATCAP)) {
-    let x = normalize(vec3f(v.z, 0.0, -v.x));
+    let x = direction_of(vec3f(v.z, 0.0, -v.x));
     let y = cross(v, x);
     let ball = vec2f(0.5 + 0.495 * dot(x, n), 0.5 - 0.495 * dot(y, n));
     rim = material.matcap.rgb * textureSampleLevel(matcap_t, matcap_s, place(ball, T_MATCAP), 0.0).rgb;

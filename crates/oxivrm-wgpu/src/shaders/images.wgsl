@@ -266,7 +266,8 @@ fn put_flat(color: vec4u) {
     put_apart(&colors, &alphas);
 }
 
-@compute @workgroup_size(4, 4)
+// Smaller groups than 64 leave a part of some GPUs idle.
+@compute @workgroup_size(8, 8)
 fn compress(@builtin(global_invocation_id) id: vec3u) {
     let size = (params.size + 3) / 4;
     if any(id.xy >= size) {

@@ -57,7 +57,7 @@ impl HostPipelines {
                 },
                 primitive: wgpu::PrimitiveState { topology, ..Default::default() },
                 depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH,
+                    format: if compare == CompareFunction::LessEqual { SHADOW } else { DEPTH },
                     depth_write_enabled: Some(true),
                     depth_compare: Some(compare),
                     stencil: Default::default(),
@@ -165,7 +165,7 @@ impl Map {
     fn new(device: &wgpu::Device, size: u32) -> Self {
         let usage = TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING;
         let import_buffer = settings(device, size_of::<ImportUniform>());
-        Self { view: texture(device, (size, size), DEPTH, 1, usage), import_buffer, shown: None }
+        Self { view: texture(device, (size, size), SHADOW, 1, usage), import_buffer, shown: None }
     }
 }
 
@@ -594,16 +594,6 @@ impl Renderer {
             pass.set_viewport(corner.0, corner.1, size.0, size.1, 0.0, 1.0);
         };
         let visible_first = view.shadows && self.visible_first(&picture.scene.style);
-        if visible_first {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("oxivrm visible parts"),
-                depth_stencil_attachment: Some(depth.clone()),
-                ..Default::default()
-            });
-            part(&mut pass);
-            let first = [(Some(false), &self.first[0]), (Some(true), &self.first[1])];
-            Self::draw_depth(&mut pass, &first, &seen, &view.early_group);
-        }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("oxivrm avatars"),
             color_attachments: &[Some(color)],

@@ -302,7 +302,7 @@ impl GpuImages {
                     let level = skip + level as u32;
                     let (width, height) = size(level);
                     pass.set_bind_group(0, &image_group(level, *place), &[]);
-                    pass.dispatch_workgroups(width.div_ceil(16), height.div_ceil(16), 1);
+                    pass.dispatch_workgroups(width.div_ceil(32), height.div_ceil(32), 1);
                 }
             }
         }

@@ -266,9 +266,9 @@ pub struct Style {
     /// Whether [`Light::Point`] and [`Light::Spot`] cast shadows. Off by default. Needs a
     /// [`Quality`] above `Low`, and is not used in the picture of another engine.
     ///
-    /// Each lamp takes a shadow map, which is 4 MB at `Quality::Medium`. A `Point` that shines on
+    /// Each lamp takes a shadow map, which is 2 MB at `Quality::Medium`. A `Point` that shines on
     /// a room, or is too close to an avatar to see it whole, takes six, and then the maps of all
-    /// lamps have half the width, so 1 MB each. A lampshade around the lamp keeps its light in,
+    /// lamps have half the width, so 0.5 MB each. A lampshade around the lamp keeps its light in,
     /// unless [`Model::set_casts_shadow`](crate::Model::set_casts_shadow) says otherwise.
     pub lamp_shadows: bool,
     /// How much to darken rooms and props where an avatar or a small prop touches or

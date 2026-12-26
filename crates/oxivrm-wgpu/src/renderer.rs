@@ -32,6 +32,9 @@ use crate::{
 
 pub(crate) const COLOR: TextureFormat = TextureFormat::Rgba16Float;
 pub(crate) const DEPTH: TextureFormat = TextureFormat::Depth32Float;
+/// For shadow maps. Every GPU can blend neighboring lookups of this one. Phones often can't with
+/// 32 bits, and show the pixels of the map. Its steps are finer than the least bias.
+pub(crate) const SHADOW: TextureFormat = TextureFormat::Depth16Unorm;
 /// How far from a head everything still belongs to it, in meters. For
 /// [`Style::head_shadows`](crate::Style::head_shadows).
 const HEAD_REACH: f32 = 0.3;
@@ -387,9 +390,12 @@ struct Kind {
     fragment: Option<&'static str>,
     /// `None` draws only depth.
     blending: Option<Blending>,
+    /// Draws only depth too, but in a pass that has colors.
+    unseen: bool,
     cull: Option<wgpu::Face>,
     compare: CompareFunction,
     samples: u32,
+    depth: TextureFormat,
     part: Part,
     /// Whether to keep what is in front of the near plane.
     unclipped: bool,
@@ -411,15 +417,19 @@ impl AvatarPipelines {
         };
         let vertex_buffers = [from_buffer(&posed[..]), vertex_buffer(8, &uvs), vertex_buffer(8, &second_uvs)];
         let position_buffer = [from_buffer(&position[..])];
-        let target = kind.blending.map(|blending| {
-            let blend =
-                (blending != Blending::Solid).then_some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
-            Some(wgpu::ColorTargetState { format: self.color, blend, write_mask: wgpu::ColorWrites::ALL })
-        });
+        let target =
+            |blend, write_mask| Some(wgpu::ColorTargetState { format: self.color, blend, write_mask });
+        let target = match kind.blending {
+            None => kind.unseen.then(|| target(None, wgpu::ColorWrites::empty())),
+            Some(Blending::Solid) => Some(target(None, wgpu::ColorWrites::ALL)),
+            Some(_) => {
+                Some(target(Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), wgpu::ColorWrites::ALL))
+            }
+        };
         let cutout = f64::from(kind.blending == Some(Blending::Cutout));
         let constants = [("CUTOUT", cutout), ("PART", f64::from(kind.part as u32))];
         // Without a fragment shader, positions are all that is needed.
-        let solid = kind.fragment.is_none();
+        let solid = matches!(kind.fragment, None | Some("nothing"));
         self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(kind.fragment.unwrap_or(kind.vertex)),
             layout: Some(&self.layouts[usize::from(solid)]),
@@ -435,7 +445,7 @@ impl AvatarPipelines {
                 ..Default::default()
             },
             depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH,
+                format: kind.depth,
                 depth_write_enabled: Some(kind.blending != Some(Blending::SeeThrough)),
                 depth_compare: Some(kind.compare),
                 stencil: Default::default(),
@@ -550,8 +560,21 @@ impl Renderer {
         };
         let early_with = |solid, (cutout, fragment), compare, cull, samples, unclipped| {
             let part = Part::All;
+            // Depth is only the other way around in shadow maps.
+            let depth = if compare == CompareFunction::LessEqual { SHADOW } else { DEPTH };
             let make = |vertex, fragment| {
-                make(Kind { vertex, fragment, blending: None, cull, compare, samples, part, unclipped })
+                make(Kind {
+                    vertex,
+                    fragment,
+                    blending: None,
+                    unseen: false,
+                    cull,
+                    compare,
+                    samples,
+                    depth,
+                    part,
+                    unclipped,
+                })
             };
             Early { solid: make(solid, None), cutout: make(cutout, Some(fragment)) }
         };
@@ -566,9 +589,11 @@ impl Renderer {
                     vertex,
                     fragment,
                     blending: Some(blending),
+                    unseen: false,
                     cull,
                     compare,
                     samples,
+                    depth: DEPTH,
                     part,
                     unclipped: false,
                 })
@@ -578,7 +603,18 @@ impl Renderer {
             let (vertex, fragment, cull) =
                 ("outline_vertex", Some("outline_fragment"), Some(wgpu::Face::Front));
             let (blending, part) = (Some(blending), Part::All);
-            make(Kind { vertex, fragment, blending, cull, compare, samples, part, unclipped: false })
+            make(Kind {
+                vertex,
+                fragment,
+                blending,
+                unseen: false,
+                cull,
+                compare,
+                samples,
+                depth: DEPTH,
+                part,
+                unclipped: false,
+            })
         });
 
         let screen_layout = pipeline_layout(&[Some(&post_layout)]);
@@ -639,7 +675,7 @@ impl Renderer {
             ..linear.clone()
         });
         let usage = TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING;
-        let empty = texture(device, (1, 1), DEPTH, 1, usage);
+        let empty = texture(device, (1, 1), SHADOW, 1, usage);
         let far_frame_buffer = buffer(size_of::<FrameUniform>());
         let no_surroundings = crate::surroundings::nothing(device);
         let (no_lamps, lamp_buffer) = (lamps::maps(device, 1, 1).0, lamps::uniform(device));
@@ -678,7 +714,24 @@ impl Renderer {
             shadow: early("shadow_depth", ("shadow_vertex", "cutout"), CompareFunction::LessEqual, None, 1),
             depth: early("surface_depth", ("surface_vertex", "cutout"), compare, None, 1),
             first: [Some(wgpu::Face::Back), None].map(|cull| {
-                early("surface_depth", ("surface_vertex", "cutout_core"), compare, cull, samples)
+                let make = |vertex, fragment| {
+                    make(Kind {
+                        vertex,
+                        fragment: Some(fragment),
+                        blending: None,
+                        unseen: true,
+                        cull,
+                        compare,
+                        samples,
+                        depth: DEPTH,
+                        part: Part::All,
+                        unclipped: false,
+                    })
+                };
+                Early {
+                    solid: make("surface_depth", "nothing"),
+                    cutout: make("surface_vertex", "cutout_core"),
+                }
             }),
             surface: Blending::ALL.map(|blending| surface(blending, Part::All)),
             inside: surface(Blending::Cutout, Part::Inside),
@@ -689,7 +742,7 @@ impl Renderer {
             grow: post("grow", COLOR, Some(wgpu::BlendState { color: sum, alpha: sum })),
             finish: post("finish", format, None),
             post_buffer: buffer(64),
-            shadow_map: texture(device, (shadow_size, shadow_size), DEPTH, 1, usage),
+            shadow_map: texture(device, (shadow_size, shadow_size), SHADOW, 1, usage),
             linear_sampler,
             shadow_sampler,
             early_group,
@@ -853,7 +906,7 @@ impl Renderer {
         let shadow = self.quality.shadow_size() as u64;
         let maps = 1 + self.room.is_some() as u64 + self.far_map.is_some() as u64;
         let lamps = self.lamps.as_ref().map_or(0, |l| l.gpu_bytes());
-        maps * shadow * shadow * 4 + lamps + self.targets.as_ref().map_or(0, |t| t.bytes)
+        maps * shadow * shadow * 2 + lamps + self.targets.as_ref().map_or(0, |t| t.bytes)
     }
 
     fn make_targets(&self, device: &wgpu::Device, size: (u32, u32), has: (bool, bool)) -> Targets {
@@ -967,7 +1020,7 @@ impl Renderer {
         if closest.is_some() && self.far_map.is_none() {
             let usage = TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING;
             let size = self.quality.shadow_size();
-            self.far_map = Some(texture(device, (size, size), DEPTH, 1, usage));
+            self.far_map = Some(texture(device, (size, size), SHADOW, 1, usage));
             self.targets = None;
             rebind = true;
         }
@@ -1106,11 +1159,6 @@ impl Renderer {
             targets.begin_layers(&mut encoder);
             layers(&mut targets.layer(&mut encoder, Place::Behind, view_proj));
         }
-        if self.visible_first(&scene.style) {
-            let first = [(Some(false), &self.first[0]), (Some(true), &self.first[1])];
-            let load = if layers.is_some() { LoadOp::Load } else { LoadOp::Clear(0.0) };
-            self.draw_early(&mut encoder, &targets.depth, load, &first, &crowd.seen, &self.early_group);
-        }
         let things = (props, room.as_ref());
         self.draw_scene(&mut encoder, targets, scene, view_proj, &crowd.seen, things, layers.is_some());
         if let Some(layers) = &mut layers {
@@ -1238,7 +1286,7 @@ impl Renderer {
             None => (&targets.color, None, StoreOp::Store),
         };
         let visible_first = self.visible_first(&scene.style);
-        let load = if visible_first || layered { LoadOp::Load } else { LoadOp::Clear(0.0) };
+        let load = if layered { LoadOp::Load } else { LoadOp::Clear(0.0) };
         let load_color = if layered { LoadOp::Load } else { LoadOp::Clear(wgpu::Color::TRANSPARENT) };
         let store_depth = if layered { StoreOp::Store } else { StoreOp::Discard };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1264,7 +1312,8 @@ impl Renderer {
     }
 
     /// Draws avatars and props into a pass that has already begun. `visible_first` says whether
-    /// its depth already holds the avatars.
+    /// to draw only the depth of the avatars before anything else. A pass of its own for that would
+    /// make GPUs that work in tiles write all depth to memory and read it again.
     #[allow(clippy::too_many_arguments)]
     fn draw_in(
         &self,
@@ -1276,6 +1325,10 @@ impl Renderer {
         avatars: &[Shown],
         (props, room): (&[&Model], Option<&Room>),
     ) {
+        if visible_first {
+            let first = [(Some(false), &self.first[0]), (Some(true), &self.first[1])];
+            Self::draw_depth(pass, &first, avatars, frame_group);
+        }
         let room = room.zip(self.room_pipelines.get());
         if let Some((room, pipelines)) = room {
             room.draw(pass, pipelines, Look::Holdout, view_proj, props);

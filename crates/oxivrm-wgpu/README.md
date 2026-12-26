@@ -179,7 +179,7 @@ renderer.render_with_props(&device, &queue, &view, size, &scene, &[&avatar], &[&
   the avatar's cast and contact shadows on them are.
 - `Style::contact_shadows` and `Style::room_shadow_softness` set how shadows on rooms and props look.
 - `Light::from_prop` reads the lamps of a file. At most 4 extra lights are used. They cast shadows if
-  `Style::lamp_shadows` is on, with 4 MB for each lamp at `Quality::Medium`, or 6 MB for one that shines to all sides.
+  `Style::lamp_shadows` is on, with 2 MB for each lamp at `Quality::Medium`, or 3 MB for one that shines to all sides.
 - `Renderer::set_lines` draws lines in the world, and `Camera::view_projection` helps to draw something of your own.
 
 Not supported: files packed with Draco or meshopt, KTX2 images, light maps, and animated materials. Skinned and morphed
@@ -210,7 +210,7 @@ renderer.render(&device, &queue, &view, size, &scene, &avatars);
   little (3 to 5% of the graphics time in one test), so it is not worth the longer loading.
 - Avatars outside the picture are skipped, unless their shadow may fall into it.
 - If the avatars stand more than about 6 m apart, the fine shadow map covers those closest to the camera, and a second
-  one the others. It takes 4 MB at `Quality::Medium`. Props that move do not shade the others.
+  one the others. It takes 2 MB at `Quality::Medium`. Props that move do not shade the others.
 - Copies have their own pose, expressions and colors. Each takes about half a megabyte.
 - Making the simpler meshes adds about a second to loading for every 80,000 triangles on four processor cores, and less
   on more. So do it with the `Loader` on another thread.
