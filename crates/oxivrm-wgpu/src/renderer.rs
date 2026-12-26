@@ -5,10 +5,11 @@ mod lamps;
 mod layers;
 mod lines;
 
-use std::sync::{OnceLock, PoisonError};
+use std::sync::{Arc, OnceLock, PoisonError};
 
 use bytemuck::{Pod, Zeroable, bytes_of, cast_slice};
 use glam::{Mat4, Vec3, Vec4};
+use oxivrm::Vrm;
 use wgpu::{
     BindGroupLayout, BindingResource, BindingType, BufferUsages, CompareFunction, LoadOp, RenderPipeline,
     ShaderStages, StoreOp, TextureFormat, TextureUsages, TextureView, util::DeviceExt,
@@ -18,9 +19,11 @@ use self::host::HostPipelines;
 pub use self::host::{HostCaster, HostPicture, HostShadow, HostView};
 pub use self::layers::{Layer, Place};
 use crate::{
-    Avatar, Background, Camera, Light, Lighting, Model, Quality, Scene, Surroundings,
-    avatar::{DrawMaterial, Posed},
+    Avatar, Background, Camera, Compression, Light, Lighting, Model, Quality, Scene, Surroundings,
+    avatar::{DrawMaterial, Posed, Traits},
     crowd::{Crowd, Shown, coarser},
+    images::ImagePipelines,
+    lazy::Lazy,
     prop::{Bounds, EMPTY, ModelDraw, ModelMaterial, corners, union},
     room::{Look, Maps, Room, RoomPipelines, ShadowView, draw_model, overlaps},
     scene,
@@ -200,23 +203,23 @@ pub struct Renderer {
     pub(crate) material_layout: BindGroupLayout,
     frame_layout: BindGroupLayout,
     post_layout: BindGroupLayout,
-    pose: wgpu::ComputePipeline,
+    pose: Lazy<wgpu::ComputePipeline>,
     shadow: Early,
     depth: Early,
     /// Drawn before the picture, so that hidden parts are never shaded. For
     /// single-sided materials, then for double-sided ones.
     first: [Early; 2],
     /// By [`Blending`], then by double-sided or not.
-    surface: [[RenderPipeline; 2]; 4],
-    outline: [RenderPipeline; 4],
+    surface: [[Lazy<RenderPipeline>; 2]; 4],
+    outline: [Lazy<RenderPipeline>; 4],
     /// Cut-out parts after the early depth pass: first what they cover fully,
     /// then their soft edges. By double-sided or not.
-    inside: [RenderPipeline; 2],
-    soft_edge: [RenderPipeline; 2],
-    bright: RenderPipeline,
-    shrink: RenderPipeline,
-    grow: RenderPipeline,
-    finish: RenderPipeline,
+    inside: [Lazy<RenderPipeline>; 2],
+    soft_edge: [Lazy<RenderPipeline>; 2],
+    bright: Lazy<RenderPipeline>,
+    shrink: Lazy<RenderPipeline>,
+    grow: Lazy<RenderPipeline>,
+    finish: Lazy<RenderPipeline>,
     frame_buffer: wgpu::Buffer,
     post_buffer: wgpu::Buffer,
     shadow_map: TextureView,
@@ -240,6 +243,8 @@ pub struct Renderer {
     no_lamps: TextureView,
     lamp_buffer: wgpu::Buffer,
     targets: Option<Targets>,
+    /// Made when [`GpuImages`](crate::GpuImages) first needs them.
+    pub(crate) image_pipelines: Arc<OnceLock<ImagePipelines>>,
     /// Made when the first prop is.
     room_pipelines: OnceLock<RoomPipelines>,
     room: Option<Room>,
@@ -321,8 +326,17 @@ pub(crate) fn group(
 
 /// Pipelines that draw only depth.
 struct Early {
-    solid: RenderPipeline,
-    cutout: RenderPipeline,
+    solid: Lazy<RenderPipeline>,
+    cutout: Lazy<RenderPipeline>,
+}
+
+/// What the pipelines that draw avatars have in common.
+struct AvatarPipelines {
+    device: wgpu::Device,
+    shader: wgpu::ShaderModule,
+    /// For all that need materials, and for those that draw only depth.
+    layouts: [wgpu::PipelineLayout; 2],
+    color: TextureFormat,
 }
 
 /// How a part mixes with what is behind it. Solid parts have their own pipelines, because
@@ -338,7 +352,7 @@ enum Blending {
 impl Blending {
     const ALL: [Self; 4] = [Self::Solid, Self::Cutout, Self::SeeThrough, Self::SeeThroughWithDepth];
 
-    fn of(material: &DrawMaterial) -> Self {
+    fn of(material: &Traits) -> Self {
         match (material.blend, material.writes_depth) {
             (false, _) if material.cutout => Self::Cutout,
             (false, _) => Self::Solid,
@@ -346,6 +360,11 @@ impl Blending {
             (true, true) => Self::SeeThroughWithDepth,
         }
     }
+}
+
+fn has_rim(scene: &Scene) -> bool {
+    let rim = &scene.lighting.rim;
+    scene.style.extras && rim.width > 0.0 && rim.color != [0.0; 3]
 }
 
 /// Which pixels of a cut-out part to draw.
@@ -357,9 +376,10 @@ enum Part {
 }
 
 /// What differs between the pipelines that draw avatars.
-struct Kind<'a> {
-    vertex: &'a str,
-    fragment: Option<&'a str>,
+#[derive(Clone, Copy)]
+struct Kind {
+    vertex: &'static str,
+    fragment: Option<&'static str>,
     /// `None` draws only depth.
     blending: Option<Blending>,
     cull: Option<wgpu::Face>,
@@ -368,6 +388,68 @@ struct Kind<'a> {
     part: Part,
     /// Whether to keep what is in front of the near plane.
     unclipped: bool,
+}
+
+impl AvatarPipelines {
+    fn make(&self, kind: Kind) -> RenderPipeline {
+        let position = wgpu::vertex_attr_array![0 => Float32x3];
+        let posed = wgpu::vertex_attr_array![0 => Float32x3, 1 => Uint32, 2 => Uint32];
+        let uvs = wgpu::vertex_attr_array![3 => Float32x2];
+        let second_uvs = wgpu::vertex_attr_array![4 => Float32x2];
+        let vertex_buffer = |array_stride, attributes| {
+            let step_mode = wgpu::VertexStepMode::Vertex;
+            Some(wgpu::VertexBufferLayout { array_stride, step_mode, attributes })
+        };
+        let vertex_buffers = [
+            vertex_buffer(Renderer::POSED_SIZE, &posed),
+            vertex_buffer(8, &uvs),
+            vertex_buffer(8, &second_uvs),
+        ];
+        let position_buffer = [vertex_buffer(Renderer::POSED_SIZE, &position)];
+        let target = kind.blending.map(|blending| {
+            let blend =
+                (blending != Blending::Solid).then_some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
+            Some(wgpu::ColorTargetState { format: self.color, blend, write_mask: wgpu::ColorWrites::ALL })
+        });
+        let cutout = f64::from(kind.blending == Some(Blending::Cutout));
+        let constants = [("CUTOUT", cutout), ("PART", f64::from(kind.part as u32))];
+        // Without a fragment shader, positions are all that is needed.
+        let solid = kind.fragment.is_none();
+        self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(kind.fragment.unwrap_or(kind.vertex)),
+            layout: Some(&self.layouts[usize::from(solid)]),
+            vertex: wgpu::VertexState {
+                module: &self.shader,
+                entry_point: Some(kind.vertex),
+                compilation_options: Default::default(),
+                buffers: if solid { &position_buffer } else { &vertex_buffers },
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: kind.cull,
+                unclipped_depth: kind.unclipped,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: Some(kind.blending != Some(Blending::SeeThrough)),
+                depth_compare: Some(kind.compare),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState { count: kind.samples, ..Default::default() },
+            fragment: kind.fragment.map(|entry| wgpu::FragmentState {
+                module: &self.shader,
+                entry_point: Some(entry),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants: if kind.blending.is_some() { &constants } else { &[] },
+                    ..Default::default()
+                },
+                targets: target.as_slice(),
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
 }
 
 impl Renderer {
@@ -454,71 +536,30 @@ impl Renderer {
         let pose_shader = device.create_shader_module(wgpu::include_wgsl!("shaders/pose.wgsl"));
         let avatar_shader = device.create_shader_module(wgpu::include_wgsl!("shaders/avatar.wgsl"));
         let post_shader = device.create_shader_module(wgpu::include_wgsl!("shaders/post.wgsl"));
-        let pose = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("oxivrm pose"),
-            layout: Some(&pipeline_layout(&[&pose_layout])),
-            module: &pose_shader,
-            entry_point: Some("main"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
+        let pose = {
+            let (device, layout) = (device.clone(), pipeline_layout(&[&pose_layout]));
+            Lazy::new(move || {
+                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("oxivrm pose"),
+                    layout: Some(&layout),
+                    module: &pose_shader,
+                    entry_point: Some("main"),
+                    compilation_options: Default::default(),
+                    cache: None,
+                })
+            })
+        };
         let avatar_layout = pipeline_layout(&[&frame_layout, &material_layout]);
         let depth_layout = pipeline_layout(&[&frame_layout]);
-        let position = wgpu::vertex_attr_array![0 => Float32x3];
-        let posed = wgpu::vertex_attr_array![0 => Float32x3, 1 => Uint32, 2 => Uint32];
-        let uvs = wgpu::vertex_attr_array![3 => Float32x2];
-        let second_uvs = wgpu::vertex_attr_array![4 => Float32x2];
-        let vertex_buffer = |array_stride, attributes| {
-            let step_mode = wgpu::VertexStepMode::Vertex;
-            Some(wgpu::VertexBufferLayout { array_stride, step_mode, attributes })
-        };
-        let vertex_buffers =
-            [vertex_buffer(Self::POSED_SIZE, &posed), vertex_buffer(8, &uvs), vertex_buffer(8, &second_uvs)];
-        let position_buffer = [vertex_buffer(Self::POSED_SIZE, &position)];
+        let shared = Arc::new(AvatarPipelines {
+            device: device.clone(),
+            shader: avatar_shader,
+            layouts: [avatar_layout, depth_layout],
+            color,
+        });
         let make = |kind: Kind| {
-            let target = kind.blending.map(|blending| {
-                let blend =
-                    (blending != Blending::Solid).then_some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
-                Some(wgpu::ColorTargetState { format: color, blend, write_mask: wgpu::ColorWrites::ALL })
-            });
-            let cutout = f64::from(kind.blending == Some(Blending::Cutout));
-            let constants = [("CUTOUT", cutout), ("PART", f64::from(kind.part as u32))];
-            // Without a fragment shader, positions are all that is needed.
-            let solid = kind.fragment.is_none();
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(kind.fragment.unwrap_or(kind.vertex)),
-                layout: Some(if solid { &depth_layout } else { &avatar_layout }),
-                vertex: wgpu::VertexState {
-                    module: &avatar_shader,
-                    entry_point: Some(kind.vertex),
-                    compilation_options: Default::default(),
-                    buffers: if solid { &position_buffer } else { &vertex_buffers },
-                },
-                primitive: wgpu::PrimitiveState {
-                    cull_mode: kind.cull,
-                    unclipped_depth: kind.unclipped,
-                    ..Default::default()
-                },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH,
-                    depth_write_enabled: Some(kind.blending != Some(Blending::SeeThrough)),
-                    depth_compare: Some(kind.compare),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: wgpu::MultisampleState { count: kind.samples, ..Default::default() },
-                fragment: kind.fragment.map(|entry| wgpu::FragmentState {
-                    module: &avatar_shader,
-                    entry_point: Some(entry),
-                    compilation_options: wgpu::PipelineCompilationOptions {
-                        constants: if kind.blending.is_some() { &constants } else { &[] },
-                        ..Default::default()
-                    },
-                    targets: target.as_slice(),
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
+            let shared = shared.clone();
+            Lazy::new(move || shared.make(kind))
         };
         let early_with = |solid, (cutout, fragment), compare, cull, samples, unclipped| {
             let part = Part::All;
@@ -554,32 +595,36 @@ impl Renderer {
         });
 
         let screen_layout = pipeline_layout(&[&post_layout]);
-        let post = |entry, format, blend| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(entry),
-                layout: Some(&screen_layout),
-                vertex: wgpu::VertexState {
-                    module: &post_shader,
-                    entry_point: Some("screen"),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &post_shader,
-                    entry_point: Some(entry),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
+        let post = |entry: &'static str, format, blend| {
+            let (device, layout, shader) = (device.clone(), screen_layout.clone(), post_shader.clone());
+            let make = move || {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(entry),
+                    layout: Some(&layout),
+                    vertex: wgpu::VertexState {
+                        module: &shader,
+                        entry_point: Some("screen"),
+                        compilation_options: Default::default(),
+                        buffers: &[],
+                    },
+                    primitive: Default::default(),
+                    depth_stencil: None,
+                    multisample: Default::default(),
+                    fragment: Some(wgpu::FragmentState {
+                        module: &shader,
+                        entry_point: Some(entry),
+                        compilation_options: Default::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format,
+                            blend,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            };
+            Lazy::new(make)
         };
         let sum = wgpu::BlendComponent {
             src_factor: wgpu::BlendFactor::One,
@@ -678,11 +723,76 @@ impl Renderer {
             frame_layout,
             post_layout,
             targets: None,
+            image_pipelines: Arc::default(),
             room_pipelines: OnceLock::new(),
             room: None,
             picture: None,
             lines: None,
         }
+    }
+
+    /// What drawing this avatar in this scene needs.
+    fn needed(&self, scene: &Scene, vrm: &Vrm) -> Vec<&Lazy<RenderPipeline>> {
+        let (style, fine) = (&scene.style, self.quality != Quality::Low);
+        let first = self.visible_first(style);
+        let mut needed = vec![&self.finish];
+        if scene.glow.strength > 0.0 && fine {
+            needed.extend([&self.bright, &self.shrink, &self.grow]);
+        }
+        for material in vrm.materials.iter().map(Traits::of) {
+            let (blending, sided) = (Blending::of(&material), usize::from(material.double_sided));
+            if !material.blend {
+                let early = [
+                    (style.shadows && fine, &self.shadow),
+                    (has_rim(scene) && fine, &self.depth),
+                    (first, &self.first[sided]),
+                ];
+                let early = early.into_iter().filter(|(wanted, _)| *wanted);
+                needed.extend(early.map(|(_, e)| if material.cutout { &e.cutout } else { &e.solid }));
+            }
+            if first && blending == Blending::Cutout {
+                needed.push(&self.inside[sided]);
+                needed.extend(style.extras.then_some(&self.soft_edge[sided]));
+            } else {
+                needed.push(&self.surface[blending as usize][sided]);
+            }
+            needed.extend(material.outline.then_some(&self.outline[blending as usize]));
+        }
+        needed.sort_by_key(|pipeline| std::ptr::from_ref(*pipeline));
+        needed.dedup_by_key(|pipeline| std::ptr::from_ref(*pipeline));
+        needed.retain(|pipeline| !pipeline.is_ready());
+        needed
+    }
+
+    /// Makes the pipelines that drawing this avatar in this scene needs. Otherwise the first
+    /// picture that needs one makes it, which can delay that picture.
+    pub fn prepare_for(&self, scene: &Scene, vrm: &Vrm) {
+        self.needed(scene, vrm).into_iter().for_each(Lazy::prepare);
+        self.pose.prepare();
+    }
+
+    /// Makes everything that drawing avatars may ever need, for programs in which no picture may
+    /// be late, not even the first after a style has turned on something new.
+    pub fn prepare_all(&self) {
+        self.all().for_each(Lazy::prepare);
+        self.pose.prepare();
+    }
+
+    fn all(&self) -> impl Iterator<Item = &Lazy<RenderPipeline>> {
+        let early = [&self.shadow, &self.depth, &self.first[0], &self.first[1]];
+        let early = early.into_iter().flat_map(|early| [&early.solid, &early.cutout]);
+        let screen = [&self.bright, &self.shrink, &self.grow, &self.finish];
+        let avatars = self.surface.iter().flatten().chain(&self.outline).chain(&self.inside);
+        early.chain(screen).chain(avatars).chain(&self.soft_edge)
+    }
+
+    /// Does the same as [`prepare_for`](Self::prepare_for), but throws the pipelines away.
+    /// oxivrm-web learns from it which ones to ask the browser for, which makes several at once
+    /// only if asked in another way than wgpu does.
+    #[doc(hidden)]
+    pub fn rehearse(&self, scene: &Scene, vrm: &Vrm) {
+        self.needed(scene, vrm).into_iter().for_each(Lazy::rehearse);
+        self.pose.rehearse();
     }
 
     /// Sets the picture for [`Background::Picture`], such as a painted room. It
@@ -737,6 +847,14 @@ impl Renderer {
 
     pub(crate) fn props(&self, device: &wgpu::Device) -> &RoomPipelines {
         self.room_pipelines.get_or_init(|| RoomPipelines::new(device, self.samples))
+    }
+
+    /// The same as [`rehearse`](Self::rehearse) for [`GpuImages`](crate::GpuImages).
+    #[doc(hidden)]
+    pub fn rehearse_images(&self, device: &wgpu::Device) {
+        let compresses =
+            self.quality != Quality::High && Compression::of(device.features()) == Some(Compression::Bc7);
+        self.image_pipelines.get_or_init(|| ImagePipelines::new(device)).rehearse(compresses);
     }
 
     /// The quality this renderer was made with.
@@ -847,7 +965,7 @@ impl Renderer {
         let (style, lighting) = (&scene.style, &scene.lighting);
         let fine = self.quality != Quality::Low;
         let shadows = style.shadows && fine && !avatars.is_empty();
-        let rim = style.extras && fine && lighting.rim.width > 0.0 && lighting.rim.color != [0.0; 3];
+        let rim = fine && has_rim(scene);
         let glow = scene.glow.strength > 0.0 && fine;
         let has = (rim, glow);
         if !props.is_empty() && self.room.is_none() {
@@ -1092,15 +1210,21 @@ impl Renderer {
         for Shown { avatar, level, own } in avatars {
             bind_meshes(pass, avatar);
             for (sided, pipelines) in pipelines {
-                pass.set_pipeline(&pipelines.solid);
-                for part in avatar.solid(*level, *own, *sided) {
+                let parts = avatar.solid(*level, *own, *sided);
+                if !parts.is_empty() {
+                    pass.set_pipeline(&pipelines.solid);
+                }
+                for part in parts {
                     pass.draw_indexed(part.indices, part.base_vertex, 0..1);
                 }
             }
             for (sided, pipelines) in pipelines {
-                pass.set_pipeline(&pipelines.cutout);
                 let wanted = |m: &DrawMaterial| m.cutout && sided.is_none_or(|s| s == m.double_sided);
-                for (part, material) in avatar.visible(*level, *own).filter(|(_, m)| wanted(m)) {
+                let parts = avatar.visible(*level, *own).filter(|(_, m)| wanted(m));
+                for (i, (part, material)) in parts.enumerate() {
+                    if i == 0 {
+                        pass.set_pipeline(&pipelines.cutout);
+                    }
                     pass.set_bind_group(1, &material.group, &[]);
                     pass.draw_indexed(part.indices, part.base_vertex, 0..1);
                 }
@@ -1321,4 +1445,54 @@ pub(crate) fn projection(camera: &Camera, size: (u32, u32)) -> Mat4 {
         Vec4::new(-camera.shift.x, -camera.shift.y, 0.0, -1.0),
         Vec4::new(0.0, 0.0, camera.near, 0.0),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{BodyShadow, Glow, RimLight};
+
+    fn made(renderer: &Renderer) -> usize {
+        renderer.all().filter(|pipeline| pipeline.is_ready()).count()
+    }
+
+    #[test]
+    fn pictures_need_nothing_that_was_not_prepared() {
+        // The Bevy version of this crate is in a deeper folder.
+        let folders = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors();
+        let file = folders.skip(2).find_map(|f| std::fs::read(f.join("avatars/sample-a.vrm")).ok());
+        let (Some((device, queue)), Some(file)) = (crate::images::tests::gpu(), file) else {
+            let missing = "no GPU or software renderer, or no avatars: run scripts/fetch-avatars.sh";
+            assert!(std::env::var_os("SKIP_MISSING").is_some(), "{missing}");
+            return;
+        };
+        let gltf = oxivrm::Gltf::from_vec(file).unwrap();
+        let vrm = Vrm::from_gltf(&gltf).unwrap();
+        let format = TextureFormat::Rgba8Unorm;
+        let view = texture(&device, (64, 64), format, 1, TextureUsages::RENDER_ATTACHMENT);
+        let camera = Camera::look_at(Vec3::new(0.0, 1.0, 4.0), Vec3::Y);
+        let plain = Scene { camera, ..Scene::default() };
+        let mut rich = plain.clone();
+        rich.style.extras = true;
+        rich.style.shadows = true;
+        rich.style.body_shadow = Some(BodyShadow { softness: 0.02, ..Default::default() });
+        rich.glow = Glow { strength: 0.5, ..Default::default() };
+        rich.lighting.rim = RimLight { width: 0.01, color: [1.0; 3] };
+        for quality in [Quality::Low, Quality::Medium] {
+            for scene in [&plain, &rich] {
+                let mut renderer = Renderer::new(&device, &queue, format, quality);
+                let avatar = Avatar::new(&device, &queue, &renderer, &gltf, &vrm).unwrap();
+                assert_eq!(made(&renderer), 0);
+                renderer.rehearse(scene, &vrm);
+                assert_eq!(made(&renderer), 0);
+                renderer.prepare_for(scene, &vrm);
+                let prepared = made(&renderer);
+                assert!(prepared > 0);
+                renderer.render(&device, &queue, &view, (64, 64), scene, &[&avatar]);
+                assert_eq!(made(&renderer), prepared, "{quality:?}");
+                renderer.prepare_all();
+                assert_eq!(made(&renderer), renderer.all().count());
+            }
+        }
+    }
 }

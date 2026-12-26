@@ -49,6 +49,7 @@ wgpu = { version = "30", default-features = false, features = ["std", "wgsl"] }
 [dev-dependencies]
 base64 = "0.22"
 bcdec_rs = "0.2"
+pollster = "1"
 texture2ddecoder = "0.1"
 
 [package.metadata.docs.rs]

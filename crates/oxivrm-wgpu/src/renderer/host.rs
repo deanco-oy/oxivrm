@@ -319,11 +319,8 @@ impl Renderer {
         if view.seen.is_empty() {
             return;
         }
-        let rim = style.extras
-            && fine
-            && (picture.perspective || scene.camera.orthographic.is_some())
-            && lighting.rim.width > 0.0
-            && lighting.rim.color != [0.0; 3];
+        let parallel = !picture.perspective && scene.camera.orthographic.is_none();
+        let rim = fine && super::has_rim(scene) && !parallel;
 
         let bounds: Vec<Bounds> = avatars.iter().map(|a| a.bounds).collect();
         let closest = light.and_then(|light| crowd.closest(&bounds, &scene.camera, light));

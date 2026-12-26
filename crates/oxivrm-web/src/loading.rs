@@ -1,10 +1,10 @@
 use std::collections::VecDeque;
 
 use oxivrm::{Gltf, Vrm};
-use oxivrm_wgpu::{Compression, ImageJob, Loader, Meshes, ReadyImage, UploadedImage};
+use oxivrm_wgpu::{Compression, GpuImages, ImageJob, Loader, Meshes, ReadyImage, UploadedImage, wgpu};
 use wasm_bindgen::prelude::*;
 
-use crate::{avatar::Extras, error};
+use crate::{avatar::Extras, error, viewer::Gpu};
 
 /// An avatar or a prop that is not complete yet. index.js drives it.
 #[wasm_bindgen(skip_typescript)]
@@ -14,6 +14,10 @@ pub struct Loading {
     pub(crate) loader: Loader,
     pub(crate) jobs: Vec<ImageJob>,
     pub(crate) images: Vec<Result<UploadedImage, String>>,
+    queue: wgpu::Queue,
+    /// Works on the images that the browser has read, and where each belongs. `None` where the
+    /// processor is faster, because there is no graphics card.
+    gpu: Option<(GpuImages, Vec<usize>)>,
     steps: VecDeque<Step>,
 }
 
@@ -38,7 +42,7 @@ enum Step {
 }
 
 impl Loading {
-    pub(crate) fn avatar(gltf: Gltf, vrm: Vrm, loader: Loader, extras: bool, touch: bool) -> Self {
+    pub(crate) fn avatar(gltf: Gltf, vrm: Vrm, loader: Loader, gpu: &Gpu, extras: bool, touch: bool) -> Self {
         let steps = [
             Some(Step::Meshes),
             #[cfg(feature = "props")]
@@ -49,17 +53,32 @@ impl Loading {
         let _ = (extras, touch);
         let jobs = loader.images(&gltf, &vrm);
         let what = What::Avatar { vrm, meshes: Meshes::default(), extras: Extras::default() };
-        Self::new(gltf, what, loader, jobs, steps.into_iter().flatten().collect())
+        Self::new(gltf, what, loader, jobs, gpu, steps.into_iter().flatten().collect())
     }
 
     #[cfg(feature = "props")]
-    pub(crate) fn prop(gltf: Gltf, prop: oxivrm::Prop, loader: Loader, jobs: Vec<ImageJob>) -> Self {
-        Self::new(gltf, What::Prop(prop), loader, jobs, VecDeque::new())
+    pub(crate) fn prop(
+        gltf: Gltf,
+        prop: oxivrm::Prop,
+        loader: Loader,
+        jobs: Vec<ImageJob>,
+        gpu: &Gpu,
+    ) -> Self {
+        Self::new(gltf, What::Prop(prop), loader, jobs, gpu, VecDeque::new())
     }
 
-    fn new(gltf: Gltf, what: What, loader: Loader, jobs: Vec<ImageJob>, steps: VecDeque<Step>) -> Self {
+    fn new(
+        gltf: Gltf,
+        what: What,
+        loader: Loader,
+        jobs: Vec<ImageJob>,
+        gpu: &Gpu,
+        steps: VecDeque<Step>,
+    ) -> Self {
         let images = vec![Err("it is damaged".into()); jobs.len()];
-        Self { gltf, what, loader, jobs, images, steps }
+        let queue = gpu.queue.clone();
+        let gpu = gpu.is_real.then(|| (GpuImages::new(&loader, jobs.len()), Vec::new()));
+        Self { gltf, what, loader, jobs, images, queue, gpu, steps }
     }
 }
 
@@ -75,6 +94,43 @@ impl Loading {
     pub fn file(&self, index: usize) -> Option<js_sys::Uint8Array> {
         let bytes = self.gltf.image_bytes(self.jobs.get(index)?.image).ok()?;
         Some(js_sys::Uint8Array::from(&bytes[..]))
+    }
+
+    /// Whether `addBitmap` can take an image.
+    #[wasm_bindgen(js_name = takesBitmap)]
+    pub fn takes_bitmap(&self, index: usize) -> bool {
+        self.gpu.is_some() && self.jobs.get(index).is_some_and(GpuImages::can_prepare)
+    }
+
+    /// Sends an image that the browser has read to the GPU, which does the rest. Its alpha must not
+    /// be multiplied in, and its colors must be as they are in the file.
+    #[wasm_bindgen(js_name = addBitmap)]
+    pub fn add_bitmap(&mut self, index: usize, bitmap: web_sys::ImageBitmap) -> Result<(), JsError> {
+        let (Some(job), Some((images, places))) = (self.jobs.get(index), &mut self.gpu) else {
+            return Err(error("it cannot take this image"));
+        };
+        let (width, height) = (bitmap.width(), bitmap.height());
+        let texture = images.texture(width, height).map_err(error)?;
+        let source = wgpu::CopyExternalImageSourceInfo {
+            source: wgpu::ExternalImageSource::ImageBitmap(bitmap),
+            origin: wgpu::Origin2d::ZERO,
+            flip_y: false,
+        };
+        let target = texture.as_image_copy().to_tagged(wgpu::PredefinedColorSpace::Srgb, false);
+        let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
+        self.queue.copy_external_image_to_texture(&source, target, size);
+        images.add(*job, width, height);
+        places.push(index);
+        Ok(())
+    }
+
+    /// Waits for the images of `addBitmap`. Nothing else may be called meanwhile.
+    pub async fn settle(&mut self) {
+        let used = self.gpu.take().filter(|(_, places)| !places.is_empty());
+        let Some((images, places)) = used else { return };
+        for (place, (_, image)) in places.into_iter().zip(images.finish().await) {
+            self.images[place] = image;
+        }
     }
 
     /// Does a part of the work that needs no images. Returns whether there is more.

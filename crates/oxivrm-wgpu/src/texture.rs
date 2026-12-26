@@ -259,7 +259,7 @@ pub enum Compression {
 
 impl Compression {
     /// The one to use on a device with these features.
-    fn of(features: wgpu::Features) -> Option<Self> {
+    pub(crate) fn of(features: wgpu::Features) -> Option<Self> {
         let all = [Self::Bc7, Self::Astc];
         all.into_iter().find(|c| Self::features().contains(c.feature()) && features.contains(c.feature()))
     }
@@ -279,7 +279,7 @@ impl Compression {
         }
     }
 
-    fn format(self, srgb: bool) -> wgpu::TextureFormat {
+    pub(crate) fn format(self, srgb: bool) -> wgpu::TextureFormat {
         match self {
             Self::Bc7 if srgb => wgpu::TextureFormat::Bc7RgbaUnormSrgb,
             Self::Bc7 => wgpu::TextureFormat::Bc7RgbaUnorm,
@@ -339,6 +339,19 @@ pub struct UploadedImage {
 }
 
 impl UploadedImage {
+    pub(crate) fn texture(&self) -> &wgpu::Texture {
+        self.view.texture()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    pub(crate) fn of(texture: &wgpu::Texture, bytes: u64) -> Self {
+        Self { view: texture.create_view(&Default::default()), bytes }
+    }
+
     pub(crate) fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -362,7 +375,7 @@ impl UploadedImage {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | READABLE,
             view_formats: &[],
             #[cfg(not(oxivrm_wgpu30))]
             texture_binding_view_dimension: None,
@@ -374,7 +387,7 @@ impl UploadedImage {
             queue.submit([]);
             let _ = device.poll(wgpu::PollType::Poll);
         }
-        Ok(Self { view: texture.create_view(&Default::default()), bytes })
+        Ok(Self::of(&texture, bytes))
     }
 }
 
@@ -502,19 +515,22 @@ fn uses_mipmaps(min_filter: Option<u32>) -> bool {
     !matches!(min_filter, Some(9728 | 9729))
 }
 
+/// Tests look at the results.
+pub(crate) const READABLE: wgpu::TextureUsages =
+    if cfg!(test) { wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::empty() };
 /// Up to this many pixels, a texture is only compressed if that hardly changes it.
-const SMALL: u32 = 512 * 512;
+pub(crate) const SMALL: u32 = 512 * 512;
 /// The share of damaged blocks from which small textures stay as they are.
-const DAMAGED: f32 = 0.002;
+pub(crate) const DAMAGED: f32 = 0.002;
 
 /// Lookup tables that let mipmaps average colors in linear light.
-struct Tables {
-    to_linear: Vec<f32>,
-    from_linear: Vec<u8>,
+pub(crate) struct Tables {
+    pub to_linear: Vec<f32>,
+    pub from_linear: Vec<u8>,
 }
 
 impl Tables {
-    fn new(srgb: bool) -> Self {
+    pub fn new(srgb: bool) -> Self {
         let decode = |c: f32| match srgb {
             false => c,
             true if c <= 0.04045 => c / 12.92,

@@ -4,7 +4,7 @@ use std::{
     collections::{HashMap, HashSet},
     hash::{BuildHasherDefault, Hasher},
     ops::Range,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, OnceLock, PoisonError},
 };
 
 use bytemuck::{Pod, Zeroable, bytes_of, cast_slice};
@@ -16,6 +16,7 @@ use wgpu::{BufferUsages, util::DeviceExt};
 
 use crate::{
     Camera, Error, Quality, Renderer, crowd,
+    images::ImagePipelines,
     texture::{ImageJob, ReadyImage, Textures, Uploaded, UploadedImage},
 };
 
@@ -81,17 +82,44 @@ pub(crate) struct MaterialUniform {
     uv: [[f32; 4]; SLOTS * 2],
 }
 
+/// What decides which pipelines draw a material.
+pub(crate) struct Traits {
+    pub double_sided: bool,
+    pub cutout: bool,
+    pub blend: bool,
+    pub writes_depth: bool,
+    pub outline: bool,
+}
+
+impl Traits {
+    pub fn of(material: &Material) -> Self {
+        let blend = material.alpha == Alpha::Blend;
+        let with_depth = material.mtoon.as_ref().is_some_and(|t| t.transparent_with_z_write);
+        Self {
+            double_sided: material.double_sided,
+            cutout: matches!(material.alpha, Alpha::Mask(_)),
+            blend,
+            writes_depth: !blend || with_depth,
+            outline: has_outline(material),
+        }
+    }
+}
+
+impl std::ops::Deref for DrawMaterial {
+    type Target = Traits;
+
+    fn deref(&self) -> &Traits {
+        &self.traits
+    }
+}
+
 pub(crate) struct DrawMaterial {
     source: Material,
     uniform: MaterialUniform,
     buffer: wgpu::Buffer,
     pub group: wgpu::BindGroup,
     images: [(wgpu::TextureView, wgpu::Sampler); SLOTS],
-    pub double_sided: bool,
-    pub cutout: bool,
-    pub blend: bool,
-    pub writes_depth: bool,
-    pub outline: bool,
+    traits: Traits,
     /// Scroll and rotation so far. Kept in f64, so that it stays smooth for days.
     motion: [f64; 3],
     /// What packing scales texture coordinates by. `None` if the textures are whole.
@@ -1249,23 +1277,7 @@ impl DrawMaterial {
             layout: &loader.material_layout,
             entries: &entries,
         });
-        let toon = source.mtoon.as_ref();
-        let blend = source.alpha == Alpha::Blend;
-        let with_depth = toon.is_some_and(|t| t.transparent_with_z_write);
-        Self {
-            double_sided: source.double_sided,
-            cutout: matches!(source.alpha, Alpha::Mask(_)),
-            blend,
-            writes_depth: !blend || with_depth,
-            outline: has_outline(&source),
-            motion: [0.0; 3],
-            uniform,
-            buffer,
-            group,
-            packed,
-            images,
-            source,
-        }
+        Self { traits: Traits::of(&source), motion: [0.0; 3], uniform, buffer, group, packed, images, source }
     }
 
     /// The same material with values of its own.
@@ -1303,8 +1315,8 @@ fn textures_of(vrm: &Vrm, shown: &HashSet<usize>) -> impl Iterator<Item = (usize
 /// ```
 #[derive(Clone)]
 pub struct Loader {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+    pub(crate) device: wgpu::Device,
+    pub(crate) queue: wgpu::Queue,
     quality: Quality,
     submits: bool,
     #[cfg(feature = "pack")]
@@ -1314,6 +1326,7 @@ pub struct Loader {
     white: wgpu::TextureView,
     material_layout: wgpu::BindGroupLayout,
     pose_layout: wgpu::BindGroupLayout,
+    pub(crate) images: Arc<OnceLock<ImagePipelines>>,
 }
 
 impl Loader {
@@ -1411,6 +1424,7 @@ impl Renderer {
             white: self.white.clone(),
             material_layout: self.material_layout.clone(),
             pose_layout: self.pose_layout.clone(),
+            images: self.image_pipelines.clone(),
         }
     }
 }
@@ -1674,8 +1688,8 @@ impl Avatar {
             // MToon shading can't be added or taken away while running.
             let same_kind = now.mtoon.is_some() == material.source.mtoon.is_some();
             let now = if same_kind { now } else { &material.source };
-            material.double_sided = now.double_sided;
-            material.outline = has_outline(now);
+            material.traits.double_sided = now.double_sided;
+            material.traits.outline = has_outline(now);
             if let Some(toon) = &now.mtoon {
                 if toon.outline_width_mode == OutlineWidth::World {
                     outline = outline.max(toon.outline_width);

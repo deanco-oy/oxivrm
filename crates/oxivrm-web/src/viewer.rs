@@ -58,7 +58,9 @@ pub struct Viewer {
 #[wasm_bindgen(skip_typescript)]
 pub struct Gpu {
     device: wgpu::Device,
-    queue: wgpu::Queue,
+    pub(crate) queue: wgpu::Queue,
+    /// Whether it is more than a program that does its work.
+    pub(crate) is_real: bool,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     renderer: Renderer,
@@ -86,6 +88,7 @@ impl Gpu {
         let adapter = adapter.map_err(|_| error("this browser or computer has no WebGPU"))?;
         let device = oxivrm_wgpu::device_descriptor(&adapter);
         let (device, queue) = adapter.request_device(&device).await.map_err(error)?;
+        let is_real = adapter.get_info().device_type != wgpu::DeviceType::Cpu;
         let lost = Arc::new(AtomicBool::new(false));
         device.set_device_lost_callback({
             let lost = lost.clone();
@@ -95,7 +98,7 @@ impl Gpu {
         let mut config = config.ok_or_else(|| error("the GPU cannot draw to this canvas"))?;
         config.alpha_mode = wgpu::CompositeAlphaMode::PreMultiplied;
         let renderer = Renderer::new(&device, &queue, config.format, quality);
-        Ok(Self { device, queue, surface, config, renderer, lost })
+        Ok(Self { device, queue, is_real, surface, config, renderer, lost })
     }
 }
 
@@ -185,7 +188,25 @@ impl Viewer {
         let gltf = Gltf::from_vec(bytes).map_err(error)?;
         let vrm = Vrm::from_gltf(&gltf).map_err(error)?;
         let loader = self.gpu.renderer.loader(&self.gpu.device, &self.gpu.queue);
-        Ok(Loading::avatar(gltf, vrm, loader, extras, touch))
+        Ok(Loading::avatar(gltf, vrm, loader, &self.gpu, extras, touch))
+    }
+
+    /// Makes the pipelines that show an avatar, and throws them away. `makeAtOnce` in index.js
+    /// learns from it which ones to ask the browser for.
+    #[wasm_bindgen(skip_typescript)]
+    pub fn rehearse(&self, loading: &Loading) {
+        #[cfg_attr(not(feature = "props"), allow(irrefutable_let_patterns))]
+        if let What::Avatar { vrm, .. } = &loading.what {
+            self.gpu.renderer.rehearse(&self.scene, vrm);
+        }
+    }
+
+    /// The same for the pipelines that images need.
+    #[wasm_bindgen(js_name = rehearseImages, skip_typescript)]
+    pub fn rehearse_images(&self) {
+        if self.gpu.is_real {
+            self.gpu.renderer.rehearse_images(&self.gpu.device);
+        }
     }
 
     /// Like `beginAvatar`, for a glTF file without an avatar.
@@ -196,7 +217,7 @@ impl Viewer {
         let gltf = Gltf::from_vec(bytes).map_err(error)?;
         let prop = oxivrm::Prop::from_gltf(&gltf).map_err(error)?;
         let jobs = oxivrm_wgpu::Model::images(device, queue, renderer, &gltf, &prop);
-        Ok(Loading::prop(gltf, prop, renderer.loader(device, queue), jobs))
+        Ok(Loading::prop(gltf, prop, renderer.loader(device, queue), jobs, &self.gpu))
     }
 
     /// Shows the avatar or prop, without the images that are missing, and returns it.

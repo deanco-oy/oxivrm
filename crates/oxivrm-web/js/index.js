@@ -1,5 +1,5 @@
 // build.mjs leaves out what stands between `#if` and `#endif` without that feature of Cargo.toml.
-import { prepare } from "./image.js";
+import { prepare, readBitmap } from "./image.js";
 import init, { Avatar, Gpu, Motion, Viewer } from "./oxivrm_core.js";
 // #if props
 import { Prop } from "./oxivrm_core.js";
@@ -36,16 +36,19 @@ async function start(options) {
 }
 
 /**
- * What index.js knows about each viewer: its canvas and quality, `sources` with the file of each
+ * What index.js knows about each viewer: its canvas, quality and images, `sources` with the file of each
  * avatar and prop by key, and `resets`, which counts how often the graphics card was reset.
  */
 const viewers = new WeakMap();
 
 export async function createViewer(canvas, options = {}) {
   if (!navigator.gpu) throw new Error("this browser has no WebGPU");
+  const { images = "gpu" } = options;
+  if (images !== "gpu" && images !== "workers") throw new Error(`${images} cannot prepare images`);
   await start(options);
   const viewer = new Viewer(canvas, await Gpu.open(canvas, options.quality));
-  viewers.set(viewer, { canvas, quality: options.quality, sources: new Map(), resets: 0 });
+  viewers.set(viewer, { canvas, quality: options.quality, images, sources: new Map(), resets: 0 });
+  makeAtOnce(viewer);
   return viewer;
 }
 
@@ -105,9 +108,81 @@ const pause = () =>
     port2.postMessage(0);
   });
 
-/** Prepares the images of an avatar or prop in web workers, so that the page keeps moving. */
-async function prepareAll(loading, signal) {
-  const total = loading.count;
+/** Not every browser tells. */
+const deviceOf = (viewer) => viewers.get(viewer).canvas.getContext("webgpu").getConfiguration?.()?.device;
+
+/** By graphics card: the pipelines that are ready, and when those that images need are. */
+const pipelines = new WeakMap();
+
+/**
+ * Makes the pipelines that something needs. A browser makes several at once and in the background
+ * if asked for them with other functions than those that wgpu calls, and answers later. So this
+ * first lets wgpu ask for all of them, hands it nothing, and has them ready when it asks again.
+ */
+async function makeAtOnce(viewer, loading) {
+  const device = deviceOf(viewer);
+  if (!device) return;
+  let known = pipelines.get(device);
+  const kinds = ["createRenderPipeline", "createComputePipeline"];
+  // Pipelines, layouts and shaders say nothing about themselves here, but have labels.
+  const name = (kind, settings) => kind + JSON.stringify(settings);
+  if (!known) {
+    known = { ready: new Map() };
+    pipelines.set(device, known);
+    for (const kind of kinds) {
+      device[kind] = (settings) =>
+        known.ready.get(name(kind, settings)) ?? GPUDevice.prototype[kind].call(device, settings);
+    }
+  }
+  const asked = [];
+  const usual = kinds.map((kind) => device[kind]);
+  for (const kind of kinds) {
+    device[kind] = (settings) => {
+      const key = name(kind, settings);
+      if (!known.ready.has(key)) asked.push(device[`${kind}Async`](settings).then((made) => known.ready.set(key, made)));
+      return {};
+    };
+  }
+  try {
+    if (loading) viewer.rehearse(loading);
+    else if (viewers.get(viewer).images === "gpu") viewer.rehearseImages();
+  } finally {
+    kinds.forEach((kind, i) => (device[kind] = usual[i]));
+  }
+  // If one fails, wgpu asks for it again and reports why.
+  const all = Promise.allSettled(asked);
+  if (!loading) known.images = all;
+  await all;
+}
+
+/** Hands images that the browser can read to the graphics card. Returns the others. */
+async function sendBitmaps(viewer, loading, signal) {
+  if (viewers.get(viewer).images === "workers") return [...Array(loading.count).keys()];
+  const rest = [];
+  const ready = pipelines.get(deviceOf(viewer))?.images;
+  let next = 0;
+  const work = async () => {
+    while (next < loading.count && !signal?.aborted) {
+      const index = next++;
+      try {
+        if (!loading.takesBitmap(index)) throw undefined;
+        const bitmap = await readBitmap(loading.file(index) ?? new Uint8Array());
+        await ready;
+        if (!signal?.aborted) loading.addBitmap(index, bitmap);
+        bitmap.close();
+      } catch {
+        rest.push(index);
+      }
+    }
+  };
+  // Each image takes memory until it is on the graphics card.
+  await Promise.all(Array.from({ length: 6 }, work));
+  return rest;
+}
+
+/** Prepares other images in web workers, so that the page keeps moving. */
+async function prepareAll(loading, images, signal) {
+  const total = images.length;
   const cores = Math.max(1, (navigator.hardwareConcurrency || 4) - 1);
   const count = Math.min(4, cores, total);
   const module = await core;
@@ -126,7 +201,7 @@ async function prepareAll(loading, signal) {
         console.warn("oxivrm: web workers do not start here, so the page stutters while something loads");
         worker?.terminate();
         worker = undefined;
-        for (; index !== undefined; index = next < total ? next++ : undefined) {
+        for (; index !== undefined; index = images[next++]) {
           await pause();
           try {
             loading.add(index, await prepare(loading.file(index) ?? new Uint8Array(), loading.settings(index)));
@@ -138,14 +213,14 @@ async function prepareAll(loading, signal) {
       };
       const send = () => {
         if (next >= total || signal?.aborted) return end();
-        index = next++;
+        index = images[next++];
         const file = loading.file(index) ?? new Uint8Array();
         worker.postMessage({ file, settings: loading.settings(index) }, [file.buffer]);
       };
       try {
         worker = new Worker(workerUrl);
       } catch {
-        index = next < total ? next++ : undefined;
+        index = images[next++];
         return alone();
       }
       worker.onmessage = ({ data }) => {
@@ -163,7 +238,7 @@ async function prepareAll(loading, signal) {
 }
 
 /** Reads a file and prepares everything that is in it. `begin` gets its content. */
-async function readAll(source, begin, options = {}) {
+async function readAll(viewer, source, begin, options = {}) {
   const { signal } = options;
   const bytes = await read(source, options);
   signal?.throwIfAborted();
@@ -173,7 +248,10 @@ async function readAll(source, begin, options = {}) {
     while (!signal?.aborted && loading.step());
   };
   try {
-    await Promise.all([prepareAll(loading, signal), steps()]);
+    const images = async () => prepareAll(loading, await sendBitmaps(viewer, loading, signal), signal);
+    await Promise.all([makeAtOnce(viewer, loading), images(), steps()]);
+    signal?.throwIfAborted();
+    await loading.settle();
     await pause();
     signal?.throwIfAborted();
   } catch (error) {
@@ -192,7 +270,7 @@ async function load(viewer, source, begin, options) {
     await known.recovering;
     if (known.gaveUp) throw new Error("the graphics card was reset too often");
     const { resets } = known;
-    const loading = await readAll(source, (bytes) => begin(bytes, true), options);
+    const loading = await readAll(viewer, source, (bytes) => begin(bytes, true), options);
     // What is ready belongs to a graphics card that is gone.
     if (viewer.lost || resets !== known.resets) {
       loading.free();
@@ -255,6 +333,7 @@ function recover(viewer) {
       await new Promise((resolve) => setTimeout(resolve, wait * 1000));
       try {
         viewer.replaceGpu(await Gpu.open(known.canvas, known.quality));
+        makeAtOnce(viewer);
         known.resets++;
       } catch (error) {
         console.warn("oxivrm: the graphics card does not answer:", error);
@@ -263,7 +342,7 @@ function recover(viewer) {
       for (const [key, { source, begin }] of [...known.sources]) {
         if (viewer.lost) break;
         try {
-          viewer.renew(key, await readAll(source, (bytes) => begin(bytes, false)));
+          viewer.renew(key, await readAll(viewer, source, (bytes) => begin(bytes, false)));
         } catch (error) {
           console.warn("oxivrm: a file cannot be read again, so it stays invisible:", error);
         }

@@ -44,15 +44,47 @@ function forgetTurn(file) {
   }
 }
 
+/** Whether the notes of a camera in a PNG file say that the picture has to be turned. */
+function isTurned(file) {
+  const view = new DataView(file.buffer, file.byteOffset, file.length);
+  // Each part has a length, its kind and a checksum. The pixels come in the parts named IDAT.
+  for (let at = 8; at + 12 <= file.length && word(file, at + 4) !== "IDAT"; at += 12 + view.getUint32(at)) {
+    if (word(file, at + 4) !== "eXIf") continue;
+    const notes = at + 8;
+    const little = file[notes] === 0x49;
+    const list = notes + view.getUint32(notes + 4, little);
+    for (let i = 0; i < view.getUint16(list, little); i++) {
+      const entry = list + 2 + i * 12;
+      if (view.getUint16(entry, little) === 0x112) return view.getUint16(entry + 8, little) !== 1;
+    }
+  }
+  return false;
+}
+
+const isJpegFile = (file) => file[0] === 0xff && file[1] === 0xd8;
+
+/** The pixels exactly as they are in the file. */
+function open(file) {
+  if (isJpegFile(file)) forgetTurn(file);
+  return createImageBitmap(new Blob([file]), { premultiplyAlpha: "none", colorSpaceConversion: "none" });
+}
+
+/** Lets the browser read a file, which it does best. Fails for what it reads differently. */
+export async function readBitmap(file) {
+  if (word(file, 1) === "PNG\r") {
+    // Browsers round 16 bits per color in their own ways.
+    if (file[24] === 16) throw new Error("its colors are too fine");
+    if (isTurned(file)) throw new Error("browsers would turn it");
+  }
+  return open(file);
+}
+
 /** Reads a file and prepares the image for the graphics card. */
 export async function prepare(file, settings) {
   const isWebp = word(file, 0) === "RIFF" && word(file, 8) === "WEBP";
-  const isJpeg = file[0] === 0xff && file[1] === 0xd8;
   // Rust reads PNG files, exactly as they are. Browsers have the other formats built in.
-  if (!isWebp && !isJpeg) return prepareImage(file, settings);
-  if (isJpeg) forgetTurn(file);
-  const options = { premultiplyAlpha: "none", colorSpaceConversion: "none" };
-  const bitmap = await createImageBitmap(new Blob([file]), options);
+  if (!isWebp && !isJpegFile(file)) return prepareImage(file, settings);
+  const bitmap = await open(file);
   const { width, height } = bitmap;
   let pixels = isWebp && isTransparent(file) ? transparentPixels(bitmap) : undefined;
   if (!pixels) {

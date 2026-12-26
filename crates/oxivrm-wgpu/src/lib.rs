@@ -43,6 +43,8 @@ mod avatar;
 mod bc7;
 mod blocks;
 mod crowd;
+mod images;
+mod lazy;
 #[cfg(feature = "pack")]
 mod pack;
 mod prop;
@@ -55,6 +57,7 @@ mod surroundings;
 mod texture;
 
 pub use avatar::{Avatar, Loader, Meshes};
+pub use images::GpuImages;
 pub use prop::{Holdout, Model};
 pub use renderer::{HostCaster, HostPicture, HostShadow, HostView, Layer, Place, Renderer};
 pub use scene::{Background, BodyShadow, Camera, Glow, Light, Lighting, Quality, RimLight, Scene, Style};

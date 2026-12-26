@@ -16,6 +16,7 @@ use wgpu::{
 use crate::{
     Avatar, Background, Model, Scene,
     avatar::BODY_BALLS,
+    lazy::Lazy,
     prop::{Bounds, EMPTY, Foot, ModelDraw, ModelMaterial, PLACE_SIZE, SLOTS, VERTEX_SIZE, corners, union},
     renderer::{COLOR, DEPTH, depth_attachment, group, layout, texture},
     scene,
@@ -85,9 +86,9 @@ pub(crate) struct RoomPipelines {
     frame_layout: BindGroupLayout,
     pub material_layout: BindGroupLayout,
     /// By [`Look`], then by double-sided or not.
-    pub surface: [[RenderPipeline; 2]; 4],
+    pub surface: [[Lazy<RenderPipeline>; 2]; 4],
     /// By cut-out or not, then by double-sided or not.
-    shadow: [[RenderPipeline; 2]; 2],
+    shadow: [[Lazy<RenderPipeline>; 2]; 2],
 }
 
 impl RoomPipelines {
@@ -135,60 +136,69 @@ impl RoomPipelines {
         let full_layout = pipeline_layout(&[Some(&frame_layout), Some(&material_layout)]);
         let plain_layout = pipeline_layout(&[Some(&frame_layout)]);
         let shader = device.create_shader_module(wgpu::include_wgsl!("shaders/prop.wgsl"));
-        let vertex = wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm16x2, 2 => Unorm8x4, 3 => Float32x4];
-        let place = wgpu::vertex_attr_array![4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4];
-        let buffer = |array_stride, step_mode, attributes| {
-            Some(wgpu::VertexBufferLayout { array_stride, step_mode, attributes })
-        };
-        let buffers = [
-            buffer(VERTEX_SIZE, wgpu::VertexStepMode::Vertex, &vertex[..]),
-            buffer(PLACE_SIZE, wgpu::VertexStepMode::Instance, &place[..]),
-        ];
-        let make = |look: Option<Look>, fragment: Option<&str>, double_sided: bool| {
-            // Shadows have no look.
-            let see_through = look == Some(Look::SeeThrough);
-            let target = [Some(wgpu::ColorTargetState {
-                format: COLOR,
-                blend: see_through.then_some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                write_mask: wgpu::ColorWrites::ALL,
-            })];
-            let vertex = if look.is_some() { "prop_vertex" } else { "prop_shadow" };
-            let samples = if look.is_some() { samples } else { 1 };
-            let constants = [("samples", f64::from(samples))];
-            let constants = if look == Some(Look::Cutout) { &constants[..] } else { &[] };
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(fragment.unwrap_or(vertex)),
-                layout: Some(if fragment.is_some() { &full_layout } else { &plain_layout }),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some(vertex),
-                    compilation_options: Default::default(),
-                    buffers: &buffers,
-                },
-                primitive: wgpu::PrimitiveState {
-                    cull_mode: (!double_sided).then_some(wgpu::Face::Back),
-                    ..Default::default()
-                },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH,
-                    depth_write_enabled: Some(!see_through),
-                    // In the picture depth is reversed, as for avatars.
-                    depth_compare: Some(match look {
-                        Some(_) => CompareFunction::GreaterEqual,
-                        None => CompareFunction::LessEqual,
+        let make = |look: Option<Look>, fragment: Option<&'static str>, double_sided: bool| {
+            let layout = if fragment.is_some() { &full_layout } else { &plain_layout }.clone();
+            let (device, shader) = (device.clone(), shader.clone());
+            Lazy::new(move || {
+                let vertex =
+                    wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm16x2, 2 => Unorm8x4, 3 => Float32x4];
+                let place =
+                    wgpu::vertex_attr_array![4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4];
+                let buffer = |array_stride, step_mode, attributes| {
+                    Some(wgpu::VertexBufferLayout { array_stride, step_mode, attributes })
+                };
+                let buffers = [
+                    buffer(VERTEX_SIZE, wgpu::VertexStepMode::Vertex, &vertex[..]),
+                    buffer(PLACE_SIZE, wgpu::VertexStepMode::Instance, &place[..]),
+                ];
+                // Shadows have no look.
+                let see_through = look == Some(Look::SeeThrough);
+                let target = [Some(wgpu::ColorTargetState {
+                    format: COLOR,
+                    blend: see_through.then_some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })];
+                let vertex = if look.is_some() { "prop_vertex" } else { "prop_shadow" };
+                let samples = if look.is_some() { samples } else { 1 };
+                let constants = [("samples", f64::from(samples))];
+                let constants = if look == Some(Look::Cutout) { &constants[..] } else { &[] };
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(fragment.unwrap_or(vertex)),
+                    layout: Some(&layout),
+                    vertex: wgpu::VertexState {
+                        module: &shader,
+                        entry_point: Some(vertex),
+                        compilation_options: Default::default(),
+                        buffers: &buffers,
+                    },
+                    primitive: wgpu::PrimitiveState {
+                        cull_mode: (!double_sided).then_some(wgpu::Face::Back),
+                        ..Default::default()
+                    },
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: DEPTH,
+                        depth_write_enabled: Some(!see_through),
+                        // In the picture depth is reversed, as for avatars.
+                        depth_compare: Some(match look {
+                            Some(_) => CompareFunction::GreaterEqual,
+                            None => CompareFunction::LessEqual,
+                        }),
+                        stencil: Default::default(),
+                        bias: Default::default(),
                     }),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: wgpu::MultisampleState { count: samples, ..Default::default() },
-                fragment: fragment.map(|entry| wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(entry),
-                    compilation_options: wgpu::PipelineCompilationOptions { constants, ..Default::default() },
-                    targets: if look.is_some() { &target } else { &[] },
-                }),
-                multiview_mask: None,
-                cache: None,
+                    multisample: wgpu::MultisampleState { count: samples, ..Default::default() },
+                    fragment: fragment.map(|entry| wgpu::FragmentState {
+                        module: &shader,
+                        entry_point: Some(entry),
+                        compilation_options: wgpu::PipelineCompilationOptions {
+                            constants,
+                            ..Default::default()
+                        },
+                        targets: if look.is_some() { &target } else { &[] },
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                })
             })
         };
         let surface =

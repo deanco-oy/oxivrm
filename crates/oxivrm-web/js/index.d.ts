@@ -21,6 +21,12 @@ export interface Options {
   wasm?: string | URL | ArrayBuffer | Uint8Array;
   /** Where `worker.js` is. By default next to this file. */
   worker?: string | URL;
+  /**
+   * What compresses images. By default the graphics card, if it can, which shows avatars sooner.
+   * In a test with a large avatar, the browser then held on to about 30 MB more of graphics memory.
+   * Web workers do without that, and take one to two seconds longer for such an avatar.
+   */
+  images?: "gpu" | "workers";
 }
 
 /** Prepares a canvas. Fails if the browser or the computer has no WebGPU. */

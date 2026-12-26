@@ -806,6 +806,43 @@ await test(
   (found) => assert.ok(found.back && found.devices === 2 && found.same < 30 && found.loaded && found.two > 200 && found.removed < 30),
 );
 
+// Last, because it makes viewers of its own, with other devices than the tests above use.
+await test(
+  "the graphics card or web workers prepare images",
+  async () => {
+    const { copyExternalImageToTexture } = GPUQueue.prototype;
+    let sent = 0;
+    GPUQueue.prototype.copyExternalImageToTexture = function (...settings) {
+      sent++;
+      return copyExternalImageToTexture.apply(this, settings);
+    };
+    // The software renderer claims to be a graphics card meanwhile.
+    const info = GPUAdapterInfo.prototype;
+    const honest = Object.getOwnPropertyDescriptor(info, "isFallbackAdapter");
+    Object.defineProperty(info, "isFallbackAdapter", { get: () => false, configurable: true });
+    const found = {};
+    for (const images of ["gpu", "workers", "mine"]) {
+      sent = 0;
+      try {
+        const other = await oxivrm.createViewer(document.createElement("canvas"), { images });
+        const avatar = await other.load("/avatar.vrm");
+        found[images] = [sent > 0, avatar.warnings.length];
+        other.free();
+      } catch (error) {
+        found[images] = error.message;
+      }
+    }
+    GPUQueue.prototype.copyExternalImageToTexture = copyExternalImageToTexture;
+    Object.defineProperty(info, "isFallbackAdapter", honest);
+    return found;
+  },
+  (found) => {
+    assert.equal(found.gpu[0], true);
+    assert.deepEqual(found.workers, [false, found.gpu[1]]);
+    assert.equal(found.mine, "mine cannot prepare images");
+  },
+);
+
 if (pictures) {
   for (const [name, url] of Object.entries(await page.evaluate(() => window.pictures ?? {}))) {
     writeFileSync(join(pictures, `${name}.png`), Buffer.from(url.split(",")[1], "base64"));

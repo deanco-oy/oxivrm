@@ -1,7 +1,7 @@
 // Opens avatars in dist/demo.html, in a real Chrome, and checks that they are drawn while the
 // page keeps moving and nothing leaves it. `node tests/browser.mjs [files ...] [--motion file]
-// [--pictures folder] [--phone]`. Without files it takes the sample avatars. With --phone, the
-// graphics card reads ASTC textures and no BC7, as in phones.
+// [--pictures folder] [--phone] [--software]`. Without files it takes the sample avatars. With --phone, the
+// graphics card reads ASTC textures and no BC7, as in phones. With --software there is none.
 // CHROME is the path of the browser. It draws with Chrome's software renderer, so times
 // say nothing about a graphics card.
 import assert from "node:assert/strict";
@@ -20,6 +20,8 @@ const pictures = option("--pictures");
 const motion = option("--motion");
 const phone = files.includes("--phone");
 if (phone) files.splice(files.indexOf("--phone"), 1);
+const software = files.includes("--software");
+if (software) files.splice(files.indexOf("--software"), 1);
 if (pictures) mkdirSync(pictures, { recursive: true });
 if (files.length === 0) {
   const samples = join(here, "../../../avatars");
@@ -61,14 +63,14 @@ for (const file of files) {
   page.on("console", (m) => ["error", "warning"].includes(m.type()) && problems.push(m.text()));
   page.on("pageerror", (e) => problems.push(e.message));
   page.on("request", (r) => /^(https?|wss?):/.test(r.url()) && problems.push(`asked for ${r.url()}`));
-  await page.addInitScript((phone) => {
+  await page.addInitScript(([phone, software]) => {
     const { values } = GPUSupportedFeatures.prototype;
     const hidden = "texture-compression-bc";
     if (phone) GPUSupportedFeatures.prototype.values = function () {
       return [...values.call(this)].filter((name) => name !== hidden).values();
     };
     // Software renderers get no compressed textures, so this one claims to be a graphics card.
-    Object.defineProperty(GPUAdapterInfo.prototype, "isFallbackAdapter", { get: () => false });
+    if (!software) Object.defineProperty(GPUAdapterInfo.prototype, "isFallbackAdapter", { get: () => false });
     window.formats = {};
     const { createTexture } = GPUDevice.prototype;
     GPUDevice.prototype.createTexture = function (settings) {
@@ -76,7 +78,13 @@ for (const file of files) {
       window.formats[kind] = (window.formats[kind] ?? 0) + 1;
       return createTexture.call(this, settings);
     };
-  }, phone);
+    window.bitmaps = 0;
+    const { copyExternalImageToTexture } = GPUQueue.prototype;
+    GPUQueue.prototype.copyExternalImageToTexture = function (...settings) {
+      window.bitmaps++;
+      return copyExternalImageToTexture.apply(this, settings);
+    };
+  }, [phone, software]);
   try {
     await page.goto(pathToFileURL(join(here, "../dist/demo.html")).href);
     await page.waitForFunction(() => "ready" in document.body.dataset, null, { timeout: 20000 });
@@ -118,7 +126,11 @@ for (const file of files) {
       if (files.length < 4) await page.screenshot({ path: join(pictures, `${name}-page.png`) });
     }
     assert.ok(changed > 100, `only ${changed} of ${pixels.length / 4} pixels changed: the avatar is missing`);
-    assert.ok(started.length > 0 || !hasImages(file), "no web worker prepared images");
+    if (hasImages(file)) {
+      const sent = await page.evaluate(() => window.bitmaps);
+      if (phone || software) assert.ok(started.length > 0, "no web worker prepared images");
+      else assert.ok(sent > 0, "the graphics card prepared no images");
+    }
     assert.deepEqual(problems, []);
     const { bc7 = 0, astc = 0 } = await page.evaluate(() => window.formats);
     assert.equal(phone ? bc7 : astc, 0, "the wrong kind of texture");

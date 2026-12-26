@@ -138,8 +138,12 @@ build stops if a library has a license that is not known to fit.
 - It needs WebGPU, which not every browser and computer has. `createViewer` fails without it, so show a message.
 - It was only tested in Chrome and Edge on computers. Phones, Firefox and Safari are not tested.
 - Serve the files with gzip or Brotli. The core shrinks to a third.
-- Web workers read the images, so that the page keeps moving. Pages that forbid workers still load avatars, but
-  stutter meanwhile. The policy of a page has to allow `'wasm-unsafe-eval'`.
+- The browser reads the images and the graphics card compresses them. On phones, web workers do it, so that the page
+  keeps moving. Pages that forbid workers still load avatars, but stutter meanwhile on phones. The policy of a page
+  has to allow `'wasm-unsafe-eval'`.
+- Compressing on the graphics card shows a large avatar one to two seconds sooner. In a test with one of 52 MB, Edge then
+  held on to about 30 MB more of graphics memory at medium quality, and 14 MB at high. If that memory matters more to
+  you, use `createViewer(canvas, { images: "workers" })`.
 - Browsers take the graphics card away at times, such as when its driver is updated or a phone runs out of memory.
   The viewer then loads all files again by itself, and avatars go on where they were. So keep files reachable at
   their addresses, or give their content to `load`, which remembers it.
