@@ -14,6 +14,25 @@ export { Avatar, Motion, Viewer };
 /** A URL, a file that someone picked or dropped, or the content of a file. */
 export type Source = string | URL | Blob | ArrayBuffer | Uint8Array;
 
+/**
+ * Why something failed: the `code` of an error.
+ *
+ * - "no-gpu": the browser has neither WebGPU nor WebGL 2, or no graphics card answers.
+ * - "not-found": a file cannot be loaded from its address, also one of this library.
+ * - "bad-file": it is not an avatar, animation, picture or sound that can be read.
+ * - "out-of-memory": the graphics card or the page has no room for it.
+ * - "gpu-lost": the graphics card was taken away too often, so the viewer gave up.
+ *
+ * Other errors come from wrong calls and have none. What was stopped with a `signal`, or by freeing
+ * the viewer, fails with an "AbortError" as usual.
+ */
+export type ErrorCode = "no-gpu" | "not-found" | "bad-file" | "out-of-memory" | "gpu-lost";
+
+/** The errors of `createViewer`, `load` and other functions that load something. */
+export interface CodedError extends Error {
+  code: ErrorCode;
+}
+
 export interface Options {
   /** Medium by default. Low suits phones and high suits large pictures. */
   quality?: "low" | "medium" | "high";
@@ -254,6 +273,18 @@ declare module "./oxivrm_core.js" {
     // #endif
     /** What it draws with. */
     readonly graphics: "webgpu" | "webgl";
+    /**
+     * Calls `listener` when the browser took the graphics card away, which `frame` notices, and when
+     * everything is back. Returns a function that stops it.
+     */
+    on(event: "lost" | "restored", listener: () => void): () => void;
+    /** Calls `listener` when that happened too often. Nothing is drawn anymore: make a new viewer. */
+    on(event: "gaveUp", listener: (error: CodedError) => void): () => void;
+    /**
+     * Gives all its memory back at once, also that of the graphics card. `run` stops, and what still
+     * loads fails with an "AbortError".
+     */
+    free(): void;
     /** Changes the light to a mood, or to one of your own, over `seconds`. */
     setLighting(light: Mood | Light, seconds?: number): void;
     // #if layers

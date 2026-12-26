@@ -833,6 +833,10 @@ await test(
     const back = await recovered(visible);
     const same = changes(before, look("reset"));
     viewer.setLayers();
+    const events = [];
+    for (const event of ["lost", "restored", "gaveUp"]) viewer.on(event, () => events.push(event));
+    const stopped = [];
+    viewer.on("lost", () => stopped.push("lost"))();
     // Also in the middle of loading.
     const loading = viewer.load("/avatar.vrm");
     await new Promise((resolve) => setTimeout(resolve, 60));
@@ -844,9 +848,13 @@ await test(
     const two = changes(before, look("reset-two"));
     viewer.remove(other);
     other.free();
-    return { back, devices: devices.size, same, loaded, two, removed: changes(before, look()) };
+    await recovered(() => events.length > 1);
+    return { back, events, stopped: stopped.length, devices: devices.size, same, loaded, two, removed: changes(before, look()) };
   },
-  (found) => assert.ok(found.back && found.devices === (webgl ? 0 : 2) && found.same < 30 && found.loaded && found.two > 200 && found.removed < 30),
+  (found) => {
+    assert.deepEqual([found.events, found.stopped], [["lost", "restored"], 0]);
+    assert.ok(found.back && found.devices === (webgl ? 0 : 2) && found.same < 30 && found.loaded && found.two > 200 && found.removed < 30);
+  },
 );
 
 // Last, because it makes viewers of its own, with other devices than the tests above use.
@@ -884,6 +892,72 @@ await test(
     assert.equal(found.gpu[0], !webgl);
     assert.deepEqual(found.workers, [false, found.gpu[1]]);
     assert.equal(found.mine, "mine cannot prepare images");
+  },
+);
+
+await test(
+  "errors have codes",
+  async () => {
+    const code = async (work) => {
+      try {
+        await work();
+      } catch (error) {
+        return [error.code, error instanceof Error, error.message.length > 10];
+      }
+    };
+    const { getContext } = HTMLCanvasElement.prototype;
+    HTMLCanvasElement.prototype.getContext = () => null;
+    const noGpu = await code(() => oxivrm.createViewer(document.createElement("canvas")));
+    HTMLCanvasElement.prototype.getContext = getContext;
+    return {
+      noGpu,
+      missing: await code(() => viewer.load("/nothing.vrm")),
+      unreachable: await code(() => viewer.load("http://localhost:9/a.vrm")),
+      avatar: await code(() => viewer.load(new Blob(["Hello"]))),
+      prop: await code(() => viewer.loadProp(new Blob(["Hello"]))),
+      motion: await code(() => oxivrm.loadMotion("/speech.wav")),
+      speech: await code(() => oxivrm.loadSpeech("/room.glb")),
+      picture: await code(() => viewer.setReflections("/room.glb")),
+      call: await code(() => viewer.setLighting("purple")),
+    };
+  },
+  ({ call, noGpu, missing, unreachable, ...files }) => {
+    assert.deepEqual(noGpu, ["no-gpu", true, true]);
+    for (const found of [missing, unreachable]) assert.deepEqual(found, ["not-found", true, true]);
+    for (const [name, found] of Object.entries(files)) assert.deepEqual(found, ["bad-file", true, true], name);
+    assert.deepEqual(call, [undefined, true, true]);
+    // The browser says so too when a file is missing.
+    problems.splice(0, problems.length, ...problems.filter((text) => !/Failed to load resource/.test(text)));
+  },
+);
+
+await test(
+  "a freed viewer gives everything back at once",
+  async () => {
+    const canvas = document.createElement("canvas");
+    const found = {};
+    for (const round of [1, 2]) {
+      // Other tests also use the newest device.
+      const other = await oxivrm.createViewer(canvas);
+      const gone = webgl ? undefined : window.device.lost;
+      const avatar = await other.load("/avatar.vrm");
+      let frames = 0;
+      other.run(canvas, () => frames++);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const loading = other.load("/avatar.vrm").catch((error) => error.name);
+      await new Promise((resolve) => setTimeout(resolve, round * 15));
+      other.free();
+      other.free();
+      const before = frames;
+      found[round] = [await loading, (await gone)?.reason, before > 0];
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      found[round].push(frames - before);
+      avatar.free();
+    }
+    return found;
+  },
+  (found) => {
+    for (const round of [1, 2]) assert.deepEqual(found[round], ["AbortError", webgl ? undefined : "destroyed", true, 0]);
   },
 );
 

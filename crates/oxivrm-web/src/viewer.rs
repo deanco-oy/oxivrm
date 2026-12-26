@@ -69,6 +69,13 @@ pub struct Gpu {
     _watch: Watch,
 }
 
+impl Drop for Gpu {
+    /// Otherwise the browser gives the memory back when it happens to clean up, which can take minutes.
+    fn drop(&mut self) {
+        self.device.destroy();
+    }
+}
+
 /// If both are built in, WebGL is there to be tried.
 const IS_WEBGL: bool = cfg!(feature = "webgl");
 const NAME: &str = if IS_WEBGL { "WebGL 2" } else { "WebGPU" };

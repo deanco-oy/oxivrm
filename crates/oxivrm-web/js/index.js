@@ -13,16 +13,51 @@ export let { Prop } = webgpu;
 export let { Speech } = webgpu;
 // #endif
 
+/** An error with one of the codes in index.d.ts, so that a page can react to it. */
+function failure(code, message, cause) {
+  const error = new Error(message, { cause });
+  error.code = code;
+  return error;
+}
+
+/** Loads something from an address. */
+async function request(address, signal) {
+  let response;
+  try {
+    response = await fetch(address, { signal });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    throw failure("not-found", `${address} cannot be reached: ${error.message}`, error);
+  }
+  if (!response.ok) throw failure("not-found", `${address} cannot be loaded: ${response.status}`);
+  return response;
+}
+
+const badFile = (error) => {
+  throw failure("bad-file", error.message, error);
+};
+
+/** Gives the errors of `work`, which reads a file, their code. */
+function reading(work) {
+  try {
+    return work();
+  } catch (error) {
+    badFile(error);
+  }
+}
+
 /** @type {Promise<WebAssembly.Module> | undefined} */
 let core;
 let workerUrl = new URL("./worker.js", import.meta.url);
 
 async function compile(source, signal) {
   if (source instanceof ArrayBuffer || ArrayBuffer.isView(source)) return WebAssembly.compile(source);
-  const response = await fetch(source, { signal });
-  if (!response.ok) throw new Error(`${response.url} cannot be loaded: ${response.status}`);
+  const response = await request(source, signal);
+  const type = response.headers.get("content-type");
+  // Development servers answer with their start page if there is no such file.
+  if (type?.startsWith("text/html")) throw failure("not-found", `there is a web page and no WebAssembly at ${source}`);
   // Servers that call it something else than application/wasm do not get streaming.
-  const streams = response.headers.get("content-type")?.startsWith("application/wasm");
+  const streams = type?.startsWith("application/wasm");
   return streams ? WebAssembly.compileStreaming(response) : WebAssembly.compile(await response.arrayBuffer());
 }
 
@@ -64,6 +99,7 @@ async function useWebgl() {
     if (layers) throw new Error("own layers need WebGPU, which this browser does not have");
   };
   // #endif
+  watchFree(other.Viewer);
   // What this file adds to the classes.
   for (const [from, to] of [[Viewer, other.Viewer], [Avatar, other.Avatar], [Motion, other.Motion]]) {
     for (const [name, value] of Object.entries(Object.getOwnPropertyDescriptors(from.prototype))) {
@@ -97,8 +133,33 @@ async function start(options) {
  */
 const viewers = new WeakMap();
 
+/** Tells the page. What goes wrong there must not disturb the viewer. */
+function tell(viewer, event, ...details) {
+  for (const listener of viewers.get(viewer).listeners[event]) queueMicrotask(() => listener(...details));
+}
+
+Viewer.prototype.on = function (event, listener) {
+  const all = viewers.get(this).listeners[event];
+  if (!all) throw new Error(`there is no event ${event}`);
+  all.add(listener);
+  return () => all.delete(listener);
+};
+
+/** Lets what still loads or draws notice that a viewer is gone. */
+function watchFree({ prototype }) {
+  const { free } = prototype;
+  prototype.free = prototype[Symbol.dispose ?? "free"] = function () {
+    const known = viewers.get(this);
+    if (known.isFreed) return;
+    known.isFreed = true;
+    free.call(this);
+  };
+}
+watchFree(Viewer);
+
 export async function createViewer(canvas, options = {}) {
-  const { images = "gpu" } = options;
+  const { images = "gpu", quality = "medium" } = options;
+  if (!["low", "medium", "high"].includes(quality)) throw new Error(`${quality} is not a quality`);
   if (images !== "gpu" && images !== "workers") throw new Error(`${images} cannot prepare images`);
   // #if webgl
   await start(options);
@@ -106,11 +167,18 @@ export async function createViewer(canvas, options = {}) {
     throw new Error(`this page already draws with ${isWebgl ? "WebGL" : "WebGPU"}`);
   }
   // #else
-  if (!navigator.gpu) throw new Error("this browser has no WebGPU");
+  if (!navigator.gpu) throw failure("no-gpu", "this browser has no WebGPU");
   await start(options);
   // #endif
-  const viewer = new Viewer(canvas, await Gpu.open(canvas, options.quality));
-  viewers.set(viewer, { canvas, quality: options.quality, images, sources: new Map(), resets: 0 });
+  let gpu;
+  try {
+    gpu = await Gpu.open(canvas, quality);
+  } catch (error) {
+    throw failure("no-gpu", error.message, error);
+  }
+  const viewer = new Viewer(canvas, gpu);
+  const listeners = { lost: new Set(), restored: new Set(), gaveUp: new Set() };
+  viewers.set(viewer, { canvas, quality, images, listeners, sources: new Map(), resets: 0 });
   makeAtOnce(viewer);
   return viewer;
 }
@@ -125,8 +193,7 @@ async function read(source, { progress, signal } = {}) {
     if (!progress && !signal) return new Uint8Array(await source.arrayBuffer());
     [stream, size] = [source.stream(), source.size];
   } else {
-    const response = await fetch(source, { signal });
-    if (!response.ok) throw new Error(`${source} cannot be loaded: ${response.status}`);
+    const response = await request(source, signal);
     // The length is that of the compressed file, if there is one.
     if (!response.headers.get("content-encoding")) size = Number(response.headers.get("content-length"));
     if (!progress || !size) return new Uint8Array(await response.arrayBuffer());
@@ -157,7 +224,7 @@ async function read(source, { progress, signal } = {}) {
 export async function loadMotion(source) {
   const bytes = await read(source);
   await start({});
-  return new Motion(bytes);
+  return reading(() => new Motion(bytes));
 }
 
 /** Lets the page react and draw. Unlike timers, this is not slowed down in hidden tabs. */
@@ -369,6 +436,8 @@ async function readAll(viewer, source, begin, options = {}) {
   return loading;
 }
 
+const GAVE_UP = "the graphics card was reset too often";
+
 /** Loads something and remembers where it came from, for when the graphics card is reset. */
 async function load(viewer, source, begin, options) {
   const known = viewers.get(viewer);
@@ -376,9 +445,23 @@ async function load(viewer, source, begin, options) {
   if (source instanceof ArrayBuffer || ArrayBuffer.isView(source)) source = new Blob([source]);
   for (;;) {
     await known.recovering;
-    if (known.gaveUp) throw new Error("the graphics card was reset too often");
+    if (known.isFreed) throw new DOMException("the viewer was freed meanwhile", "AbortError");
+    if (known.gaveUp) throw failure("gpu-lost", GAVE_UP);
     const { resets } = known;
-    const loading = await readAll(viewer, source, (bytes) => begin(bytes, true), options);
+    let loading;
+    try {
+      loading = await readAll(viewer, source, (bytes) => begin(bytes, true), options);
+    } catch (error) {
+      if (known.isFreed) continue;
+      if (error.code || error.name === "AbortError" || !viewer.lost) throw error;
+      // It failed because the graphics card is gone. The next try waits for it.
+      recover(viewer);
+      continue;
+    }
+    if (known.isFreed) {
+      loading.free();
+      continue;
+    }
     // What is ready belongs to a graphics card that is gone.
     if (viewer.lost || resets !== known.resets) {
       loading.free();
@@ -392,12 +475,12 @@ async function load(viewer, source, begin, options) {
 }
 
 Viewer.prototype.load = function (source, options = {}) {
-  return load(this, source, (bytes, first) => this.beginAvatar(bytes, first, options.touch === true), options);
+  return load(this, source, (bytes, first) => reading(() => this.beginAvatar(bytes, first, options.touch === true)), options);
 };
 // #if props
 
 Viewer.prototype.loadProp = function (source, options) {
-  return load(this, source, (bytes) => this.beginProp(bytes), options);
+  return load(this, source, (bytes) => reading(() => this.beginProp(bytes)), options);
 };
 
 Viewer.prototype.useLampsOf = function (prop, brightness) {
@@ -414,7 +497,7 @@ Viewer.prototype.setReflections = async function (source, { brightness = 1, turn
     this.setSurroundings(source ? brightness : undefined, turn, 0);
     return;
   }
-  const image = await createImageBitmap(new Blob([await read(source)]));
+  const image = await createImageBitmap(new Blob([await read(source)])).catch(badFile);
   // Reflections show no more than that.
   const [width, height] = [512, 256];
   const context = new OffscreenCanvas(width, height).getContext("2d");
@@ -445,6 +528,7 @@ async function contextIsBack(canvas) {
 function recover(viewer) {
   const known = viewers.get(viewer);
   known.recovering ??= (async () => {
+    tell(viewer, "lost");
     // Seconds. The browser may need a while until it has a graphics card again.
     for (const wait of [0, 1, 3, 10, 30]) {
       await new Promise((resolve) => setTimeout(resolve, wait * 1000));
@@ -452,25 +536,31 @@ function recover(viewer) {
         // #if webgl
         await contextIsBack(known.canvas);
         // #endif
-        viewer.replaceGpu(await Gpu.open(known.canvas, known.quality));
+        const gpu = await Gpu.open(known.canvas, known.quality);
+        if (known.isFreed) return gpu.free();
+        viewer.replaceGpu(gpu);
         makeAtOnce(viewer);
         known.resets++;
       } catch (error) {
+        if (known.isFreed) return;
         console.warn("oxivrm: the graphics card does not answer:", error);
         continue;
       }
       for (const [key, { source, begin }] of [...known.sources]) {
+        if (known.isFreed) return;
         if (viewer.lost) break;
         try {
           viewer.renew(key, await readAll(viewer, source, (bytes) => begin(bytes, false)));
         } catch (error) {
+          if (known.isFreed) return;
           console.warn("oxivrm: a file cannot be read again, so it stays invisible:", error);
         }
       }
-      if (!viewer.lost) return;
+      if (!viewer.lost) return tell(viewer, "restored");
     }
-    console.error("oxivrm: the graphics card was reset too often, so nothing is drawn anymore");
+    console.error(`oxivrm: ${GAVE_UP}, so nothing is drawn anymore`);
     known.gaveUp = true;
+    tell(viewer, "gaveUp", failure("gpu-lost", GAVE_UP));
   })().finally(() => (known.recovering = undefined));
   return known.recovering;
 }
@@ -488,6 +578,7 @@ Viewer.prototype.frame = function (seconds, afterAnimations) {
 Viewer.prototype.run = function (canvas, beforeFrame, afterAnimations) {
   let last;
   let request = requestAnimationFrame(function frame(now) {
+    if (viewers.get(this).isFreed) return;
     request = requestAnimationFrame(frame.bind(this));
     // A tab in the background gets no frames. Do not make up for minutes at once.
     const seconds = Math.min((now - (last ?? now)) / 1000, 0.1);
@@ -564,7 +655,7 @@ export async function loadSpeech(source) {
   await start({});
   // Lip sync works with 16,000 samples a second, and the browser converts them well.
   const context = new OfflineAudioContext(1, 1, 16000);
-  const sound = await context.decodeAudioData(bytes.slice().buffer);
+  const sound = await context.decodeAudioData(bytes.slice().buffer).catch(badFile);
   const speech = new Speech(sound.sampleRate);
   const channels = Array.from({ length: sound.numberOfChannels }, (_, i) => sound.getChannelData(i));
   const part = new Float32Array(sound.sampleRate);
