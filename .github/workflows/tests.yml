@@ -1,0 +1,111 @@
+# Every check that needs no graphics card. Mesa's llvmpipe and Chrome's SwiftShader draw instead.
+#
+# The sample avatars have licenses of their own. They are downloaded for each run, and never stored, cached or uploaded.
+name: Tests
+
+# For now, only by hand: "Actions", "Tests", "Run workflow". To run it for every change, use these lines instead:
+# on:
+#   push:
+#     branches: [main]
+#   pull_request:
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Smaller builds, which is enough here.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt --target wasm32-unknown-unknown
+          rustup default stable
+      - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+      - run: scripts/fetch-avatars.sh
+      - run: cargo fmt --check
+      - run: scripts/check-features.sh
+      - run: cargo doc --no-deps --workspace
+        env:
+          RUSTDOCFLAGS: -D warnings
+      - run: cargo test --workspace --no-fail-fast
+
+  bevy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers libx11-dev libxkbcommon-x11-0
+      - run: scripts/fetch-avatars.sh
+      - run: scripts/check-bevy.sh
+
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown && rustup default stable
+      - run: scripts/fetch-avatars.sh
+      - name: Install wasm-bindgen in the version of Cargo.lock
+        run: |
+          version=$(sed -n '/^name = "wasm-bindgen"$/{n;s/version = "\(.*\)"/\1/p}' Cargo.lock)
+          cargo install wasm-bindgen-cli --locked --version "$version"
+      - run: npm ci
+        working-directory: crates/oxivrm-web
+      - run: npm run build
+        working-directory: crates/oxivrm-web
+      - run: npm test
+        working-directory: crates/oxivrm-web
+
+  # The oldest versions of Rust that the crates promise to work with.
+  oldest-rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install 1.85 1.88 1.97.1 --profile minimal
+      - run: cargo +1.85 check -p oxivrm -p oxivrm-convert -p oxivrm-lipsync
+      - run: cargo +1.88 check -p oxivrm-wgpu -p oxivrm-doctor
+      - run: cargo +1.97.1 check
+        working-directory: crates/oxivrm-bevy
+
+  packages:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: scripts/package.sh
+
+  # Without pictures, as these machines have no graphics card. This shows at least that everything builds there.
+  # They cost more minutes while the repository is private, so they start once it is public.
+  other-systems:
+    if: ${{ !github.event.repository.private }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: scripts/fetch-avatars.sh
+      - run: cargo test -p oxivrm -p oxivrm-convert -p oxivrm-lipsync -p oxivrm-doctor --no-fail-fast
+      - run: cargo check -p oxivrm-wgpu --all-targets
