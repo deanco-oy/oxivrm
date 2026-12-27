@@ -1,5 +1,6 @@
 //! Pipelines, render targets and the order of passes.
 
+mod apart;
 mod host;
 mod lamps;
 mod layers;
@@ -8,13 +9,14 @@ mod lines;
 use std::sync::{Arc, OnceLock, PoisonError};
 
 use bytemuck::{Pod, Zeroable, bytes_of, cast_slice};
-use glam::{Mat4, Vec3, Vec4};
+use glam::{Mat4, Vec2, Vec3, Vec4};
 use oxivrm::Vrm;
 use wgpu::{
     BindGroupLayout, BindingResource, BindingType, BufferUsages, CompareFunction, LoadOp, RenderPipeline,
     ShaderStages, StoreOp, TextureFormat, TextureUsages, TextureView, util::DeviceExt,
 };
 
+pub use self::apart::Apart;
 use self::host::HostPipelines;
 pub use self::host::{HostCaster, HostPicture, HostShadow, HostView};
 pub use self::layers::{Layer, Place};
@@ -249,6 +251,12 @@ pub struct Renderer {
     no_lamps: TextureView,
     lamp_buffer: wgpu::Buffer,
     targets: Option<Targets>,
+    /// Whether [`Renderer::render_apart`] is what draws.
+    is_apart: bool,
+    /// Whether the last picture had no avatars in it.
+    shown_nobody: bool,
+    /// Whether the far shadow map shows everybody, and the matrix of the map that does.
+    shown_shadow: Option<(bool, Mat4)>,
     /// Made when [`GpuImages`](crate::GpuImages) first needs them.
     pub(crate) image_pipelines: Arc<OnceLock<ImagePipelines>>,
     /// Made when the first prop is.
@@ -762,6 +770,9 @@ impl Renderer {
             frame_layout,
             post_layout,
             targets: None,
+            is_apart: false,
+            shown_nobody: true,
+            shown_shadow: None,
             image_pipelines: Arc::default(),
             room_pipelines: OnceLock::new(),
             room: None,
@@ -774,8 +785,9 @@ impl Renderer {
     fn needed(&self, scene: &Scene, vrm: &Vrm) -> Vec<&Lazy<RenderPipeline>> {
         let (style, fine) = (&scene.style, self.quality != Quality::Low);
         let first = self.visible_first(style);
-        let mut needed = vec![&self.finish];
-        if scene.glow.strength > 0.0 && fine {
+        let mut needed = Vec::new();
+        needed.extend((!self.is_apart).then_some(&self.finish));
+        if scene.glow.strength > 0.0 && fine && !self.is_apart {
             needed.extend([&self.bright, &self.shrink, &self.grow]);
         }
         for material in vrm.materials.iter().map(Traits::of) {
@@ -783,7 +795,7 @@ impl Renderer {
             if !material.blend {
                 let early = [
                     (style.shadows && fine, &self.shadow),
-                    (has_rim(scene) && fine, &self.depth),
+                    (self.is_apart || has_rim(scene) && fine, &self.depth),
                     (first, &self.first[sided]),
                 ];
                 let early = early.into_iter().filter(|(wanted, _)| *wanted);
@@ -985,28 +997,29 @@ impl Renderer {
         avatars: &[&Avatar],
         props: &[&Model],
     ) {
-        self.render_all(device, queue, view, size, scene, avatars, props, None);
+        self.render_all(device, queue, Some(view), size, scene, avatars, props, None);
     }
 
+    /// Without a `view`, only the part that avatars cover is drawn, for [`Renderer::render_apart`].
     #[allow(clippy::too_many_arguments)]
     fn render_all(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        view: &TextureView,
-        size: (u32, u32),
+        view: Option<&TextureView>,
+        whole: (u32, u32),
         scene: &Scene,
         avatars: &[&Avatar],
         props: &[&Model],
         mut layers: Option<&mut dyn FnMut(&mut Layer)>,
-    ) {
-        let size = (size.0.max(1), size.1.max(1));
+    ) -> Option<apart::Cut> {
+        let whole = (whole.0.max(1), whole.1.max(1));
         let (style, lighting) = (&scene.style, &scene.lighting);
         let fine = self.quality != Quality::Low;
         let shadows = style.shadows && fine && !avatars.is_empty();
         let rim = fine && has_rim(scene);
-        let glow = scene.glow.strength > 0.0 && fine;
-        let has = (rim, glow);
+        let glow = scene.glow.strength > 0.0 && fine && view.is_some();
+        let has = (rim || view.is_none(), glow);
         if !props.is_empty() && self.room.is_none() {
             self.room = Some(Room::new(device, self.props(device), self.maps(), self.quality.shadow_size()));
             // They refer to its shadow map.
@@ -1014,7 +1027,23 @@ impl Renderer {
         }
         let bounds: Vec<Bounds> = avatars.iter().map(|a| a.bounds).collect();
         let light = shadows.then_some(lighting.direction);
-        let crowd = Crowd::new(avatars, &scene.camera, size, light, !props.is_empty(), scene.first_person);
+        // The engine may have a floor.
+        let floor = !props.is_empty() || view.is_none();
+        let crowd = Crowd::new(avatars, &scene.camera, whole, light, floor, scene.first_person);
+        self.shown_nobody = crowd.seen.is_empty();
+        let mut view_proj = scene.camera.view_projection(whole);
+        let cut = view.is_none().then(|| {
+            let seen: Vec<Bounds> = crowd.seen.iter().map(|s| s.avatar.reach).collect();
+            // Props can be anywhere.
+            match props {
+                [] => apart::Cut::around(&seen, view_proj, whole, self.targets.as_ref().map(|t| t.size)),
+                _ => apart::Cut { origin: (0, 0), size: whole },
+            }
+        });
+        let size = cut.map_or(whole, |cut| cut.size);
+        if let Some(cut) = cut {
+            view_proj = cut.matrix(whole) * view_proj;
+        }
         let closest = light.and_then(|light| crowd.closest(&bounds, &scene.camera, light));
         let mut rebind = std::mem::take(&mut self.new_surroundings);
         if closest.is_some() && self.far_map.is_none() {
@@ -1039,7 +1068,7 @@ impl Renderer {
             self.targets = None;
             self.targets = Some(self.make_targets(device, size, has));
         }
-        let Some(targets) = &self.targets else { return };
+        let Some(targets) = &self.targets else { return cut };
         let mut room = self.room.take();
 
         let group = closest.as_deref().unwrap_or(&bounds);
@@ -1061,7 +1090,7 @@ impl Renderer {
         if let Some(room) = &room {
             room.write(queue, &near, far_shadow.as_ref(), avatars, props, scene);
         }
-        let view_proj = scene.camera.view_projection(size);
+        self.shown_shadow = shadows.then(|| (far.is_some(), far.as_ref().unwrap_or(&near).view_proj));
         let rgb = |c: [f32; 3], w: f32| Vec4::new(c[0], c[1], c[2], w);
         let flag = |on: bool| if on { 1.0 } else { 0.0 };
         let covers = |view: Option<ShadowView>| {
@@ -1076,7 +1105,7 @@ impl Renderer {
             room_view_proj,
             room_shadow,
             surroundings: self.reflected(),
-            ..FrameUniform::new(scene, view_proj, size, near, shadow_size, (shadows, rim))
+            ..FrameUniform::new(scene, view_proj, whole, near, shadow_size, (shadows, rim))
         };
         self.write_lamps(queue, &lamps, &mut frame);
         if let Some(room) = room.as_mut().filter(|_| !lamps.is_empty()) {
@@ -1177,9 +1206,12 @@ impl Renderer {
                 fullscreen(&mut encoder, &levels[k], LoadOp::Load, &self.grow, source);
             }
         }
-        fullscreen(&mut encoder, view, clear, &self.finish, &targets.finish_group);
+        if let Some(view) = view {
+            fullscreen(&mut encoder, view, clear, &self.finish, &targets.finish_group);
+        }
         queue.submit([encoder.finish()]);
         self.room = room;
+        cut
     }
 
     /// How much to calm the shading on faces.

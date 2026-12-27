@@ -1,0 +1,98 @@
+# Avatars in a three.js scene
+
+`oxivrm/three` puts avatars into a scene of [three.js], next to everything else in it. It is an optional part of
+[oxivrm for web pages](README.md): pages that don't import it download nothing for it, and need no three.js.
+It is not an official three.js project.
+
+```js
+import * as THREE from "three";
+import { createAvatars } from "oxivrm/three";            // or dist/three.js
+import { loadMotion } from "oxivrm";
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });   // or a WebGPURenderer
+const avatars = await createAvatars(renderer, { quality: "medium" });
+scene.add(avatars);
+
+const avatar = await avatars.load("avatar.vrm", { touch: true });
+avatar.scene.position.set(1, 0, 0);                       // a THREE.Group: move, turn and scale it
+avatar.setAlive(true);
+avatar.play(await loadMotion("dance.vrma"));              // everything in the readme of oxivrm works
+
+renderer.setAnimationLoop(() => {
+  timer.update();                                         // a THREE.Timer
+  avatars.update(timer.getDelta(), camera);               // right before render
+  renderer.render(scene, camera);
+});
+
+raycaster.setFromCamera(pointer, camera);
+avatars.pick(raycaster)?.bone;                            // "head"
+
+avatars.remove(avatar);
+avatars.dispose();                                        // all of them; the renderer goes on
+```
+
+Without a tool that finds packages, the page needs an [import map] with `three`, and with `three/webgpu` and `three/tsl`
+for a `WebGPURenderer`.
+
+## How it works
+
+oxivrm draws with the graphics connection of three.js: with the WebGPU device of a `WebGPURenderer`, or in the WebGL 2
+context of a `WebGLRenderer`. Its picture and its depth are textures on the same graphics card, and three.js reads them
+there. **Nothing is copied**, and only the part of the picture that the avatars cover is drawn at all. A rectangle in the
+scene shows that part, pixel by pixel at the depth of the avatars. So things in front hide them, they hide things behind
+them, and glass, fog, tone mapping and effects after the scene treat them like other objects.
+
+A page downloads only what its renderer needs: 556 KB with a `WebGPURenderer`, and 1.1 MB with a `WebGLRenderer` or
+where there is no WebGPU.
+
+| From the scene | |
+| --- | --- |
+| Camera | perspective or orthographic, also with `setViewOffset` or another lens shift, logarithmic and reversed depth |
+| `DirectionalLight` | the brightest is the main light. Avatars shade themselves, and the scene if `castShadow` is on |
+| `AmbientLight`, `HemisphereLight` | yes, as if a hemisphere light always came from straight above |
+| `PointLight`, `SpotLight`, further directional lights | the four that are strongest at the avatars, without shadows in the scene |
+| Fog | yes |
+| Environment maps, `LightProbe`, `RectAreaLight` | no. `avatars.viewer.setReflections` takes a panorama for metal and leather |
+
+Avatars look like with other viewers for three.js: without a rim light, film colors or shadows of hair on the face.
+`avatars.viewer.setStyle` changes that.
+
+## Limits
+
+- Objects of three.js cast no shadows on avatars. Shadows of avatars need medium or high quality.
+- `avatars.update` takes one camera. Draw with a second one after another `update(0, other)`. WebXR doesn't work.
+- `update` draws in the size of the current render target, or of the canvas without one. Set the target first if it has
+  another size.
+- Avatars turn only around their vertical axis, and scale evenly.
+- Avatars that overlap other see-through things are sorted as one thing, by the middle of all avatars.
+- Things that avatars hold with `cup.hold` are drawn, but have no depth of their own and cast no shadows in the scene, and
+  oxivrm then draws the whole picture. Use an object of three.js instead, and move it after `update` with
+  `avatar.bonePosition` and `avatar.worldRotation`.
+- A page uses either WebGPU or WebGL for all of oxivrm. The first call decides, so call `createAvatars` before `loadMotion`.
+- When the browser takes the graphics card away, avatars come back together with a `WebGLRenderer`. A `WebGPURenderer` does
+  not recover by itself. Make a new one, and new avatars for it.
+
+## Versions of three.js
+
+| | Tested with | Fails with |
+| --- | --- | --- |
+| `WebGLRenderer` | 0.180, 0.183, 0.187, 0.188 | |
+| `WebGPURenderer` | 0.187, 0.188 | 0.186 and older |
+
+Most of it uses what the documentation of three.js describes: `ExternalTexture`, `resetState`, `initTexture`, node
+materials and `customDepthMaterial`. These parts are not documented, and may change in any version:
+
+- `renderer.backend.device` and `renderer.backend.gl`, the graphics connection of a `WebGPURenderer`
+- `renderer.backend.state.currentDrawbuffers`, kept over `resetState` where there is no WebGPU
+- `renderer.state.buffers.depth`, to switch a reversed depth buffer on again after `resetState`
+- `isDepthTexture` on an `ExternalTexture`
+
+`node tests/three.mjs` tries everything above with the installed version, and `THREE=folder` with another one.
+
+## Other libraries
+
+`createViewer(undefined, { share: { device } })`, or `{ share: { context, restore } }` with WebGL, gives a viewer without a
+canvas. Its `frameApart` returns the textures. `js/three.js` shows how to use them, and `dist/index.d.ts` describes them.
+
+[import map]: https://developer.mozilla.org/docs/Web/HTML/Reference/Elements/script/type/importmap
+[three.js]: https://threejs.org

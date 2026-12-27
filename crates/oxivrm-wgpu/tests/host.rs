@@ -271,6 +271,43 @@ fn looks_the_same_as_in_a_picture_of_our_own() {
 }
 
 #[test]
+fn textures_of_a_part_look_the_same_too() {
+    let Some(engine) = engine() else { return };
+    let (device, queue) = &engine.gpu;
+    let mut own = Renderer::new(device, queue, common::FORMAT, Quality::Medium);
+    let avatar = Avatar::new(device, queue, &own, &engine.gltf, &engine.vrm).unwrap();
+    // Next to the middle of a wide picture.
+    let whole = (640, 320);
+    let camera = Camera::look_at(Vec3::new(1.0, 1.0, 4.0), Vec3::new(0.6, 0.8, 0.0));
+    let scene = Scene { camera, ..plain_scene(Style::default()) };
+    let ours = common::picture(&engine.gpu, &mut own, whole, &scene, &[&avatar]);
+    let ours = ours.as_chunks::<4>().0;
+    let mut apart = Renderer::new(device, queue, common::FORMAT, Quality::Medium);
+    let seen = apart.render_apart(device, queue, whole, &scene, &[&avatar], &[]).unwrap();
+    assert!(!seen.is_empty && seen.size.0 < whole.0 / 2, "{:?}", seen.size);
+    let (map, matrix) = seen.shadow.unwrap();
+    assert!(map.texture().width() > 0 && matrix != Mat4::IDENTITY);
+
+    // The textures are only for reading in shaders.
+    let copy = engine.texture(seen.size, COLOR, 1);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    let blitter = wgpu::util::TextureBlitter::new(device, COLOR);
+    blitter.copy(device, &mut encoder, seen.color, &copy.create_view(&Default::default()));
+    let theirs: Vec<_> = engine.read::<8>(encoder, &copy, seen.size).into_iter().map(shown).collect();
+    let rows = ours.chunks(whole.0 as usize).skip(seen.origin.1 as usize).take(seen.size.1 as usize);
+    let (left, right) = (seen.origin.0 as usize, (seen.origin.0 + seen.size.0) as usize);
+    let part: Vec<[u8; 4]> = rows.flat_map(|row| &row[left..right]).copied().collect();
+    assert_eq!(covered(ours), covered(&part), "nothing is missing outside");
+    let wrong = differing(&part, &theirs, 2);
+    assert!(wrong <= 8, "{wrong} of {} pixels differ", covered(&theirs));
+
+    let away = Camera::look_at(Vec3::new(0.0, 1.0, 4.0), Vec3::new(0.0, 1.0, 9.0));
+    let scene = Scene { camera: away, ..scene };
+    let seen = apart.render_apart(device, queue, whole, &scene, &[&avatar], &[]).unwrap();
+    assert!(seen.is_empty && seen.shadow.is_some());
+}
+
+#[test]
 fn hides_behind_the_engines_objects_and_in_front_of_them() {
     let Some(engine) = engine() else { return };
     let scene = plain_scene(Style::default());

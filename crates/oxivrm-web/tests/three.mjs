@@ -1,0 +1,350 @@
+// Uses dist/three.js in real scenes of three.js in Chrome, with WebGLRenderer, with WebGPURenderer, and
+// with WebGPURenderer where there is no WebGPU. `node tests/three.mjs [--pictures folder] [webgl webgpu fallback]`.
+// THREE is the folder of another version of three.js.
+import assert from "node:assert/strict";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { chromium } from "playwright-core";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const at = process.argv.indexOf("--pictures");
+const pictures = at < 0 ? undefined : process.argv[at + 1];
+if (pictures) mkdirSync(pictures, { recursive: true });
+const all = ["webgl", "webgpu", "fallback"];
+const asked = all.filter((kind) => process.argv.includes(kind));
+
+const samples = join(here, "../../../avatars");
+const imports = { three: "/three/three.module.js", "three/webgpu": "/three/three.webgpu.js", "three/tsl": "/three/three.tsl.js" };
+const page = `<!doctype html><link rel="icon" href="data:,"><script type="importmap">${JSON.stringify({ imports })}</script>`;
+const folders = { dist: join(here, "../dist"), three: join(process.env.THREE ?? join(here, "../node_modules/three"), "build"), avatars: samples };
+const kinds = { js: "text/javascript", wasm: "application/wasm" };
+
+const args = ["--enable-unsafe-webgpu", "--use-webgpu-adapter=swiftshader", "--enable-features=Vulkan"];
+args.push("--use-angle=swiftshader", "--use-vulkan=swiftshader");
+const browser = await chromium.launch({ executablePath: process.env.CHROME ?? "/usr/bin/google-chrome", args });
+
+/** What every test of a page can use. */
+async function prepare(kind) {
+  const T = await import(kind === "webgl" ? "three" : "three/webgpu");
+  const { createAvatars } = await import("/dist/three.js");
+  const [W, H] = [320, 240];
+  const settings = { antialias: true };
+  const renderer = kind === "webgl" ? new T.WebGLRenderer(settings) : new T.WebGPURenderer({ ...settings, forceWebGL: kind === "fallback" });
+  renderer.setSize(W, H);
+  renderer.shadowMap.enabled = true;
+  document.body.append(renderer.domElement);
+  const scene = new T.Scene();
+  scene.background = new T.Color("#7788aa");
+  const camera = new T.PerspectiveCamera(30, W / H, 0.1, 50);
+  camera.position.set(0, 1, 5);
+  camera.lookAt(0, 0.8, 0);
+  const sun = new T.DirectionalLight("#fff", 2.5);
+  sun.position.set(2, 3, 2);
+  sun.castShadow = true;
+  Object.assign(sun.shadow.camera, { left: -2, right: 2, top: 2, bottom: -2 });
+  const sky = new T.HemisphereLight("#fff", "#ccc", 1);
+  const box = (size, at, color) => {
+    const mesh = new T.Mesh(new T.BoxGeometry(...size), new T.MeshStandardMaterial({ color }));
+    mesh.position.set(...at);
+    mesh.receiveShadow = true;
+    scene.add(mesh);
+    return mesh;
+  };
+  const floor = box([6, 0.1, 6], [0, -0.05, 0], "#886644");
+  scene.add(sun, sky);
+  if (renderer.init) await renderer.init();
+  renderer.render(scene, camera);
+  const avatars = await createAvatars(renderer, { quality: "medium" });
+  scene.add(avatars);
+  const small = new OffscreenCanvas(W, H).getContext("2d", { willReadFrequently: true });
+  const look = (name, seconds = 0) => {
+    avatars.update(seconds, camera);
+    renderer.render(scene, camera);
+    small.drawImage(renderer.domElement, 0, 0, W, H);
+    if (name) (window.pictures ??= {})[name] = renderer.domElement.toDataURL("image/png");
+    return small.getImageData(0, 0, W, H).data;
+  };
+  /** How many points of two pictures differ. */
+  const changes = (a, b) => {
+    let count = 0;
+    for (let i = 0; i < a.length; i += 4) count += Math.max(...[0, 1, 2].map((c) => Math.abs(a[i + c] - b[i + c]))) > 12;
+    return count;
+  };
+  /** The color where a point of the world is in a picture. */
+  const colorAt = (picture, ...point) => {
+    const { x, y } = new T.Vector3(...point).project(camera);
+    const i = (Math.floor((0.5 - y / 2) * H) * W + Math.floor((x / 2 + 0.5) * W)) * 4;
+    return [...picture.slice(i, i + 3)];
+  };
+  /** The columns and rows where two pictures differ first and last. */
+  const bounds = (a, b) => {
+    const found = [W, H, 0, 0];
+    for (let i = 0; i < a.length; i += 4) {
+      if (Math.max(...[0, 1, 2].map((c) => Math.abs(a[i + c] - b[i + c]))) <= 12) continue;
+      const [x, y] = [(i / 4) % W, Math.floor(i / 4 / W)];
+      [found[0], found[1], found[2], found[3]] = [Math.min(found[0], x), Math.min(found[1], y), Math.max(found[2], x), Math.max(found[3], y)];
+    }
+    return found;
+  };
+  Object.assign(window, { T, W, H, kind, renderer, scene, camera, sun, sky, box, floor, avatars, look, changes, colorAt, bounds });
+}
+
+const near = (one, other, by) => assert.ok(one.every((value, i) => Math.abs(value - other[i]) <= by), `${one} is not ${other}`);
+
+const tests = [
+  ["shows an avatar with a shadow", async () => {
+    window.empty = look();
+    window.avatar = await avatars.load("/avatars/sample-a.vrm", { touch: true });
+    for (let i = 0; i < 3; i++) look(undefined, 1 / 60);
+    const lit = look("avatar");
+    sun.castShadow = false;
+    const plain = look();
+    sun.castShadow = true;
+    window.usual = look();
+    return { avatar: changes(empty, plain), shadow: changes(lit, plain), same: changes(lit, usual), graphics: avatars.viewer.graphics };
+  }, ({ avatar, shadow, same, graphics }, kind) => {
+    assert.ok(avatar > 3000 && shadow > 200 && same < 20);
+    assert.equal(graphics, kind === "webgpu" ? "webgpu" : "webgl");
+  }],
+  ["hides behind things and hides them", () => {
+    const front = box([0.6, 0.1, 0.1], [0, 1, 0.5], "#ff0000");
+    const back = box([3, 0.1, 0.1], [0, 1.1, -0.5], "#0000ff");
+    const seen = look("depth");
+    const colors = { front: colorAt(seen, 0, 1, 0.55), body: colorAt(seen, 0, 1.1, -0.45), back: colorAt(seen, 1.2, 1.1, -0.45) };
+    scene.remove(front, back);
+    return colors;
+  }, ({ front, body, back }) => {
+    assert.ok(front[0] > 150 && front[1] < 60 && front[2] < 60);
+    assert.ok(back[2] > 100 && back[0] < 60);
+    assert.ok(Math.min(...body) > 60);
+  }],
+  ["follows its place, turned, larger and inside of something else", () => {
+    const { scene: place } = avatar;
+    const parent = new T.Group();
+    avatars.add(parent);
+    sun.castShadow = false;
+    const none = (avatars.visible = false, look());
+    avatars.visible = true;
+    const before = bounds(look(), none);
+    parent.position.x = -0.6;
+    parent.add(place);
+    place.position.set(0, 0, -1);
+    place.rotation.y = Math.PI / 2;
+    place.scale.setScalar(1.2);
+    const after = bounds(look("moved"), none);
+    const [, y, , w] = avatar.worldRotation("hips");
+    const foot = new T.Vector3(-0.6, 0, -1).project(camera);
+    avatars.add(place);
+    place.position.set(0, 0, 0);
+    place.rotation.y = 0;
+    place.scale.setScalar(1);
+    const again = bounds(look(), none);
+    sun.castShadow = true;
+    return { before, after, again, turned: 2 * Math.atan2(y, w), foot: [(foot.x / 2 + 0.5) * W, (0.5 - foot.y / 2) * H] };
+  }, ({ before, after, again, turned, foot }) => {
+    near(before, again, 2);
+    near([turned], [Math.PI / 2], 0.2);
+    // It stands sideways, so nothing but its feet has to be exactly there.
+    assert.ok(after[0] < foot[0] && after[2] > foot[0]);
+    assert.ok(Math.abs(after[3] - foot[1]) < 9, `${after[3]} is not ${foot[1]}`);
+  }],
+  ["fits every camera", () => {
+    const found = {};
+    const cube = new T.Mesh(new T.BoxGeometry(0.3, 0.3, 0.3), new T.MeshBasicMaterial({ color: "#ff00ff" }));
+    // Between the feet and in front, so it covers them only if both are drawn alike.
+    cube.position.set(0, 0.1, 0.3);
+    scene.add(cube);
+    const usualCamera = camera;
+    const flat = new T.OrthographicCamera(-1.6, 1.6, 1.2, -1.2, 0.1, 50);
+    flat.position.set(1, 1.5, 4);
+    flat.lookAt(0, 0.8, 0);
+    const shifted = camera.clone();
+    shifted.setViewOffset(W, H, 40, 30, W, H);
+    for (const [name, other] of [["flat", flat], ["shifted", shifted]]) {
+      window.camera = other;
+      avatars.update(0, other);
+      renderer.render(scene, other);
+      const canvas = new OffscreenCanvas(W, H).getContext("2d", { willReadFrequently: true });
+      canvas.drawImage(renderer.domElement, 0, 0, W, H);
+      const head = new T.Vector3(...avatar.bonePosition("head")).add(new T.Vector3(0, 0.08, 0)).project(other);
+      found[name] = [...canvas.getImageData((head.x / 2 + 0.5) * W, (0.5 - head.y / 2) * H, 1, 1).data.slice(0, 3)];
+      const middle = cube.position.clone().project(other);
+      found[`${name} cube`] = [...canvas.getImageData((middle.x / 2 + 0.5) * W, (0.5 - middle.y / 2) * H, 1, 1).data.slice(0, 3)];
+    }
+    window.camera = usualCamera;
+    scene.remove(cube);
+    found.background = colorAt(empty, 0, 2.2, 0);
+    return found;
+  }, ({ background, ...found }) => {
+    for (const name of ["flat", "shifted"]) {
+      assert.ok(Math.max(...found[name].map((value, i) => Math.abs(value - background[i]))) > 25, `no head in ${name}`);
+      near(found[`${name} cube`], [255, 0, 255], 8);
+    }
+  }],
+  ["takes lamps", () => {
+    const [bright, dim] = [sun.intensity, sky.intensity];
+    [sun.intensity, sky.intensity] = [0, 0];
+    const dark = colorAt(look(), 0, 1.1, 0.1);
+    const lamp = new T.PointLight("#ff0000", 12);
+    lamp.position.set(0, 1.4, 2);
+    const spot = new T.SpotLight("#0000ff", 40, 0, 0.5);
+    spot.position.set(0, 1.2, 3);
+    spot.target.position.set(0, 1.2, 0);
+    scene.add(lamp);
+    // It looks for new lights twice a second.
+    const red = colorAt((look(undefined, 0.6), look("lamp")), 0, 1.1, 0.1);
+    scene.remove(lamp);
+    scene.add(spot, spot.target);
+    const blue = colorAt((look(undefined, 0.6), look()), 0, 1.1, 0.1);
+    scene.remove(spot, spot.target);
+    [sun.intensity, sky.intensity] = [bright, dim];
+    look(undefined, 0.6);
+    return { dark, red, blue };
+  }, ({ dark, red, blue }) => {
+    assert.ok(Math.max(...dark) < 20);
+    assert.ok(red[0] > 80 && red[2] < 30 && blue[2] > 80 && blue[0] < 30);
+  }],
+  ["shows two avatars, and finds the one that a ray hits", async () => {
+    const other = await avatars.load("/avatars/sample-c.vrm", { touch: true });
+    other.scene.position.set(0.9, 0, 0.5);
+    look();
+    const two = look("two");
+    const ray = new T.Raycaster();
+    const hits = [[0, 1.1, 0], [0.9, 0.9, 0.5], [-1, 1, 0]].map((point) => {
+      const { x, y } = new T.Vector3(...point).project(camera);
+      ray.setFromCamera(new T.Vector2(x, y), camera);
+      const hit = avatars.pick(ray);
+      return hit && [hit.avatar === other ? "other" : "first", hit.bone, hit.distance > 3 && hit.distance < 6];
+    });
+    avatars.remove(other);
+    // A WebGPURenderer draws shadows once per animation frame.
+    await new Promise(requestAnimationFrame);
+    window.usual = look();
+    return { added: changes(two, usual), hits };
+  }, ({ added, hits }) => {
+    assert.ok(added > 1000);
+    assert.deepEqual(hits.map((hit) => hit?.[0]), ["first", "other", undefined]);
+    assert.ok(hits[0][1] && hits[0][2] && hits[1][2]);
+  }],
+  ["puts shadows where the light leaves them", async () => {
+    const other = await avatars.load("/avatars/sample-c.vrm");
+    avatar.scene.position.set(-0.2, 0, 0.6);
+    other.scene.position.set(1.3, 0, -0.4);
+    await new Promise(requestAnimationFrame);
+    look();
+    camera.position.set(0, 5, 3);
+    camera.lookAt(0, 0, -0.3);
+    camera.updateMatrixWorld();
+    const seen = look("shadows");
+    /** The brightness of the floor where the shadow of a bone has to be, and without one. */
+    const dark = [avatar, other].map((one) => ["head", "chest", "leftLowerLeg"].map((bone) => {
+      const [x, y, z] = one.bonePosition(bone);
+      return colorAt(seen, x - (y * 2) / 3, 0, z - (y * 2) / 3)[0];
+    }));
+    const lit = colorAt(seen, 0.4, 0, 1)[0];
+    avatars.remove(other);
+    avatar.scene.position.set(0, 0, 0);
+    camera.position.set(0, 1, 5);
+    camera.lookAt(0, 0.8, 0);
+    await new Promise(requestAnimationFrame);
+    look();
+    return { dark, lit };
+  }, ({ dark, lit }) => assert.ok(dark.flat().every((value) => value < lit * 0.75))],
+  ["draws into a render target and into another size", async () => {
+    const target = new T.WebGLRenderTarget ? new T.WebGLRenderTarget(160, 120, { samples: 4 }) : new T.RenderTarget(160, 120, { samples: 4 });
+    renderer.setRenderTarget(target);
+    avatars.update(0, camera);
+    const kept = renderer.getRenderTarget() === target;
+    renderer.render(scene, camera);
+    renderer.setRenderTarget(null);
+    const screen = new T.Mesh(new T.PlaneGeometry(1.2, 0.9), new T.MeshBasicMaterial({ map: target.texture }));
+    screen.position.set(-1, 1.3, 0.5);
+    scene.add(screen);
+    const { x, y } = new T.Vector3(...avatar.bonePosition("head")).project(camera);
+    // A WebGPURenderer has the first row of its targets at the top.
+    const up = kind === "webgl" ? 1 : -1;
+    const head = colorAt(look("target"), -1 + x * 0.6, 1.3 + (y + 0.05) * 0.45 * up, 0.5);
+    scene.remove(screen);
+    renderer.setSize(500, 200);
+    camera.aspect = 2.5;
+    camera.updateProjectionMatrix();
+    look("wide");
+    renderer.setSize(W, H);
+    camera.aspect = W / H;
+    camera.updateProjectionMatrix();
+    return { kept, head, same: changes(look(), usual) };
+  }, ({ kept, head, same }) => assert.ok(kept && head[0] > 180 && same < 30)],
+  ["disappears in fog", () => {
+    const usualBackground = scene.background;
+    scene.background = new T.Color("#ffffff");
+    scene.fog = new T.Fog("#ffffff", 1, 3);
+    const seen = colorAt(look("fog"), 0, 1.1, 0.1);
+    scene.fog = null;
+    scene.background = usualBackground;
+    return { seen, same: changes(look(), usual) };
+  }, ({ seen, same }) => assert.ok(Math.min(...seen) > 250 && same < 30)],
+  ["comes back when the graphics card was taken away", async () => {
+    const events = [];
+    for (const event of ["lost", "restored"]) avatars.viewer.on(event, () => events.push(event));
+    if (kind === "webgpu") return { events, skipped: "three.js cannot go on with a new device" };
+    const lose = renderer.getContext?.().getExtension("WEBGL_lose_context") ?? renderer.backend.gl.getExtension("WEBGL_lose_context");
+    if (kind === "fallback") return { events, skipped: "three.js does not go on without WebGPU either" };
+    lose.loseContext();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    look();
+    lose.restoreContext();
+    for (let i = 0; i < 200 && events.length < 2; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      look();
+    }
+    look();
+    return { events, same: changes(look("back"), usual) };
+  }, ({ events, same, skipped }) => skipped || (assert.deepEqual(events, ["lost", "restored"]), assert.ok(same < 30))],
+  ["leaves three.js as it was", () => {
+    avatars.dispose();
+    renderer.render(scene, camera);
+    const canvas = new OffscreenCanvas(W, H).getContext("2d", { willReadFrequently: true });
+    canvas.drawImage(renderer.domElement, 0, 0, W, H);
+    return changes(canvas.getImageData(0, 0, W, H).data, empty);
+  }, (same) => assert.ok(same < 20)],
+];
+
+let failed = 0;
+await Promise.all((asked.length ? asked : all).map(async (kind) => {
+  const tab = await browser.newPage();
+  const problems = [];
+  // Also from three.js itself, and when a card is taken away.
+  const harmless = /GPU stall due to ReadPixels|context lost|CONTEXT_LOST|Context Restored|delete\w*: object does not belong to this context/i;
+  tab.on("console", (m) => ["error", "warning"].includes(m.type()) && !harmless.test(m.text()) && problems.push(m.text().slice(0, 600)));
+  tab.on("pageerror", (e) => problems.push(e.message));
+  await tab.route("**", (route) => {
+    const [, folder, ...rest] = new URL(route.request().url()).pathname.split("/");
+    if (!folder) return route.fulfill({ contentType: "text/html", body: page });
+    const file = rest.join("/");
+    if (!folders[folder]) return route.fulfill({ status: 404 });
+    route.fulfill({ contentType: kinds[file.split(".").pop()] ?? "model/gltf-binary", body: readFileSync(join(folders[folder], file)) });
+  });
+  await tab.goto("http://localhost/");
+  await tab.evaluate(prepare, kind);
+  for (const [name, inPage, check] of tests) {
+    let found;
+    try {
+      found = await tab.evaluate(inPage);
+      check(found, kind);
+      assert.deepEqual(problems, []);
+      console.log(`ok     ${kind}: ${name}: ${JSON.stringify(found)}`);
+    } catch (error) {
+      failed++;
+      console.log(`FAILED ${kind}: ${name}: ${JSON.stringify(found)}\n${error.message}\n${problems.join("\n")}`);
+    }
+    problems.length = 0;
+  }
+  if (pictures) {
+    for (const [name, data] of Object.entries(await tab.evaluate(() => window.pictures))) {
+      writeFileSync(join(pictures, `${kind}-${name}.png`), Buffer.from(data.split(",")[1], "base64"));
+    }
+  }
+}));
+await browser.close();
+process.exit(failed ? 1 : 0);

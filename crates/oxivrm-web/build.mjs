@@ -3,7 +3,7 @@
 // Cargo.lock, and `npm install`. `--features=props,limbs` builds only those features of Cargo.toml,
 // and `--features=` none of them.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -52,7 +52,9 @@ if (included.includes("webgl")) {
   compile(folders[1], [...parts.filter((name) => name !== "layers"), "webgl"]);
 }
 
-for (const file of ["index.js", "index.d.ts"]) {
+const adapter = included.includes("share") ? ["three.js", "three-nodes.js"] : [];
+if (adapter.length) cpSync(join(here, "js/three-nodes.js"), join(dist, "three-nodes.js"));
+for (const file of ["index.js", "index.d.ts", ...(adapter.length ? ["three.js", "three.d.ts"] : [])]) {
   writeFileSync(join(dist, file), choose(readFileSync(join(here, "js", file), "utf8"), included, everything));
 }
 for (const folder of folders) writeFileSync(join(folder, "image.js"), readFileSync(join(here, "js/image.js")));
@@ -86,13 +88,13 @@ writeFileSync(join(dist, "demo.html"), page.replace(/<!--([A-Z_]+)-->/g, (_, nam
 
 // The comments are in the .d.ts files too.
 const own = ["oxivrm_core.js", "image.js"];
-for (const file of ["index.js", ...own, ...(folders[1] ? own.map((file) => `webgl/${file}`) : [])]) {
+for (const file of ["index.js", ...adapter, ...own, ...(folders[1] ? own.map((file) => `webgl/${file}`) : [])]) {
   const { code } = transformSync(readFileSync(join(dist, file), "utf8"), { minify: true, format: "esm" });
   writeFileSync(join(dist, file), code);
 }
 
 const files = ["oxivrm_core_bg.wasm", ...own, "worker.js"];
-for (const file of ["index.js", ...files, ...(folders[1] ? files.map((file) => `webgl/${file}`) : [])]) {
+for (const file of ["index.js", ...adapter, ...files, ...(folders[1] ? files.map((file) => `webgl/${file}`) : [])]) {
   const bytes = readFileSync(join(dist, file));
   const kb = (size) => `${(size / 1000).toFixed(0)} KB`;
   console.log(`${file}: ${kb(bytes.length)}, gzip ${kb(gzipSync(bytes).length)}, brotli ${kb(brotliCompressSync(bytes).length)}`);

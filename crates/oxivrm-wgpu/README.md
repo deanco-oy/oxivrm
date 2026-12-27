@@ -116,6 +116,10 @@ With `Background::Transparent` the picture has premultiplied alpha. The window h
 avatars hide and shade each other. It needs no picture of its own, which saves about 70 MB at 1000x1200.
 [oxivrm-bevy] does this for Bevy, and [tests/host.rs] shows the steps.
 
+An engine that uses something else than wgpu, but shares its device, can take textures instead. `Renderer::render_apart`
+draws only the part of the picture that the avatars cover, and gives its colors, its depth, and what the main light sees, from
+which the engine can make their shadow. Web pages put avatars into other 3D scenes this way.
+
 ## Browsers without WebGPU
 
 With the feature `webgl`, which is off by default, avatars also draw with WebGL 2. Use `wgpu::Backends::GL` and

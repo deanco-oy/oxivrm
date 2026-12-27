@@ -55,7 +55,47 @@ export interface Options {
   /** Where the files for browsers without WebGPU are. By default in the folder `webgl`. */
   webgl?: { wasm?: string | URL | ArrayBuffer | Uint8Array; worker?: string | URL };
   // #endif
+  // #if share
+  /** Draws with the graphics connection of another library, for `Viewer.frameApart`. */
+  share?: Share;
+  // #endif
 }
+// #if share
+
+/**
+ * Either the WebGPU device of another library, or its WebGL 2 context. The core changes the settings of
+ * a context, so `restore` has to tell the other library that it can't rely on those it knows.
+ */
+export type Share = { device: GPUDevice } | { context: WebGL2RenderingContext; restore(): void };
+
+/** The camera of another library. */
+export interface View {
+  /** The size of the whole picture in pixels. */
+  width: number;
+  height: number;
+  /** From the world to the camera, which looks along its -Z axis. All matrices go column by column. */
+  view: ArrayLike<number>;
+  /** From the camera to the picture. Its depth does not matter. */
+  projection: ArrayLike<number>;
+  /** The closest distance that is drawn. */
+  near: number;
+}
+
+/** Avatars without a canvas. The textures are the core's own: read them before the next frame. */
+export interface Apart {
+  /** Linear colors, multiplied with their alpha, in `rgba16float`. */
+  color: GPUTexture | WebGLTexture;
+  /** In `depth32float`: `near` divided by the distance, and 0 where nothing is. */
+  depth: GPUTexture | WebGLTexture;
+  /** The part of the picture that the textures cover, in pixels from its top left corner. */
+  origin: [number, number];
+  size: [number, number];
+  /** Whether no avatar is in sight. */
+  isEmpty: boolean;
+  /** What the main light sees, if avatars cast shadows. */
+  shadow?: { depth: GPUTexture | WebGLTexture; size: number; matrix: Float32Array };
+}
+// #endif
 
 // #if webgl
 /** Prepares a canvas. Fails if the browser or the computer has neither WebGPU nor WebGL 2. */
@@ -63,6 +103,10 @@ export interface Options {
 /** Prepares a canvas. Fails if the browser or the computer has no WebGPU. */
 // #endif
 export function createViewer(canvas: HTMLCanvasElement, options?: Options): Promise<Viewer>;
+// #if share
+/** Draws for another library, which gets the pictures from `frameApart`. */
+export function createViewer(canvas: undefined, options: Options & { share: Share }): Promise<Viewer>;
+// #endif
 
 /** Reads an animation: VRMA, FBX, BVH, glTF or VMD. */
 export function loadMotion(source: Source): Promise<Motion>;
@@ -331,6 +375,14 @@ declare module "./oxivrm_core.js" {
      * There, `Avatar.boneRotation` tells what they did, and `Avatar.adjustBone` changes it.
      */
     frame(seconds: number, afterAnimations?: (seconds: number) => void): void;
+    // #if share
+    /** Like `frame` for viewers with `share`. Returns textures, or nothing without a graphics card. */
+    frameApart(seconds: number, view: View, afterAnimations?: (seconds: number) => void): Apart | undefined;
+    // #if touch
+    /** Like `pick`, along a ray in the world. */
+    pickRay(avatar: Avatar, origin: Point, direction: Point): Picked | undefined;
+    // #endif
+    // #endif
     /**
      * Draws the canvas in every animation frame, in the size it has on the page.
      * Returns a function that stops it. For `afterAnimations`, see `frame`.

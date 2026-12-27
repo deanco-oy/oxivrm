@@ -7,6 +7,8 @@ use std::{
     },
 };
 
+#[cfg(feature = "share")]
+use oxivrm::glam::Vec2;
 use oxivrm::{Vrm, glam::Vec3};
 use oxivrm_wgpu::{Background, Camera, Glow, Lighting, Quality, Renderer, Scene, Style, Surroundings, wgpu};
 use wasm_bindgen::prelude::*;
@@ -29,7 +31,8 @@ use crate::{
 /// Draws avatars into a canvas.
 #[wasm_bindgen]
 pub struct Viewer {
-    canvas: HtmlCanvasElement,
+    /// `None` for drawing into the scene of another library.
+    canvas: Option<HtmlCanvasElement>,
     gpu: Gpu,
     scene: Scene,
     /// The camera for when the picture is not from an avatar's eyes.
@@ -61,20 +64,23 @@ pub struct Gpu {
     pub(crate) queue: wgpu::Queue,
     /// Whether it is more than a program that does its work.
     pub(crate) is_real: bool,
-    surface: wgpu::Surface<'static>,
-    config: wgpu::SurfaceConfiguration,
+    /// What shows pictures in the canvas, if there is one of our own.
+    window: Option<(wgpu::Surface<'static>, wgpu::SurfaceConfiguration)>,
     renderer: Renderer,
     lost: Arc<AtomicBool>,
     /// How often there was not enough memory for something.
     shortages: Arc<AtomicU32>,
     #[cfg(feature = "webgl")]
-    _watch: Watch,
+    _watch: Option<Watch>,
 }
 
 impl Drop for Gpu {
     /// Otherwise the browser gives the memory back when it happens to clean up, which can take minutes.
+    /// But others may go on with a device that they share.
     fn drop(&mut self) {
-        self.device.destroy();
+        if self.window.is_some() {
+            self.device.destroy();
+        }
     }
 }
 
@@ -114,8 +120,13 @@ impl Drop for Watch {
 
 #[wasm_bindgen]
 impl Gpu {
-    /// Fails if the browser or the computer cannot draw this way.
-    pub async fn open(canvas: HtmlCanvasElement, quality: Option<String>) -> Result<Gpu, JsError> {
+    /// Fails if the browser or the computer cannot draw this way. With `shares`, the canvas is that of
+    /// another library, or there is none, and nothing appears in it.
+    pub async fn open(
+        canvas: Option<HtmlCanvasElement>,
+        quality: Option<String>,
+        shares: bool,
+    ) -> Result<Gpu, JsError> {
         let quality = match quality.as_deref() {
             None | Some("medium") => Quality::Medium,
             Some("low") => Quality::Low,
@@ -126,9 +137,11 @@ impl Gpu {
             backends: if IS_WEBGL { wgpu::Backends::GL } else { wgpu::Backends::BROWSER_WEBGPU },
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
-        let surface = instance.create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone())).map_err(error)?;
+        // WebGL only knows graphics cards by their canvas.
+        let surface = canvas.clone().filter(|_| IS_WEBGL || !shares).map(wgpu::SurfaceTarget::Canvas);
+        let surface = surface.map(|target| instance.create_surface(target)).transpose().map_err(error)?;
         let options =
-            wgpu::RequestAdapterOptions { compatible_surface: Some(&surface), ..Default::default() };
+            wgpu::RequestAdapterOptions { compatible_surface: surface.as_ref(), ..Default::default() };
         let adapter = instance.request_adapter(&options).await;
         let adapter = adapter.map_err(|_| error(format!("this browser or computer has no {NAME}")))?;
         let device = oxivrm_wgpu::device_descriptor(&adapter);
@@ -142,7 +155,7 @@ impl Gpu {
         });
         let shortages = Arc::new(AtomicU32::new(0));
         // Without this, wgpu crashes with WebGL. With WebGPU the browser reports them all by itself.
-        device.on_uncaptured_error(Arc::new({
+        let on_error: Arc<dyn wgpu::UncapturedErrorHandler> = Arc::new({
             let shortages = shortages.clone();
             move |error: wgpu::Error| {
                 if matches!(error, wgpu::Error::OutOfMemory { .. }) {
@@ -152,22 +165,37 @@ impl Gpu {
                     web_sys::console::error_1(&format!("oxivrm: {error}").into());
                 }
             }
-        }));
-        let (width, height) = size_of(&canvas, &device);
-        let config = surface.get_default_config(&adapter, width, height);
-        let mut config = config.ok_or_else(|| error("the GPU cannot draw to this canvas"))?;
-        if !IS_WEBGL {
-            config.alpha_mode = wgpu::CompositeAlphaMode::PreMultiplied;
+        });
+        // A device has a single place for this. With WebGPU, that of a shared one is the other library's.
+        if IS_WEBGL || !shares {
+            device.on_uncaptured_error(on_error);
         }
-        let renderer = Renderer::new(&device, &queue, config.format, quality);
+        let window = match (&canvas, surface) {
+            (Some(canvas), Some(surface)) if !shares => {
+                let (width, height) = size_of(canvas, &device);
+                let config = surface.get_default_config(&adapter, width, height);
+                let mut config = config.ok_or_else(|| error("the GPU cannot draw to this canvas"))?;
+                if !IS_WEBGL {
+                    config.alpha_mode = wgpu::CompositeAlphaMode::PreMultiplied;
+                }
+                Some((surface, config))
+            }
+            _ => None,
+        };
+        let format = window.as_ref().map_or(wgpu::TextureFormat::Rgba8Unorm, |(_, config)| config.format);
+        #[cfg_attr(not(feature = "share"), allow(unused_mut))]
+        let mut renderer = Renderer::new(&device, &queue, format, quality);
+        #[cfg(feature = "share")]
+        if shares {
+            renderer.prepare_apart();
+        }
         #[cfg(feature = "webgl")]
-        let watch = Watch::new(canvas, lost.clone());
+        let watch = canvas.map(|canvas| Watch::new(canvas, lost.clone()));
         Ok(Self {
             device,
             queue,
             is_real,
-            surface,
-            config,
+            window,
             renderer,
             lost,
             shortages,
@@ -186,6 +214,14 @@ fn size_of(canvas: &HtmlCanvasElement, device: &wgpu::Device) -> (u32, u32) {
     }
     let fit = |side: u32| ((u64::from(side) * u64::from(most) / u64::from(longest)) as u32).max(1);
     (fit(width), fit(height))
+}
+
+impl Gpu {
+    fn show(&self) {
+        if let Some((surface, config)) = &self.window {
+            surface.configure(&self.device, config);
+        }
+    }
 }
 
 /// What shiny things reflect.
@@ -226,8 +262,8 @@ struct Fade {
 impl Viewer {
     /// `Gpu.open` makes the second one.
     #[wasm_bindgen(constructor, skip_typescript)]
-    pub fn new(canvas: HtmlCanvasElement, gpu: Gpu) -> Self {
-        gpu.surface.configure(&gpu.device, &gpu.config);
+    pub fn new(canvas: Option<HtmlCanvasElement>, gpu: Gpu) -> Self {
+        gpu.show();
         Self {
             canvas,
             gpu,
@@ -282,7 +318,7 @@ impl Viewer {
     /// stays invisible until `renew` gets its file again.
     #[wasm_bindgen(js_name = replaceGpu, skip_typescript)]
     pub fn replace_gpu(&mut self, gpu: Gpu) {
-        gpu.surface.configure(&gpu.device, &gpu.config);
+        gpu.show();
         self.gpu = gpu;
         let surroundings = self.reflections.as_ref().and_then(|r| r.on(&self.gpu));
         self.gpu.renderer.set_surroundings(surroundings);
@@ -433,20 +469,19 @@ impl Viewer {
     #[cfg(feature = "touch")]
     #[wasm_bindgen(skip_typescript)]
     pub fn pick(&self, avatar: &Avatar, x: f32, y: f32) -> Result<JsValue, JsError> {
-        let character = avatar.0.borrow();
-        let body = character.body.as_ref();
-        let body = body.ok_or_else(|| error("load the avatar with { touch: true } to use pick"))?;
-        let shown = (self.canvas.client_width().max(1) as u32, self.canvas.client_height().max(1) as u32);
+        let canvas =
+            self.canvas.as_ref().ok_or_else(|| error("without a canvas of its own, use pickAlong"))?;
+        let shown = (canvas.client_width().max(1) as u32, canvas.client_height().max(1) as u32);
         let (origin, direction) = self.scene.camera.ray(oxivrm::glam::Vec2::new(x, y), shown);
-        let Some(hit) = body.hit(&character.vrm.nodes, origin, direction) else {
-            return Ok(JsValue::UNDEFINED);
-        };
-        Ok(object([
-            ("bone", hit.bone.map_or(JsValue::UNDEFINED, |bone| bone.name().into())),
-            ("position", list(hit.position.to_array())),
-            ("normal", list(hit.normal.to_array())),
-            ("distance", hit.distance.into()),
-        ]))
+        hit(avatar, origin, direction)
+    }
+
+    /// What a ray hits first, which starts at the first three numbers and goes along the others.
+    #[cfg(all(feature = "touch", feature = "share"))]
+    #[wasm_bindgen(js_name = pickAlong, skip_typescript)]
+    pub fn pick_along(&self, avatar: &Avatar, ray: &[f32]) -> Result<JsValue, JsError> {
+        let &[x, y, z, right, up, back] = ray else { return Err(error("a ray has six numbers")) };
+        hit(avatar, Vec3::new(x, y, z), Vec3::new(right, up, back))
     }
 
     /// Moves the animations of all avatars on. What the page changes afterwards goes on top of them.
@@ -461,6 +496,22 @@ impl Viewer {
     #[wasm_bindgen(skip_typescript)]
     pub fn draw(&mut self, seconds: f32) -> Result<(), JsValue> {
         self.advance(seconds);
+        self.show(None).map(drop)
+    }
+
+    /// Like `draw`, into textures for another library. `whole` is the size of its picture.
+    /// Returns `undefined` while the graphics card is lost, and otherwise an `Apart` of index.d.ts.
+    #[cfg(feature = "share")]
+    #[wasm_bindgen(js_name = drawApart, skip_typescript)]
+    pub fn draw_apart(&mut self, seconds: f32, width: u32, height: u32) -> Result<JsValue, JsValue> {
+        self.advance(seconds);
+        self.show(Some((width, height)))
+    }
+}
+
+impl Viewer {
+    /// Draws into the canvas, or into textures for a picture of that size.
+    fn show(&mut self, apart: Option<(u32, u32)>) -> Result<JsValue, JsValue> {
         let characters: Vec<_> = self.characters.iter().map(|c| c.borrow()).collect();
         #[cfg(feature = "props")]
         let items: Vec<_> = self.items.iter().map(|i| i.borrow()).collect();
@@ -484,14 +535,9 @@ impl Viewer {
         }
 
         if self.gpu.lost.load(Ordering::Relaxed) {
-            return Ok(());
+            return Ok(JsValue::UNDEFINED);
         }
-        let Gpu { device, queue, surface, config, renderer, .. } = &mut self.gpu;
-        let size = size_of(&self.canvas, device);
-        if size != (config.width, config.height) {
-            (config.width, config.height) = size;
-            surface.configure(device, config);
-        }
+        let Gpu { device, queue, window, renderer, .. } = &mut self.gpu;
         #[cfg(feature = "lines")]
         {
             let mut lines = Vec::new();
@@ -501,9 +547,28 @@ impl Viewer {
             }
             renderer.set_lines(device, queue, &lines, 0.3);
         }
+        #[cfg(feature = "share")]
+        if let Some(whole) = apart {
+            let models: Vec<_> = shown().filter_map(|c| c.model.as_ref()).collect();
+            #[cfg(not(feature = "props"))]
+            let props = [];
+            #[cfg(feature = "props")]
+            let props: Vec<_> = items.iter().filter_map(|i| i.model.as_ref()).collect();
+            let apart = renderer.render_apart(device, queue, whole, &self.scene, &models, &props);
+            return Ok(apart.map_or(JsValue::UNDEFINED, |apart| crate::share::describe(device, &apart)));
+        }
+        let _ = apart;
+        let (Some(canvas), Some((surface, config))) = (&self.canvas, window) else {
+            return Err(error("without a canvas of its own, use drawApart").into());
+        };
+        let size = size_of(canvas, device);
+        if size != (config.width, config.height) {
+            (config.width, config.height) = size;
+            surface.configure(device, config);
+        }
         use wgpu::CurrentSurfaceTexture as Frame;
         let (Frame::Success(frame) | Frame::Suboptimal(frame)) = surface.get_current_texture() else {
-            return Ok(());
+            return Ok(JsValue::UNDEFINED);
         };
         let view = frame.texture.create_view(&Default::default());
         #[cfg(feature = "layers")]
@@ -546,7 +611,7 @@ impl Viewer {
                     item.borrow_mut().return_model(model);
                 }
             }
-            return result;
+            return result.map(|()| JsValue::UNDEFINED);
         }
         let models: Vec<_> = shown().filter_map(|c| c.model.as_ref()).collect();
         #[cfg(not(feature = "props"))]
@@ -555,8 +620,25 @@ impl Viewer {
         let props: Vec<_> = items.iter().filter_map(|i| i.model.as_ref()).collect();
         renderer.render_with_props(device, queue, &view, size, &self.scene, &models, &props);
         queue.present(frame);
-        Ok(())
+        Ok(JsValue::UNDEFINED)
     }
+}
+
+/// The part of an avatar that a ray hits.
+#[cfg(feature = "touch")]
+fn hit(avatar: &Avatar, origin: Vec3, direction: Vec3) -> Result<JsValue, JsError> {
+    let character = avatar.0.borrow();
+    let body = character.body.as_ref();
+    let body = body.ok_or_else(|| error("load the avatar with { touch: true } to use pick"))?;
+    let Some(hit) = body.hit(&character.vrm.nodes, origin, direction) else {
+        return Ok(JsValue::UNDEFINED);
+    };
+    Ok(object([
+        ("bone", hit.bone.map_or(JsValue::UNDEFINED, |bone| bone.name().into())),
+        ("position", list(hit.position.to_array())),
+        ("normal", list(hit.normal.to_array())),
+        ("distance", hit.distance.into()),
+    ]))
 }
 
 impl Viewer {
@@ -599,6 +681,29 @@ impl Viewer {
     pub fn set_camera(&mut self, x: f32, y: f32, z: f32, to_x: f32, to_y: f32, to_z: f32, fov: Option<f32>) {
         let camera = Camera::look_at(Vec3::new(x, y, z), Vec3::new(to_x, to_y, to_z));
         self.camera = Camera { fov: fov.unwrap_or(30.0).to_radians(), ..camera };
+    }
+
+    /// Takes over the camera of another library: the matrix from the world to the camera, which looks
+    /// along its -Z axis, the one from there to the picture, both column by column, and the
+    /// closest distance that is drawn. Lens shifts and parts of a larger picture are fine.
+    #[cfg(feature = "share")]
+    #[wasm_bindgen(js_name = setCameraMatrices, skip_typescript)]
+    pub fn set_camera_matrices(
+        &mut self,
+        view: &[f32],
+        projection: &[f32],
+        near: f32,
+    ) -> Result<(), JsError> {
+        let (Ok(view), Ok(p)) = (<[f32; 16]>::try_from(view), <[f32; 16]>::try_from(projection)) else {
+            return Err(error("a matrix has 16 numbers"));
+        };
+        let camera = Camera { view: oxivrm::glam::Mat4::from_cols_array(&view), near, ..Camera::default() };
+        self.camera = if p[11] == 0.0 {
+            Camera { orthographic: Some(2.0 / p[5]), shift: Vec2::new(p[12], p[13]), ..camera }
+        } else {
+            Camera { fov: 2.0 * (1.0 / p[5]).atan(), shift: Vec2::new(-p[8], -p[9]), ..camera }
+        };
+        Ok(())
     }
 
     /// Like `setCamera`, but without perspective, as in side-scrolling games: everything is equally

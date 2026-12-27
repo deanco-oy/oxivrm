@@ -126,6 +126,6 @@ impl Renderer {
         props: &[&Model],
         layers: &mut dyn FnMut(&mut Layer),
     ) {
-        self.render_all(device, queue, view, size, scene, avatars, props, Some(layers));
+        self.render_all(device, queue, Some(view), size, scene, avatars, props, Some(layers));
     }
 }

@@ -9,6 +9,8 @@ mod loading;
 mod motion;
 #[cfg(feature = "props")]
 mod prop;
+#[cfg(feature = "share")]
+mod share;
 #[cfg(feature = "lipsync")]
 mod speech;
 mod values;

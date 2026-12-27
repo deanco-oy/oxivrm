@@ -385,7 +385,8 @@ fn edge(clip: vec4f, normal: vec3f) -> f32 {
   let depth = distance_of(clip.zzzz).x;
   let pixels = width * frame.screen.z * frame.screen.y * 0.5 / select(1.0, depth, frame.eye.w > 0.5);
   let direction = vec2f(n.x, -n.y) / l;
-  let last = vec2i(frame.screen.xy) - 1;
+  // A part of the picture may be all there is.
+  let last = vec2i(textureDimensions(scene_depth)) - 1;
   let way = direction * pixels;
   let here = clip.xy - frame.origin.xy;
   let there = vec4f(

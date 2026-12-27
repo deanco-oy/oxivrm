@@ -1,0 +1,57 @@
+import { type Camera, Group, type Object3D, type Raycaster, type WebGLRenderer } from "three";
+import type { WebGPURenderer } from "three/webgpu";
+// #if touch
+import type { Avatar, AvatarOptions, Options, Picked, Source, Viewer } from "./index.js";
+// #else
+import type { Avatar, AvatarOptions, Options, Source, Viewer } from "./index.js";
+// #endif
+
+/** An avatar in a scene of three.js. */
+export type SceneAvatar = Avatar & {
+  /**
+   * Where the avatar stands in the scene. Move it, turn it around its vertical axis, and scale it evenly.
+   * What is attached here moves with the place of the avatar, and not with its bones.
+   */
+  scene: Group;
+};
+
+// #if touch
+export type SceneHit = Picked & { avatar: SceneAvatar };
+
+// #endif
+/**
+ * The avatars of a scene. Add it once, at the top of the scene.
+ *
+ * They take the light of the scene: ambient and hemisphere lights, the brightest directional light with its
+ * shadow, and the four strongest others of the directional, point and spot lights.
+ */
+export class Avatars extends Group {
+  private constructor();
+  /** For everything else that oxivrm offers. Do not call its `frame`, `run`, `setCamera` or `free`. */
+  readonly viewer: Viewer;
+  /** Loads a VRM avatar and shows it. */
+  load(source: Source, options?: AvatarOptions): Promise<SceneAvatar>;
+  /**
+   * Moves the avatars on by `seconds` and draws them as `camera` sees them. Call it right before
+   * `renderer.render(scene, camera)`, with the render target that the picture goes to already set.
+   */
+  update(seconds: number, camera: Camera, afterAnimations?: (seconds: number) => void): void;
+  // #if touch
+  /** The closest avatar that a ray hits, of those loaded with `touch`. */
+  pick(raycaster: Raycaster): SceneHit | undefined;
+  // #endif
+  /** Also takes out avatars, and gives their memory back. */
+  remove(...objects: (Object3D | SceneAvatar)[]): this;
+  /** Takes everything out of the scene and gives its memory back. The renderer goes on. */
+  dispose(): void;
+}
+
+/**
+ * Prepares avatars for the scenes of a renderer. They are drawn with its WebGPU device or its WebGL
+ * context, so nothing has to be copied, and each needs only its own part of oxivrm. A page can use one
+ * of both. Call this before `loadMotion`.
+ */
+export function createAvatars(
+  renderer: WebGLRenderer | WebGPURenderer,
+  options?: Omit<Options, "graphics" | "share">,
+): Promise<Avatars>;

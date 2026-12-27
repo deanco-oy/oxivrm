@@ -7,16 +7,37 @@
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./three": {
+      "types": "./dist/three.d.ts",
+      "default": "./dist/three.js"
+    },
+    "./dist/*": "./dist/*"
+  },
   "files": [
-    "dist"
+    "dist",
+    "THREE.md"
   ],
   "scripts": {
     "build": "node build.mjs",
-    "test": "node --test tests/choose.mjs && node tests/browser.mjs && node tests/parts.mjs && node tests/browser.mjs --webgl && node tests/parts.mjs --webgl && node tests/examples.mjs"
+    "test": "node --test tests/choose.mjs && node tests/browser.mjs && node tests/parts.mjs && node tests/browser.mjs --webgl && node tests/parts.mjs --webgl && node tests/examples.mjs && node tests/three.mjs"
+  },
+  "peerDependencies": {
+    "three": ">=0.180.0"
+  },
+  "peerDependenciesMeta": {
+    "three": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "binaryen": "^134.0.0",
     "esbuild": "^0.28.2",
-    "playwright-core": "^1.66.1"
+    "playwright-core": "^1.66.1",
+    "three": "^0.188.0"
   }
 }

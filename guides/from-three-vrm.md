@@ -8,12 +8,14 @@ oxivrm is an independent project, not connected to three.js, three-vrm or their 
 ## Should you?
 
 three-vrm is part of a three.js scene: its avatars are ordinary objects there. oxivrm draws by itself, with WebGPU, or
-with WebGL 2 where that is missing.
+with WebGL 2 where that is missing. An optional part, `oxivrm/three`, puts its avatars
+[into a three.js scene](../crates/oxivrm-web/THREE.md), so the rest of your page can stay as it is.
 
 Stay with three-vrm if you
 
-- change the materials of avatars with three.js, or use its effects on them,
-- need the smallest download: oxivrm takes 550 KB with Brotli, or 360 KB with only the basics, or
+- change the materials of avatars with three.js,
+- need shadows of other objects on avatars, or WebXR,
+- need the smallest download: oxivrm takes 560 KB with Brotli, or 360 KB with only the basics, or
 - depend on it in Firefox, Safari or on phones today. oxivrm [has not been tested there yet](../README.md).
 
 ## The same avatar in both
@@ -49,6 +51,25 @@ viewer.run(canvas, () => viewer.setCamera(0, 1, 5, 0, 1, 0, 30));
 ```
 
 If your page has a loop of its own, call `viewer.frame(seconds)` in it in place of `run`.
+
+With oxivrm in the scene you have:
+
+```js
+const avatars = await createAvatars(renderer);           // from "oxivrm/three"
+scene.add(avatars);
+const avatar = await avatars.load("avatar.vrm");
+
+function animate() {
+  requestAnimationFrame(animate);
+  timer.update();
+  avatars.update(timer.getDelta(), camera);
+  renderer.render(scene, camera);
+}
+animate();
+```
+
+`avatar.scene` is a `THREE.Group`, which moves and turns the avatar. Camera and lights come from your scene.
+The calls on avatars below are the same in both.
 
 ## Call by call
 

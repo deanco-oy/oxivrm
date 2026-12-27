@@ -16,7 +16,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [features]
-default = ["astc", "convert", "layers", "limbs", "lines", "lipsync", "props", "record", "swing", "touch", "webgpu"]
+default = ["astc", "convert", "layers", "limbs", "lines", "lipsync", "props", "record", "share", "swing", "touch", "webgpu"]
 # Reads FBX, BVH, glTF and VMD animations, besides VRMA.
 convert = ["dep:oxivrm-convert"]
 # What a page draws itself, behind and in front of the avatars.
@@ -31,6 +31,8 @@ lipsync = ["dep:oxivrm-lipsync"]
 props = []
 # Making, recording and saving animations.
 record = ["dep:serde_json"]
+# Drawing avatars in the scene of another 3D library.
+share = []
 # Settings for swinging hair and clothes, and holding a strand.
 swing = []
 # Finds what part of an avatar is under the mouse.

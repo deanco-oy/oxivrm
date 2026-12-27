@@ -107,6 +107,12 @@ Colors are linear and multiplied by their opacity, and depth is 1 near the camer
 with `"greater-equal"`. Make pipelines and buffers again when `device` is another one than before, because the browser can
 take the graphics card away.
 
+### Avatars in the scene of another 3D library
+
+If a page already has a 3D scene, avatars can stand in it, with its camera, light, depth and shadows. They are drawn with the
+graphics connection of the other library, so no picture has to be copied. [THREE.md](THREE.md) has a ready adapter, and says how
+to connect others.
+
 ## Build it
 
 ```sh
@@ -119,7 +125,7 @@ npm test                                                   # opens the sample av
 
 `dist/demo.html` is a viewer in a single file. Open it with a double click and drop an avatar on it.
 
-The download is 550 KB with Brotli, or 1.1 MB in browsers without WebGPU, which get the folder `webgl` instead. A page
+The download is 556 KB with Brotli, or 1.1 MB in browsers without WebGPU, which get the folder `webgl` instead. A page
 that needs less can leave parts out: `node build.mjs --features=limbs,props` builds only the ones it names, and
 `--features=` none, which makes 360 KB.
 
@@ -134,6 +140,7 @@ that needs less can leave parts out: `node build.mjs --features=limbs,props` bui
 | `record` | making, recording and saving animations | 8 KB |
 | `lines` | `showPhysics`, which draws how hair and clothes swing | 5 KB |
 | `swing` | settings for hair and clothes, `holdStrand` and `push` | 2 KB |
+| `share` | `frameApart`, and the adapter in [THREE.md](THREE.md), which only pages that import it load | 3 KB |
 | `webgl` | the folder `webgl`, for browsers without WebGPU | nothing for the others |
 | `layers` | `setLayers`, for your own drawing in the same picture | 1 KB |
 

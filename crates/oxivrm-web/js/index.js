@@ -61,13 +61,24 @@ async function compile(source, signal) {
   return streams ? WebAssembly.compileStreaming(response) : WebAssembly.compile(await response.arrayBuffer());
 }
 
+// #if webgl
+/** What has to draw, if the page says so. */
+function wanted({ graphics, share }) {
+  // #if share
+  if (share) return share.context ? "webgl" : "webgpu";
+  // #endif
+  return graphics;
+}
+// #endif
+
 /** Compiles the core that fits the browser. All of a page uses the same. */
 function choose(options) {
   if (options.worker) workerUrl = options.worker;
   const stop = new AbortController();
   const usual = () => compile(options.wasm ?? new URL("./oxivrm_core_bg.wasm", import.meta.url), stop.signal);
   // #if webgl
-  const { graphics, webgl = {} } = options;
+  const { webgl = {} } = options;
+  const graphics = wanted(options);
   const instead = async () => {
     stop.abort();
     await useWebgl();
@@ -128,11 +139,100 @@ async function start(options) {
 }
 
 /**
- * What index.js knows about each viewer: its canvas, quality and images, `sources` with the file of each
- * avatar and prop by key, `resets`, which counts how often the graphics card was reset, `loading`, which
- * counts what is loading, and `shortages`, which counts those of the graphics card's memory that were told.
+ * What index.js knows about each viewer: its canvas, quality and images, `share` from the options,
+ * `sources` with the file of each avatar and prop by key, `resets`, which counts how often the graphics card
+ * was reset, `loading`, which counts what is loading, and `shortages`, which counts those of the graphics
+ * card's memory that were told.
  */
 const viewers = new WeakMap();
+// #if share
+
+/** Lets the core open the device of another library. It only knows how to ask the browser for one. */
+function openOn(device, quality) {
+  const { gpu } = navigator;
+  gpu.requestAdapter = async (settings) => {
+    delete gpu.requestAdapter;
+    const adapter = await gpu.requestAdapter(settings);
+    if (adapter) adapter.requestDevice = async () => device;
+    return adapter;
+  };
+  return Gpu.open(undefined, quality, true);
+}
+
+/**
+ * Two libraries that draw with one WebGL context disturb each other, because each believes that all
+ * settings are as it left them. This makes them as the core expects.
+ */
+function enter(share) {
+  const { context: gl } = share;
+  gl.bindVertexArray(share.vertices ?? null);
+  gl.depthMask(true);
+  gl.colorMask(true, true, true, true);
+  gl.stencilMask(0xffffffff);
+  gl.frontFace(gl.CCW);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+  for (const name of [gl.UNPACK_ALIGNMENT, gl.PACK_ALIGNMENT]) gl.pixelStorei(name, 1);
+  for (const name of [gl.UNPACK_SKIP_PIXELS, gl.UNPACK_SKIP_ROWS, gl.UNPACK_SKIP_IMAGES]) gl.pixelStorei(name, 0);
+  const depths = gl.getExtension("EXT_clip_control");
+  depths?.clipControlEXT(depths.LOWER_LEFT_EXT, depths.NEGATIVE_ONE_TO_ONE_EXT);
+}
+
+/** And this as a new context has them, after which the other library can set its own. */
+function leave(share) {
+  const { context: gl } = share;
+  gl.bindVertexArray(null);
+  for (let unit = 0; unit < 16; unit++) gl.bindSampler(unit, null);
+  for (const name of [gl.UNPACK_ALIGNMENT, gl.PACK_ALIGNMENT]) gl.pixelStorei(name, 4);
+  for (const name of [gl.UNPACK_ROW_LENGTH, gl.UNPACK_IMAGE_HEIGHT, gl.PACK_ROW_LENGTH]) gl.pixelStorei(name, 0);
+  gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null);
+  gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+  share.restore?.();
+}
+// #endif
+
+/** Everything that uses the graphics card goes through here. */
+function within(known, work) {
+  // #if share
+  const { share } = known;
+  if (share?.context) {
+    enter(share);
+    try {
+      return work();
+    } finally {
+      leave(share);
+    }
+  }
+  // #endif
+  return work();
+}
+
+async function open(known) {
+  // #if share
+  const { share, quality } = known;
+  const device = share?.device;
+  if (device) {
+    // Only the page can replace it.
+    if (device === known.device) throw new Error("the shared device is lost");
+    known.device = device;
+    return openOn(device, quality);
+  }
+  if (share) {
+    // Those of a context that was lost are gone.
+    share.vertices = undefined;
+    enter(share);
+    try {
+      // With WebGL this never waits for the browser, so nobody else draws meanwhile.
+      const gpu = await Gpu.open(known.canvas, quality, true);
+      share.vertices = share.context.getParameter(share.context.VERTEX_ARRAY_BINDING);
+      return gpu;
+    } finally {
+      leave(share);
+    }
+  }
+  // #endif
+  return Gpu.open(known.canvas, known.quality, false);
+}
 
 /** Tells the page. What goes wrong there must not disturb the viewer. */
 function tell(viewer, event, ...details) {
@@ -153,7 +253,7 @@ function watchFree({ prototype }) {
     const known = viewers.get(this);
     if (known.isFreed) return;
     known.isFreed = true;
-    free.call(this);
+    within(known, () => free.call(this));
   };
 }
 watchFree(Viewer);
@@ -161,26 +261,36 @@ watchFree(Viewer);
 export async function createViewer(canvas, options = {}) {
   const { images = "gpu", quality = "medium" } = options;
   if (!["low", "medium", "high"].includes(quality)) throw new Error(`${quality} is not a quality`);
+  // #if share
+  // The page may change its own object, and `open` changes this one.
+  const share = options.share && Object.create(options.share);
+  if (share && !share.device && !share.context) throw new Error("share needs a device or a context");
+  if (share) canvas = share.context?.canvas;
+  // #endif
   if (images !== "gpu" && images !== "workers") throw new Error(`${images} cannot prepare images`);
   // #if webgl
   await start(options);
-  if (options.graphics && isWebgl !== (options.graphics === "webgl")) {
+  const graphics = wanted(options);
+  if (graphics && isWebgl !== (graphics === "webgl")) {
     throw new Error(`this page already draws with ${isWebgl ? "WebGL" : "WebGPU"}`);
   }
   // #else
   if (!navigator.gpu) throw failure("no-gpu", "this browser has no WebGPU");
   await start(options);
   // #endif
+  const listeners = { lost: new Set(), restored: new Set(), gaveUp: new Set() };
+  const known = { canvas, quality, images, listeners, sources: new Map(), resets: 0, loading: 0, shortages: 0 };
+  // #if share
+  known.share = share;
+  // #endif
   let gpu;
   try {
-    gpu = await Gpu.open(canvas, quality);
+    gpu = await open(known);
   } catch (error) {
     throw failure("no-gpu", error.message, error);
   }
-  const viewer = new Viewer(canvas, gpu);
-  const listeners = { lost: new Set(), restored: new Set(), gaveUp: new Set() };
-  const counts = { resets: 0, loading: 0, shortages: 0 };
-  viewers.set(viewer, { canvas, quality, images, listeners, sources: new Map(), ...counts });
+  const viewer = within(known, () => new Viewer(canvas, gpu));
+  viewers.set(viewer, known);
   makeAtOnce(viewer);
   return viewer;
 }
@@ -241,7 +351,10 @@ const pause = () =>
   });
 
 /** Not every browser tells, and with WebGL there is none. */
-const deviceOf = (viewer) => viewers.get(viewer).canvas.getContext("webgpu")?.getConfiguration?.()?.device;
+function deviceOf(viewer) {
+  const { canvas, share } = viewers.get(viewer);
+  return share?.device ?? canvas?.getContext("webgpu")?.getConfiguration?.()?.device;
+}
 
 /** By graphics card: the pipelines that are ready, and when those that images need are. */
 const pipelines = new WeakMap();
@@ -322,7 +435,7 @@ async function makeProgramsAtOnce(viewer, loading) {
   };
   Object.assign(gl, answers);
   try {
-    viewer.rehearse(loading);
+    within(viewers.get(viewer), () => viewer.rehearse(loading));
   } finally {
     for (const name of Object.keys(answers)) delete gl[name];
   }
@@ -358,7 +471,7 @@ async function sendBitmaps(viewer, loading, signal) {
 }
 
 /** Prepares other images in web workers, so that the page keeps moving. */
-async function prepareAll(loading, images, signal) {
+async function prepareAll(viewer, loading, images, signal) {
   const total = images.length;
   const cores = navigator.hardwareConcurrency || 4;
   // Each worker takes the memory of an image. Phones have fewer than 12 cores.
@@ -384,7 +497,8 @@ async function prepareAll(loading, images, signal) {
         for (; index !== undefined; index = images[next++]) {
           await pause();
           try {
-            loading.add(index, await prepare(loading.file(index) ?? new Uint8Array(), loading.settings(index)));
+            const image = await prepare(loading.file(index) ?? new Uint8Array(), loading.settings(index));
+            within(viewers.get(viewer), () => loading.add(index, image));
           } catch {
             // Rust reports it as a warning.
           }
@@ -394,7 +508,7 @@ async function prepareAll(loading, images, signal) {
       /** Hands over what is ready, and sends the next image. */
       const go = (image) => {
         try {
-          if (image) loading.add(index, image);
+          if (image) within(viewers.get(viewer), () => loading.add(index, image));
           if (next >= total || signal?.aborted) return end();
           index = images[next++];
           const file = loading.file(index) ?? new Uint8Array();
@@ -427,7 +541,8 @@ async function readAll(viewer, source, begin, options = {}) {
   const { signal } = options;
   const bytes = await read(source, options);
   signal?.throwIfAborted();
-  const loading = begin(bytes);
+  const known = viewers.get(viewer);
+  const loading = within(known, () => begin(bytes));
   let failed = false;
   // If one part of the work fails, the others stop too.
   const stop = {
@@ -437,9 +552,9 @@ async function readAll(viewer, source, begin, options = {}) {
   };
   const steps = async () => {
     do await pause();
-    while (!stop.aborted && loading.step());
+    while (!stop.aborted && within(known, () => loading.step()));
   };
-  const images = async () => prepareAll(loading, await sendBitmaps(viewer, loading, stop), stop);
+  const images = async () => prepareAll(viewer, loading, await sendBitmaps(viewer, loading, stop), stop);
   const parts = [makeAtOnce(viewer, loading), images(), steps()];
   try {
     await Promise.all(parts);
@@ -509,7 +624,7 @@ async function load(viewer, source, begin, options) {
         if (viewer.lost) recover(viewer);
         continue;
       }
-      const made = viewer.finish(loading);
+      const made = within(known, () => viewer.finish(loading));
       // If the graphics card is reset meanwhile, `recover` reads this file again.
       known.sources.set(made.key, { source, begin });
       await viewer.answer();
@@ -550,8 +665,9 @@ Viewer.prototype.setFirstPerson = function (avatar, fov) {
 };
 
 Viewer.prototype.setReflections = async function (source, { brightness = 1, turn = 0 } = {}) {
+  const known = viewers.get(this);
   if (!source || source === "studio") {
-    this.setSurroundings(source ? brightness : undefined, turn, 0);
+    within(known, () => this.setSurroundings(source ? brightness : undefined, turn, 0));
     return;
   }
   const image = await createImageBitmap(new Blob([await read(source)])).catch(badFile);
@@ -561,7 +677,7 @@ Viewer.prototype.setReflections = async function (source, { brightness = 1, turn
   context.drawImage(image, 0, 0, width, height);
   image.close();
   const { data } = context.getImageData(0, 0, width, height);
-  this.setSurroundings(brightness, turn, width, new Uint8Array(data.buffer));
+  within(known, () => this.setSurroundings(brightness, turn, width, new Uint8Array(data.buffer)));
 };
 
 Viewer.prototype.remove = function (shown) {
@@ -593,9 +709,9 @@ function recover(viewer) {
         // #if webgl
         await contextIsBack(known.canvas);
         // #endif
-        const gpu = await Gpu.open(known.canvas, known.quality);
-        if (known.isFreed) return gpu.free();
-        viewer.replaceGpu(gpu);
+        const gpu = await open(known);
+        if (known.isFreed) return within(known, () => gpu.free());
+        within(known, () => viewer.replaceGpu(gpu));
         // It counts from the start.
         known.shortages = 0;
         makeAtOnce(viewer);
@@ -609,7 +725,8 @@ function recover(viewer) {
         if (known.isFreed) return;
         if (viewer.lost) break;
         try {
-          viewer.renew(key, await readAll(viewer, source, (bytes) => begin(bytes, false)));
+          const loading = await readAll(viewer, source, (bytes) => begin(bytes, false));
+          within(known, () => viewer.renew(key, loading));
         } catch (error) {
           if (known.isFreed) return;
           console.warn("oxivrm: a file cannot be read again, so it stays invisible:", error);
@@ -624,21 +741,61 @@ function recover(viewer) {
   return known.recovering;
 }
 
-Viewer.prototype.frame = function (seconds, afterAnimations) {
-  if (this.lost && !viewers.get(this).gaveUp) recover(this);
+function move(viewer, seconds, afterAnimations) {
+  if (viewer.lost && !viewers.get(viewer).gaveUp) recover(viewer);
   // #if lipsync
   for (const listener of listeners.values()) listener.hear();
   // #endif
-  this.animate(seconds);
+  viewer.animate(seconds);
   afterAnimations?.(seconds);
-  this.draw(seconds);
-  const known = viewers.get(this);
+}
+
+function tellShortages(viewer) {
+  const known = viewers.get(viewer);
   // While something loads, it is `load` that fails.
-  if (this.shortages > known.shortages && !known.loading) {
-    known.shortages = this.shortages;
+  if (viewer.shortages > known.shortages && !known.loading) {
+    known.shortages = viewer.shortages;
     throw failure("out-of-memory", "the graphics card has not enough memory for the picture");
   }
+}
+
+Viewer.prototype.frame = function (seconds, afterAnimations) {
+  move(this, seconds, afterAnimations);
+  this.draw(seconds);
+  tellShortages(this);
 };
+// #if share
+
+/** Textures of the core that other libraries can read. */
+const readable = new WeakSet();
+
+Viewer.prototype.frameApart = function (seconds, { width, height, view, projection, near }, afterAnimations) {
+  move(this, seconds, afterAnimations);
+  this.setCameraMatrices(view, projection, near);
+  const known = viewers.get(this);
+  const seen = within(known, () => {
+    const apart = this.drawApart(seconds, width, height);
+    const gl = known.share?.context;
+    for (const [texture, filter] of gl && apart ? [[apart.color, gl.LINEAR], [apart.depth, gl.NEAREST], [apart.shadow?.depth, gl.NEAREST]] : []) {
+      if (!texture || readable.has(texture)) continue;
+      readable.add(texture);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      for (const name of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, name, filter);
+      for (const name of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, name, gl.CLAMP_TO_EDGE);
+    }
+    return apart;
+  });
+  tellShortages(this);
+  return seen;
+};
+// #if touch
+
+Viewer.prototype.pickRay = function (avatar, origin, direction) {
+  return this.pickAlong(avatar, new Float32Array([...origin, ...direction]));
+};
+// #endif
+// #endif
 
 Viewer.prototype.run = function (canvas, beforeFrame, afterAnimations) {
   let last;
