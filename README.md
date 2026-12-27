@@ -231,7 +231,7 @@ oxivrm-wgpu = { version = "0.1", default-features = false, features = ["vulkan"]
 | `webgl` | oxivrm-wgpu | browsers without WebGPU, see [oxivrm-wgpu] | | a file of its own |
 
 The sizes are for a small test app on Linux, which takes 5.4 MB with only `vulkan` and 6.8 MB with everything, and for
-the compressed download of a page, which takes 360 KB with nothing switched on. Browsers read JPEG and
+the compressed download of a page, which takes 400 KB with nothing switched on. Browsers read JPEG and
 WebP images themselves. More than half of the desktop size is wgpu.
 
 - Keep at least one graphics system for each platform you build for. On Windows, `dx12` alone is enough for

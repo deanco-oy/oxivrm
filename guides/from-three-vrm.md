@@ -15,7 +15,7 @@ Stay with three-vrm if you
 
 - replace the materials or shaders of avatars with your own. Colors and settings can change here too,
 - need shadows of other objects on avatars, or WebXR,
-- need the smallest download: oxivrm takes 560 KB with Brotli, or 360 KB with only the basics, or
+- need the smallest download: oxivrm takes 610 KB with Brotli, or 400 KB with only the basics, or
 - depend on it in Safari or on phones today. oxivrm [has not been tested there yet](../README.md#where-it-was-tried).
 
 ## The same avatar in both

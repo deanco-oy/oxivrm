@@ -43,7 +43,7 @@ there. **Nothing is copied**, and only the part of the picture that the avatars 
 scene shows that part, pixel by pixel at the depth of the avatars. So things in front hide them, they hide things behind
 them, and glass, fog, tone mapping and effects after the scene treat them like other objects.
 
-A page downloads only what its renderer needs: 556 KB with a `WebGPURenderer`, and 1.1 MB with a `WebGLRenderer` or
+A page downloads only what its renderer needs: 610 KB with a `WebGPURenderer`, and 1.1 MB with a `WebGLRenderer` or
 where there is no WebGPU.
 
 | From the scene | |
