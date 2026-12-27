@@ -2,12 +2,10 @@ import { prepare } from "./image.js";
 import init from "./oxivrm_core.js";
 
 let ready;
+/** The page sends an image in advance, but two at once would take more memory. */
+let last;
 
-onmessage = async ({ data }) => {
-  if (data.module) {
-    ready = init({ module_or_path: data.module });
-    return;
-  }
+async function work(data) {
   try {
     await ready;
     const image = await prepare(data.file, data.settings);
@@ -16,4 +14,9 @@ onmessage = async ({ data }) => {
     // Rust reports the missing image as a warning.
     postMessage(undefined);
   }
+}
+
+onmessage = ({ data }) => {
+  if (data.module) ready = init({ module_or_path: data.module });
+  else last = Promise.resolve(last).then(() => work(data));
 };

@@ -36,13 +36,24 @@ struct Loader<'a> {
     hits_left: usize,
 }
 
+/// The version of the avatar, and what the file says about it.
+fn root(gltf: &Gltf) -> Result<(SpecVersion, &Value), Error> {
+    let extension = |name: &str| gltf.json.extensions.get(name);
+    match (extension("VRMC_vrm"), extension("VRM")) {
+        (Some(root), _) => Ok((SpecVersion::V1, root)),
+        (None, Some(root)) => Ok((SpecVersion::V0, root)),
+        (None, None) => Err(Error::NotVrm),
+    }
+}
+
+pub(crate) fn materials(gltf: &Gltf) -> Result<Vec<Material>, Error> {
+    let (version, root) = root(gltf)?;
+    Ok(material::load(gltf, (version == SpecVersion::V0).then_some(root)))
+}
+
 pub(crate) fn load(gltf: &Gltf) -> Result<Vrm, Error> {
     let extension = |name: &str| gltf.json.extensions.get(name);
-    let (version, root) = match (extension("VRMC_vrm"), extension("VRM")) {
-        (Some(root), _) => (SpecVersion::V1, root),
-        (None, Some(root)) => (SpecVersion::V0, root),
-        (None, None) => return Err(Error::NotVrm),
-    };
+    let (version, root) = root(gltf)?;
     let old = version == SpecVersion::V0;
     let nodes = Nodes::new(gltf, old);
     let morph_counts = nodes.iter().map(|node| {

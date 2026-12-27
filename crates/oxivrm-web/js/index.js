@@ -383,16 +383,26 @@ async function arrive(source) {
     source = await source;
     if (!(source instanceof Response)) return source;
     if (!source.ok) throw failure("not-found", `${source.url} cannot be loaded: ${source.status}`);
-    // A response can be read only once, and a graphics card that is reset needs the file again.
-    return await source.blob();
+    return source;
   } catch (error) {
     if (error.code || error.name === "AbortError") throw error;
     throw failure("not-found", `the file cannot be loaded: ${error.message}`, error);
   }
 }
 
-/** Reads a file, and says how far it is, because a busy disk or network can take long. */
-async function read(source, { progress, signal } = {}) {
+/** What the first bytes of a VRM file say: its size, and where the part ends that lists what is in it. */
+function sizesOf(bytes, length) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, length);
+  // They spell "glTF". Then come the version, the size, and the size and kind of the first part.
+  if (length < 20 || view.getUint32(0, true) !== 0x46546c67) return [];
+  return [view.getUint32(8, true), 20 + view.getUint32(12, true)];
+}
+
+/**
+ * Reads a file, and says how far it is, because a busy disk or network can take long. `early` gets the
+ * beginning as soon as it says what is in the file, unless the file comes all at once.
+ */
+async function read(source, { progress, signal, early } = {}) {
   source = await arrive(source);
   if (source instanceof Uint8Array) return source;
   if (source instanceof ArrayBuffer) return new Uint8Array(source);
@@ -402,10 +412,10 @@ async function read(source, { progress, signal } = {}) {
     if (!progress && !signal) return new Uint8Array(await source.arrayBuffer());
     [stream, size] = [source.stream(), source.size];
   } else {
-    const response = await request(source, signal);
+    const response = source instanceof Response ? source : await request(source, signal);
     // The length is that of the compressed file, if there is one.
     if (!response.headers.get("content-encoding")) size = Number(response.headers.get("content-length"));
-    if (!progress || !size) {
+    if (!early && !(progress && size)) {
       const whole = new Uint8Array(await response.arrayBuffer());
       progress?.(1);
       return whole;
@@ -413,24 +423,38 @@ async function read(source, { progress, signal } = {}) {
     stream = response.body;
   }
   // The size is only a guess: pages are not told that a file from another site was compressed.
-  let bytes = new Uint8Array(Math.min(size, 2 ** 26));
-  const reader = stream.getReader();
+  const most = 2 ** 26;
+  let bytes = new Uint8Array(Math.min(size || 2 ** 16, most));
   let length = 0;
-  for (let part = await reader.read(); !part.done; part = await reader.read()) {
-    if (signal?.aborted) {
-      reader.cancel();
-      signal.throwIfAborted();
+  const reader = stream.getReader();
+  try {
+    for (let part = await reader.read(); !part.done; part = await reader.read()) {
+      if (signal?.aborted) {
+        reader.cancel();
+        signal.throwIfAborted();
+      }
+      const needed = length + part.value.length;
+      if (needed > bytes.length) {
+        if (!size && !length) size = sizesOf(part.value, needed)[0];
+        const twice = bytes.length * 2;
+        const larger = new Uint8Array(Math.max(needed, size > needed ? Math.min(size, Math.max(twice, most)) : twice));
+        larger.set(bytes.subarray(0, length));
+        bytes = larger;
+      }
+      bytes.set(part.value, length);
+      forget(part.value);
+      length = needed;
+      if (early && sizesOf(bytes, length)[1] <= length) {
+        early(bytes.subarray(0, length));
+        early = undefined;
+      }
+      if (size) progress?.(Math.min(length / size, 1));
     }
-    const needed = length + part.value.length;
-    if (needed > bytes.length) {
-      const larger = new Uint8Array(Math.max(needed, Math.min(bytes.length * 2, size)));
-      larger.set(bytes.subarray(0, length));
-      bytes = larger;
-    }
-    bytes.set(part.value, length);
-    length = needed;
-    progress?.(Math.min(length / size, 1));
+  } catch (error) {
+    if (error.name === "AbortError" || signal?.aborted) throw error;
+    throw failure("not-found", `the file cannot be loaded: ${error.message}`, error);
   }
+  if (!size) progress?.(1);
   return bytes.subarray(0, length);
 }
 
@@ -464,10 +488,11 @@ const pipelines = new WeakMap();
  * Makes the pipelines that something needs. A browser makes several at once and in the background
  * if asked for them with other functions than those that wgpu calls, and answers later. So this
  * first lets wgpu ask for all of them, hands it nothing, and has them ready when it asks again.
+ * `rehearse` lets it ask, and without it those that images need are made.
  */
-async function makeAtOnce(viewer, loading) {
+async function makeAtOnce(viewer, rehearse) {
   // #if webgl
-  if (isWebgl && loading) return makeProgramsAtOnce(viewer, loading);
+  if (isWebgl && rehearse) return makeProgramsAtOnce(viewer, rehearse);
   // #endif
   const device = deviceOf(viewer);
   if (!device) return;
@@ -476,7 +501,7 @@ async function makeAtOnce(viewer, loading) {
   // Pipelines, layouts and shaders say nothing about themselves here, but have labels.
   const name = (kind, settings) => kind + JSON.stringify(settings);
   if (!known) {
-    known = { ready: new Map() };
+    known = { ready: new Map(), asked: new Map() };
     pipelines.set(device, known);
     for (const kind of kinds) {
       device[kind] = (settings) =>
@@ -488,40 +513,46 @@ async function makeAtOnce(viewer, loading) {
   for (const kind of kinds) {
     device[kind] = (settings) => {
       const key = name(kind, settings);
-      if (!known.ready.has(key)) asked.push(device[`${kind}Async`](settings).then((made) => known.ready.set(key, made)));
+      if (!known.asked.has(key)) {
+        known.asked.set(key, device[`${kind}Async`](settings).then((made) => known.ready.set(key, made)));
+      }
+      asked.push(known.asked.get(key));
       return {};
     };
   }
   try {
-    if (loading) viewer.rehearse(loading);
+    if (rehearse) rehearse();
     else if (viewers.get(viewer).images === "gpu") viewer.rehearseImages();
   } finally {
     kinds.forEach((kind, i) => (device[kind] = usual[i]));
   }
   // If one fails, wgpu asks for it again and reports why.
   const all = Promise.allSettled(asked);
-  if (!loading) known.images = all;
+  if (!rehearse) known.images = all;
   await all;
 }
 
 // #if webgl
 /**
  * The same with WebGL, whose programs also compile in the background until someone asks how it went,
- * which wgpu does right away. So this answers for the browser, and waits. The browser still has the
- * compiled programs when wgpu makes the same ones again.
+ * which wgpu does right away. So this answers for the browser, and waits. Returns the programs, each
+ * with its text, for `handOver`.
  */
-async function makeProgramsAtOnce(viewer, loading) {
-  // This keeps the page busy for a while, and the web workers should have their first images by then.
-  await pause();
+async function makeProgramsAtOnce(viewer, rehearse) {
   const gl = viewers.get(viewer).canvas.getContext("webgl2");
   if (!gl || gl.isContextLost()) return;
   const done = gl.getExtension("KHR_parallel_shader_compile")?.COMPLETION_STATUS_KHR;
   // Without it, nobody can tell when they are ready.
   if (!done) return;
   const programs = [];
+  let text = "";
   const answers = {
     getShaderParameter: () => true,
     getShaderInfoLog: () => "",
+    shaderSource(shader, part) {
+      text += part;
+      WebGL2RenderingContext.prototype.shaderSource.call(gl, shader, part);
+    },
     getProgramParameter: () => true,
     getProgramInfoLog: () => "",
     getUniformBlockIndex: () => 0,
@@ -530,21 +561,72 @@ async function makeProgramsAtOnce(viewer, loading) {
     uniform1i() {},
     useProgram() {},
     linkProgram(program) {
-      programs.push(program);
+      programs.push({ program, text });
+      text = "";
       WebGL2RenderingContext.prototype.linkProgram.call(gl, program);
     },
     // It would stop compiling.
     deleteProgram() {},
   };
+  answering(gl, answers, () => within(viewers.get(viewer), rehearse));
+  const isReady = ({ program }) => gl.isContextLost() || gl.getProgramParameter(program, done);
+  while (!programs.every(isReady)) await new Promise((resolve) => setTimeout(resolve, 10));
+  return programs;
+}
+
+/** Answers for the browser while `work` runs. */
+function answering(gl, answers, work) {
   Object.assign(gl, answers);
   try {
-    within(viewers.get(viewer), () => viewer.rehearse(loading));
+    return work();
   } finally {
     for (const name of Object.keys(answers)) delete gl[name];
   }
-  const isReady = (program) => gl.isContextLost() || gl.getProgramParameter(program, done);
-  while (!programs.every(isReady)) await new Promise((resolve) => setTimeout(resolve, 10));
-  programs.forEach((program) => gl.deleteProgram(program));
+}
+
+/** Gives wgpu these programs when it asks for the same ones again, which it does in the same order. */
+function handOver(viewer, loading, programs) {
+  const gl = viewers.get(viewer).canvas.getContext("webgl2");
+  if (!gl || gl.isContextLost()) return;
+  const usual = WebGL2RenderingContext.prototype;
+  let known;
+  let text = "";
+  let shaders = [];
+  const answers = {
+    createProgram() {
+      known = programs.shift();
+      return known ? known.program : usual.createProgram.call(gl);
+    },
+    shaderSource(shader, part) {
+      text += part;
+      usual.shaderSource.call(gl, shader, part);
+    },
+    // Only `linkProgram` knows whether they are needed.
+    compileShader: (shader) => shaders.push(shader),
+    getShaderParameter: () => true,
+    getShaderInfoLog: () => "",
+    attachShader() {},
+    linkProgram(program) {
+      if (text !== known?.text) {
+        // It is another one after all.
+        for (const old of usual.getAttachedShaders.call(gl, program)) usual.detachShader.call(gl, program, old);
+        for (const shader of shaders) {
+          usual.compileShader.call(gl, shader);
+          usual.attachShader.call(gl, program, shader);
+        }
+        usual.linkProgram.call(gl, program);
+      }
+      text = "";
+      shaders = [];
+    },
+  };
+  answering(gl, answers, () => within(viewers.get(viewer), () => viewer.prepareFor(loading)));
+}
+
+/** Throws away programs that nobody took. */
+function dropPrograms(viewer, programs) {
+  const gl = programs?.length && viewers.get(viewer).canvas.getContext("webgl2");
+  if (gl) programs.splice(0).forEach(({ program }) => gl.deleteProgram(program));
 }
 // #endif
 
@@ -600,9 +682,11 @@ async function prepareAll(viewer, loading, images, signal) {
   const module = await core;
   let next = 0;
   let warned = false;
+  const inAdvance = [];
   const work = () =>
     new Promise((resolve, reject) => {
-      let index;
+      // The images that the worker has, in its order.
+      const given = [];
       let worker;
       // Ending the worker is also what gives its memory back.
       const end = () => {
@@ -615,7 +699,7 @@ async function prepareAll(viewer, loading, images, signal) {
         warned = true;
         worker?.terminate();
         worker = undefined;
-        for (; index !== undefined; index = images[next++]) {
+        for (let index; (index = given.shift() ?? images[next++]) !== undefined; ) {
           await pause();
           try {
             const image = await prepare(loading.file(index) ?? new Uint8Array(), loading.settings(index));
@@ -626,17 +710,27 @@ async function prepareAll(viewer, loading, images, signal) {
         }
         resolve();
       };
-      /** Hands over what is ready, and sends the next image. */
+      /** Sends the next image. */
+      const give = () => {
+        const index = images[next++];
+        given.push(index);
+        const file = loading.file(index) ?? new Uint8Array();
+        worker.postMessage({ file, settings: loading.settings(index) }, [file.buffer]);
+      };
+      // The page can be busy when the worker has finished one, so it gets another in advance. Not the
+      // last ones, which go to whoever is free.
+      const giveMore = () => total - next >= count && give();
+      /** Hands over what is ready. */
       const go = (image) => {
         try {
+          const index = given.shift();
           if (image) {
             within(viewers.get(viewer), () => loading.add(index, image));
             forget(image[4]);
           }
-          if (next >= total || signal?.aborted) return end();
-          index = images[next++];
-          const file = loading.file(index) ?? new Uint8Array();
-          worker.postMessage({ file, settings: loading.settings(index) }, [file.buffer]);
+          if (signal?.aborted) return end();
+          giveMore();
+          if (!given.length) next < total ? give() : end();
         } catch (error) {
           // Nobody else would notice, and loading would never end.
           worker.terminate();
@@ -646,7 +740,6 @@ async function prepareAll(viewer, loading, images, signal) {
       try {
         worker = startWorker();
       } catch {
-        index = images[next++];
         return alone();
       }
       worker.onmessage = ({ data }) => go(data);
@@ -655,18 +748,35 @@ async function prepareAll(viewer, loading, images, signal) {
         alone();
       };
       worker.postMessage({ module });
-      go();
+      give();
+      inAdvance.push(giveMore);
     });
-  await Promise.all(Array.from({ length: count }, work));
+  const all = Array.from({ length: count }, work);
+  // The last worker has the smallest image, so it gets the next large one.
+  for (const giveMore of inAdvance.reverse()) giveMore();
+  await Promise.all(all);
 }
 
 /** Reads a file and prepares everything that is in it. `begin` gets its content. */
 async function readAll(viewer, source, begin, options = {}) {
   const { signal } = options;
-  const bytes = await read(source, options);
-  signal?.throwIfAborted();
   const known = viewers.get(viewer);
-  const loading = within(known, () => begin(bytes));
+  // The graphics card can prepare for the materials while the rest of the file arrives.
+  let started;
+  const early = (part) => {
+    started = makeAtOnce(viewer, () => viewer.rehearseEarly(part)).catch(() => {});
+  };
+  let loading;
+  try {
+    const bytes = await read(source, { ...options, early });
+    signal?.throwIfAborted();
+    loading = within(known, () => begin(bytes));
+  } catch (error) {
+    // #if webgl
+    if (isWebgl) started?.then((programs) => dropPrograms(viewer, programs));
+    // #endif
+    throw error;
+  }
   let failed = false;
   // If one part of the work fails, the others stop too.
   const stop = {
@@ -679,7 +789,21 @@ async function readAll(viewer, source, begin, options = {}) {
     while (!stop.aborted && within(known, () => loading.step()));
   };
   const images = async () => prepareAll(viewer, loading, await sendBitmaps(viewer, loading, stop), stop);
-  const parts = [makeAtOnce(viewer, loading), images(), steps()];
+  const makeAll = async () => {
+    // Web workers should have their first images before the page is busy with this.
+    await pause();
+    let programs = await started;
+    if (!programs?.length) programs = await makeAtOnce(viewer, () => viewer.rehearse(loading));
+    // #if webgl
+    if (!isWebgl || !programs) return;
+    try {
+      if (!stop.aborted) handOver(viewer, loading, programs);
+    } finally {
+      dropPrograms(viewer, programs);
+    }
+    // #endif
+  };
+  const parts = [makeAll(), images(), steps()];
   try {
     await Promise.all(parts);
     signal?.throwIfAborted();
@@ -723,14 +847,19 @@ async function load(viewer, source, begin, options) {
     source = await arrive(source);
     // The browser keeps blobs outside of the memory of the page.
     if (source instanceof ArrayBuffer || ArrayBuffer.isView(source)) source = new Blob([source]);
+    let file;
+    // A response can be read only once, and a graphics card that is reset needs the file again.
+    const keep = () => {
+      if (file && source instanceof Response) source = new Blob([file]);
+    };
     for (;;) {
+      keep();
       await known.recovering;
       if (known.isFreed) throw new DOMException("the viewer was freed meanwhile", "AbortError");
       if (known.gaveUp) throw failure("gpu-lost", GAVE_UP);
       const { resets } = known;
       const before = viewer.shortages;
       let loading;
-      let file;
       try {
         loading = await readAll(viewer, source, (bytes) => begin((file = bytes), true), options);
       } catch (error) {
@@ -751,6 +880,7 @@ async function load(viewer, source, begin, options) {
         continue;
       }
       const made = within(known, () => viewer.finish(loading));
+      keep();
       forget(file);
       // If the graphics card is reset meanwhile, `recover` reads this file again.
       known.sources.set(made.key, { source, begin });

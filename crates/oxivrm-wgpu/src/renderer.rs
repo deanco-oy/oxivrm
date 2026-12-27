@@ -10,7 +10,7 @@ use std::sync::{Arc, OnceLock, PoisonError};
 
 use bytemuck::{Pod, Zeroable, bytes_of, cast_slice};
 use glam::{Mat4, Vec2, Vec3, Vec4};
-use oxivrm::Vrm;
+use oxivrm::{Material, Vrm};
 use wgpu::{
     BindGroupLayout, BindingResource, BindingType, BufferUsages, CompareFunction, LoadOp, RenderPipeline,
     ShaderStages, StoreOp, TextureFormat, TextureUsages, TextureView, util::DeviceExt,
@@ -815,7 +815,7 @@ impl Renderer {
     }
 
     /// What drawing this avatar in this scene needs.
-    fn needed(&self, scene: &Scene, vrm: &Vrm) -> Vec<&Lazy<RenderPipeline>> {
+    fn needed(&self, scene: &Scene, materials: &[Material]) -> Vec<&Lazy<RenderPipeline>> {
         let (style, fine) = (&scene.style, self.quality != Quality::Low);
         let first = self.visible_first(style);
         let mut needed = Vec::new();
@@ -823,7 +823,7 @@ impl Renderer {
         if scene.glow.strength > 0.0 && fine && !self.is_apart {
             needed.extend([&self.bright, &self.shrink, &self.grow]);
         }
-        for material in vrm.materials.iter().map(Traits::of) {
+        for material in materials.iter().map(Traits::of) {
             let (blending, sided) = (Blending::of(&material), usize::from(material.double_sided));
             if !material.blend {
                 let early = [
@@ -851,7 +851,7 @@ impl Renderer {
     /// Makes the pipelines that drawing this avatar in this scene needs. Otherwise the first
     /// picture that needs one makes it, which can delay that picture.
     pub fn prepare_for(&self, scene: &Scene, vrm: &Vrm) {
-        self.needed(scene, vrm).into_iter().for_each(Lazy::prepare);
+        self.needed(scene, &vrm.materials).into_iter().for_each(Lazy::prepare);
         self.posing.prepare();
     }
 
@@ -874,8 +874,8 @@ impl Renderer {
     /// oxivrm-web learns from it which ones to ask the browser for, which makes several at once
     /// only if asked in another way than wgpu does.
     #[doc(hidden)]
-    pub fn rehearse(&self, scene: &Scene, vrm: &Vrm) {
-        self.needed(scene, vrm).into_iter().for_each(Lazy::rehearse);
+    pub fn rehearse(&self, scene: &Scene, materials: &[Material]) {
+        self.needed(scene, materials).into_iter().for_each(Lazy::rehearse);
         self.posing.rehearse();
     }
 
@@ -1645,7 +1645,7 @@ mod tests {
                 let mut renderer = Renderer::new(&device, &queue, format, quality);
                 let avatar = Avatar::new(&device, &queue, &renderer, &gltf, &vrm).unwrap();
                 assert_eq!(made(&renderer), 0);
-                renderer.rehearse(scene, &vrm);
+                renderer.rehearse(scene, &vrm.materials);
                 assert_eq!(made(&renderer), 0);
                 renderer.prepare_for(scene, &vrm);
                 let prepared = made(&renderer);

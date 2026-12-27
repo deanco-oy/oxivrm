@@ -171,6 +171,13 @@ impl Vrm {
         load::load(gltf)
     }
 
+    /// Only the materials, which are known as soon as the beginning of a file is there. oxivrm-web
+    /// prepares the graphics card for them while the rest arrives.
+    #[doc(hidden)]
+    pub fn materials_of(gltf: &Gltf) -> Result<Vec<Material>, Error> {
+        load::materials(gltf)
+    }
+
     /// Makes the eyes follow a point in the world, such as the camera. Has no
     /// effect if the avatar does not define its gaze.
     pub fn look_at_point(&mut self, point: glam::Vec3) {

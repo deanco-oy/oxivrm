@@ -384,7 +384,26 @@ impl Viewer {
     pub fn rehearse(&self, loading: &Loading) {
         #[cfg_attr(not(feature = "props"), allow(irrefutable_let_patterns))]
         if let What::Avatar { vrm, .. } = &loading.what {
-            self.gpu.renderer.rehearse(&self.scene, vrm);
+            self.gpu.renderer.rehearse(&self.scene, &vrm.materials);
+        }
+    }
+
+    /// The same with the beginning of a file whose rest is still on its way.
+    #[wasm_bindgen(js_name = rehearseEarly, skip_typescript)]
+    pub fn rehearse_early(&self, file: js_sys::Uint8Array) {
+        let Ok(gltf) = open(&file) else { return };
+        // Whatever is wrong with the file, reading all of it will tell.
+        if let Ok(materials) = Vrm::materials_of(&gltf) {
+            self.gpu.renderer.rehearse(&self.scene, &materials);
+        }
+    }
+
+    /// Makes the pipelines that show an avatar, now that the browser has them ready.
+    #[wasm_bindgen(js_name = prepareFor, skip_typescript)]
+    pub fn prepare_for(&self, loading: &Loading) {
+        #[cfg_attr(not(feature = "props"), allow(irrefutable_let_patterns))]
+        if let What::Avatar { vrm, .. } = &loading.what {
+            self.gpu.renderer.prepare_for(&self.scene, vrm);
         }
     }
 
