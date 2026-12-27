@@ -99,6 +99,22 @@ export interface View {
   projection: ArrayLike<number>;
   /** The closest distance that is drawn. */
   near: number;
+  /** What shades the avatars besides themselves. Only with WebGL. */
+  objects?: {
+    /**
+     * What the main light sees of them, without the avatars: a square `DEPTH_COMPONENT32F` texture without mipmaps
+     * and `TEXTURE_COMPARE_MODE`, with `side` pixels along each side. Where nothing is, it has the depth that is
+     * farthest from the light, 0 or 1.
+     */
+    depth: WebGLTexture;
+    side: number;
+    /**
+     * From the world to places in the texture: x and y from 0 at its first pixel to 1, and z as in the texture,
+     * a little away from the light, because it decides how far behind the objects their shadows begin. The
+     * light has no perspective.
+     */
+    matrix: ArrayLike<number>;
+  };
 }
 
 /** Avatars without a canvas. The textures are the core's own: read them before the next frame. */

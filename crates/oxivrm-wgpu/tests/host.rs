@@ -9,8 +9,8 @@ use oxivrm::{
     glam::{Mat4, Vec3},
 };
 use oxivrm_wgpu::{
-    Avatar, BodyShadow, Camera, Glow, HostPicture, HostShadow, Lighting, Quality, Renderer, Scene, Style,
-    wgpu,
+    ApartObjects, Avatar, BodyShadow, Camera, Glow, HostPicture, HostShadow, Lighting, Quality, Renderer,
+    Scene, Style, wgpu,
 };
 
 const SIZE: (u32, u32) = (240, 320);
@@ -306,6 +306,68 @@ fn textures_of_a_part_look_the_same_too() {
     let scene = Scene { camera: away, ..scene };
     let seen = apart.render_apart(device, queue, whole, &scene, &[&avatar], &[]).unwrap();
     assert!(seen.is_empty && seen.shadow.is_some());
+}
+
+#[test]
+fn objects_of_the_engine_shade_a_part() {
+    let Some(engine) = engine() else { return };
+    let (device, queue) = &engine.gpu;
+    let mut apart = Renderer::new(device, queue, common::FORMAT, Quality::Medium);
+    let avatar = Avatar::new(device, queue, &apart, &engine.gltf, &engine.vrm).unwrap();
+    let scene = plain_scene(Style { shadows: true, ..Style::default() });
+    let mut brightness = |objects: Option<ApartObjects>| {
+        apart.set_apart_objects(device, objects);
+        let seen = apart.render_apart(device, queue, SIZE, &scene, &[&avatar], &[]).unwrap();
+        let (size, matrix) = (seen.size, seen.shadow.unwrap().matrix);
+        let copy = engine.texture(size, COLOR, 1);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let blitter = wgpu::util::TextureBlitter::new(device, COLOR);
+        blitter.copy(device, &mut encoder, seen.color, &copy.create_view(&Default::default()));
+        let pixels = engine.read::<8>(encoder, &copy, size).into_iter().map(shown);
+        (pixels.map(|p| u64::from(p[1])).sum::<u64>(), matrix)
+    };
+    let (alone, matrix) = brightness(None);
+    let map = |depth: f32| {
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width: 64, height: 64, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Depth32Float,
+            usage,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let view = texture.create_view(&Default::default());
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(depth),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        queue.submit([encoder.finish()]);
+        view
+    };
+    let places = |scale: f32, offset: f32| {
+        let to_places = Mat4::from_translation(Vec3::new(0.5, 0.5, offset));
+        to_places * Mat4::from_scale(Vec3::new(0.5, 0.5, scale)) * matrix
+    };
+    // Depth may grow or shrink on the way from the light.
+    for (matrix, close, empty) in [(places(1.0, 0.0), 0.0, 1.0), (places(-1.0, 1.0), 1.0, 0.0)] {
+        let (shaded, _) = brightness(Some(ApartObjects { depth: &map(close), matrix }));
+        assert!(shaded < alone * 95 / 100, "{shaded} of {alone}");
+        let (free, _) = brightness(Some(ApartObjects { depth: &map(empty), matrix }));
+        assert_eq!(free, alone, "nothing is there");
+    }
+    assert_eq!(brightness(None).0, alone);
 }
 
 #[test]

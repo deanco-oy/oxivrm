@@ -30,6 +30,8 @@ avatars.pick(raycaster)?.bone;                            // "head"
 
 avatar.boneObject("leftHand").add(mug);                   // your own objects in a hand or on a head
 
+avatars.receiveShadow = true;                             // objects with castShadow shade the avatars
+
 avatars.remove(avatar);
 avatars.dispose();                                        // all of them; the renderer goes on
 ```
@@ -52,7 +54,7 @@ WebGPU, and `three/webgpu`, don't end up on your server either.
 | From the scene | |
 | --- | --- |
 | Camera | perspective or orthographic, also with `setViewOffset` or another lens shift, logarithmic and reversed depth |
-| `DirectionalLight` | the brightest is the main light. Avatars shade themselves, and the scene if `castShadow` is on |
+| `DirectionalLight` | the brightest is the main light. Avatars shade themselves, and the scene if its `castShadow` is on. Objects shade avatars after `avatars.receiveShadow = true` |
 | `AmbientLight`, `HemisphereLight` | yes, as if a hemisphere light always came from straight above |
 | `PointLight`, `SpotLight`, further directional lights | the four that are strongest at the avatars, without shadows in the scene |
 | Fog | yes |
@@ -63,7 +65,11 @@ Avatars look like with other viewers for three.js: without a rim light, film col
 
 ## Limits
 
-- Objects of three.js cast no shadows on avatars. Shadows of avatars need medium or high quality.
+- Objects of three.js cast shadows on avatars only with a `WebGLRenderer`, only in the main light, and only after
+  `avatars.receiveShadow = true`. Without it, nothing is made or drawn for them. With it, three.js draws the objects
+  around the avatars once more per picture, into a map of 1024 x 1024 pixels that takes 5 MB. Things in a hand are there
+  one picture later.
+- Shadows need medium or high quality.
 - `avatars.update` takes one camera. Draw with a second one after another `update(0, other)`. WebXR doesn't work.
 - `update` draws in the size of the current render target, or of the canvas without one. Set the target first if it has
   another size.
@@ -89,6 +95,8 @@ materials and `customDepthMaterial`. These parts are not documented, and may cha
 - `renderer.backend.state.currentDrawbuffers`, kept over `resetState` where there is no WebGPU
 - `renderer.state.buffers.depth`, to switch a reversed depth buffer on again after `resetState`
 - `isDepthTexture` on an `ExternalTexture`
+- for `avatars.receiveShadow`: `renderer.shadowMap.render` within `Scene.onAfterRender`, `isPointLightShadow` against the
+  blur of a `VSMShadowMap`, `Camera._reversedDepth`, and the WebGL texture in `renderer.properties`
 
 `node tests/three.mjs` tries everything above with the installed version, and `THREE=folder` with another one.
 

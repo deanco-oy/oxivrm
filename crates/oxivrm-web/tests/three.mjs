@@ -219,6 +219,40 @@ const tests = [
     assert.ok(seen > 30 && far.every((meters) => meters < 1e-4) && same);
     assert.match(message, /mug is not a VRM bone/);
   }],
+  ["is shaded by things in the scene", () => {
+    // Between the light and the chest, and out of the picture, so that only shadows can change anything.
+    const [chest, light] = [new T.Vector3(...avatar.bonePosition("chest")), sun.position.clone().normalize()];
+    const board = box([0.5, 0.5, 0.5], chest.clone().addScaledVector(light, 1.6).toArray(), "#ffffff");
+    board.castShadow = floor.castShadow = true;
+    const kept = [renderer.autoClear, renderer.shadowMap?.autoUpdate, renderer.info.autoReset];
+    const types = kind === "webgl" ? [T.BasicShadowMap, T.VSMShadowMap, T.PCFShadowMap] : [renderer.shadowMap.type];
+    const found = types.map((type) => {
+      renderer.shadowMap.type = type;
+      // The picture after a change of the type has none yet.
+      const pictures = [false, true, false].map((receives) => {
+        avatars.receiveShadow = receives;
+        return [look(), look(), look(receives ? "shaded" : undefined)][2];
+      });
+      const front = chest.clone().setZ(chest.z + 0.12).toArray();
+      const [without, shaded, again] = pictures;
+      const [, , , low] = bounds(without, shaded);
+      const { y } = new T.Vector3(...avatar.bonePosition("leftFoot")).project(camera);
+      return { bright: colorAt(without, ...front)[1], dark: colorAt(shaded, ...front)[1], changed: changes(without, shaded),
+        onlyAbove: low < (0.5 - y / 2) * H, same: changes(without, again) };
+    });
+    scene.remove(board);
+    floor.castShadow = false;
+    look();
+    return { found, kept: String(kept) === String([renderer.autoClear, renderer.shadowMap?.autoUpdate, renderer.info.autoReset]) };
+  }, ({ found, kept }, kind) => {
+    assert.ok(kept);
+    for (const { bright, dark, changed, onlyAbove, same } of found) {
+      assert.ok(same < 30);
+      // Only with a WebGLRenderer so far.
+      if (kind === "webgl" || kind === "only") assert.ok(dark < bright - 25 && changed > 100 && changed < 6000 && onlyAbove);
+      else assert.ok(changed < 30);
+    }
+  }],
   ["fits every camera", () => {
     const found = {};
     const cube = new T.Mesh(new T.BoxGeometry(0.3, 0.3, 0.3), new T.MeshBasicMaterial({ color: "#ff00ff" }));

@@ -62,7 +62,7 @@ pub use avatar::{Avatar, Loader, Meshes};
 pub use images::GpuImages;
 pub use prop::{Holdout, Model};
 pub use renderer::{
-    Apart, ApartShadow, HostCaster, HostPicture, HostShadow, HostView, Layer, Place, Renderer,
+    Apart, ApartObjects, ApartShadow, HostCaster, HostPicture, HostShadow, HostView, Layer, Place, Renderer,
 };
 pub use scene::{Background, BodyShadow, Camera, Glow, Light, Lighting, Quality, RimLight, Scene, Style};
 pub use surroundings::Surroundings;

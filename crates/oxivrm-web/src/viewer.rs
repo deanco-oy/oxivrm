@@ -54,6 +54,9 @@ pub struct Viewer {
     characters: Vec<Rc<RefCell<Character>>>,
     #[cfg(feature = "props")]
     items: Vec<Rc<RefCell<Item>>>,
+    /// The depth of the objects of another library, as `setObjects` got it and as wgpu reads it.
+    #[cfg(all(feature = "share", feature = "webgl"))]
+    objects: Option<(web_sys::WebGlTexture, wgpu::TextureView)>,
 }
 
 /// The graphics card, and what is on it for every picture. The browser can take it away at any
@@ -311,6 +314,8 @@ impl Viewer {
             characters: Vec::new(),
             #[cfg(feature = "props")]
             items: Vec::new(),
+            #[cfg(all(feature = "share", feature = "webgl"))]
+            objects: None,
         }
     }
 
@@ -752,6 +757,34 @@ impl Viewer {
         } else {
             Camera { fov: 2.0 * (1.0 / p[5]).atan(), shift: Vec2::new(-p[8], -p[9]), ..camera }
         };
+        Ok(())
+    }
+
+    /// Lets objects of another library shade avatars, until it is called without a texture. For `View.objects`
+    /// in index.d.ts, which describes them. Their texture has `side` pixels along each side.
+    #[cfg(all(feature = "share", feature = "webgl"))]
+    #[wasm_bindgen(js_name = setObjects, skip_typescript)]
+    pub fn set_objects(
+        &mut self,
+        depth: Option<web_sys::WebGlTexture>,
+        side: u32,
+        matrix: &[f32],
+    ) -> Result<(), JsError> {
+        let Gpu { device, renderer, .. } = &mut self.gpu;
+        let Some(depth) = depth else {
+            self.objects = None;
+            renderer.set_apart_objects(device, None);
+            return Ok(());
+        };
+        let Ok(matrix) = <[f32; 16]>::try_from(matrix) else {
+            return Err(error("a matrix has 16 numbers"));
+        };
+        if self.objects.as_ref().is_none_or(|(known, _)| *known != depth) {
+            self.objects = Some((depth.clone(), crate::share::depth_of(device, depth, side)?));
+        }
+        let depth = self.objects.as_ref().map(|(_, view)| view);
+        let matrix = oxivrm::glam::Mat4::from_cols_array(&matrix);
+        renderer.set_apart_objects(device, depth.map(|depth| oxivrm_wgpu::ApartObjects { depth, matrix }));
         Ok(())
     }
 

@@ -1147,11 +1147,15 @@ Viewer.prototype.frame = function (seconds, afterAnimations) {
 /** Textures of the core that other libraries can read. */
 const readable = new WeakSet();
 
-Viewer.prototype.frameApart = function (seconds, { width, height, view, projection, near }, afterAnimations) {
+Viewer.prototype.frameApart = function (seconds, { width, height, view, projection, near, objects }, afterAnimations) {
   move(this, seconds, afterAnimations);
   this.setCameraMatrices(view, projection, near);
   const known = viewers.get(this);
+  // Only the core for WebGL has it.
+  if (objects && !this.setObjects) throw new Error("objects of others shade avatars only with WebGL");
   const seen = within(known, () => {
+    if (known.hadObjects || objects) this.setObjects(objects?.depth, objects?.side ?? 0, objects?.matrix ?? []);
+    known.hadObjects = objects !== undefined;
     const apart = this.drawApart(seconds, width, height);
     const gl = known.share?.context;
     for (const [texture, filter] of gl && apart ? [[apart.color, gl.LINEAR], [apart.depth, gl.NEAREST], [apart.shadow?.depth, gl.NEAREST]] : []) {

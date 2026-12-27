@@ -5,6 +5,7 @@ mod host;
 mod lamps;
 mod layers;
 mod lines;
+mod objects;
 
 use std::sync::{Arc, OnceLock, PoisonError};
 
@@ -20,6 +21,8 @@ pub use self::apart::{Apart, ApartShadow};
 use self::host::HostPipelines;
 pub use self::host::{HostCaster, HostPicture, HostShadow, HostView};
 pub use self::layers::{Layer, Place};
+pub use self::objects::ApartObjects;
+use self::objects::Objects;
 use crate::{
     Avatar, Background, Camera, Compression, Light, Lighting, Model, Quality, Scene, Surroundings,
     avatar::{DrawMaterial, Posed, Traits},
@@ -208,6 +211,8 @@ pub struct Renderer {
     quality: Quality,
     /// For drawing into the picture of another engine.
     host: Option<HostPipelines>,
+    /// What shades avatars from outside. Made when an engine first sets it.
+    objects: Option<Objects>,
     /// Samples per pixel of the picture that avatars are drawn into.
     samples: u32,
     /// The format of that picture.
@@ -745,6 +750,7 @@ impl Renderer {
         let keeper = Keeper::new(device, queue);
         Self {
             host,
+            objects: None,
             quality,
             samples,
             color,
@@ -1190,6 +1196,10 @@ impl Renderer {
             frame.light_view_proj = far_view_proj;
             queue.write_buffer(&self.far_frame_buffer, 0, bytes_of(&frame));
         }
+        let objects = self.objects.as_ref().filter(|_| shadows && view.is_none());
+        if let Some(objects) = objects {
+            objects.write(queue, [Some(near.view_proj), far.map(|far| far.view_proj)]);
+        }
         let (top, bottom) = match scene.background {
             Background::Transparent => (Vec4::ZERO, Vec4::ZERO),
             Background::Color(c) => (rgb(c, 1.0), rgb(c, 1.0)),
@@ -1227,8 +1237,11 @@ impl Renderer {
             let all = [(None, &self.shadow)];
             let casters = coarser(&casters, near.extent / shadow_size);
             let group = &self.early_group;
-            let mut pass =
-                self.draw_early(&mut encoder, &self.shadow_map, LoadOp::Clear(1.0), &all, &casters, group);
+            let mut pass = Self::begin_early(&mut encoder, &self.shadow_map, LoadOp::Clear(1.0));
+            if let Some(objects) = objects {
+                objects.draw(&mut pass, 0);
+            }
+            Self::draw_depth(&mut pass, &all, &casters, group);
             if let (Some(room), Some(pipelines)) = (&room, pipelines) {
                 room.draw_near_shadows(&mut pass, pipelines, &near, props);
             }
@@ -1236,14 +1249,11 @@ impl Renderer {
         if let (Some(map), Some(view)) = (&self.far_map, far) {
             let casters = coarser(&crowd.casters, view.extent / shadow_size);
             let pipelines = [(None, &self.shadow)];
-            self.draw_early(
-                &mut encoder,
-                map,
-                LoadOp::Clear(1.0),
-                &pipelines,
-                &casters,
-                &self.far_early_group,
-            );
+            let mut pass = Self::begin_early(&mut encoder, map, LoadOp::Clear(1.0));
+            if let Some(objects) = objects {
+                objects.draw(&mut pass, 1);
+            }
+            Self::draw_depth(&mut pass, &pipelines, &casters, &self.far_early_group);
         }
         if let (Some(room), Some(pipelines), Some(shadow)) = (&room, pipelines, &far_shadow) {
             room.draw_room_shadows(&mut encoder, pipelines, shadow, props);
@@ -1330,12 +1340,20 @@ impl Renderer {
         avatars: &[Shown],
         frame_group: &wgpu::BindGroup,
     ) -> wgpu::RenderPass<'a> {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            depth_stencil_attachment: depth_attachment(view, load, StoreOp::Store),
-            ..Default::default()
-        });
+        let mut pass = Self::begin_early(encoder, view, load);
         Self::draw_depth(&mut pass, pipelines, avatars, frame_group);
         pass
+    }
+
+    fn begin_early<'a>(
+        encoder: &'a mut wgpu::CommandEncoder,
+        view: &TextureView,
+        load: LoadOp<f32>,
+    ) -> wgpu::RenderPass<'a> {
+        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            depth_stencil_attachment: depth_attachment(view, load, StoreOp::Store),
+            ..Default::default()
+        })
     }
 
     /// Draws what [`Renderer::draw_early`] does into a pass that has already begun.

@@ -39,6 +39,12 @@ export class Avatars extends Group {
   private constructor();
   /** For everything else that oxivrm offers. Do not call its `frame`, `run`, `setCamera` or `free`. */
   readonly viewer: Viewer;
+  /**
+   * Whether objects of the scene with `castShadow` shade the avatars, in the light of the main directional light if it
+   * casts shadows too. `false` by default: it then costs nothing, and otherwise the objects around the avatars are
+   * drawn into one more shadow map. Does nothing yet with a `WebGPURenderer`.
+   */
+  receiveShadow: boolean;
   /** Loads a VRM avatar and shows it. */
   load(source: Source, options?: AvatarOptions): Promise<SceneAvatar>;
   /**

@@ -12,6 +12,12 @@ import { createViewer } from "./index.js";
 const LAMPS = 4;
 /** Seconds between looking for new lights in the scene, which takes time in large ones. */
 const SEARCH = 0.5;
+/** Pixels along each side of the map of what shades avatars. */
+const SIDE = 1024;
+/** How many of these pixels its shadows begin behind the objects. */
+const GAP = 2;
+/** How far an avatar reaches from its middle, compared with its height, also with its arms up. */
+const REACH = 0.75;
 
 /** three.js spreads light over all directions, and the core has 1 for white that looks white. */
 const share = (color, brightness) => {
@@ -76,7 +82,9 @@ function lightOf(lights, middle) {
     rimWidth: 0,
     lamps: rest.slice(0, LAMPS).map(({ away, light, ...lamp }) => lamp),
   };
-  return { settings, castsShadow: main?.light.castShadow === true && brightest(main.color) > 0 };
+  // What casts the shadows, if there are any.
+  const caster = main?.light.castShadow === true && brightest(main.color) > 0 ? main.light : undefined;
+  return { settings, caster };
 }
 
 /** For WebGLRenderer. */
@@ -160,7 +168,7 @@ function shadowMaterial() {
     name: "oxivrm shadow",
     side: THREE.DoubleSide,
     uniforms: { map: { value: null }, toWorld: { value: new THREE.Matrix4() }, sun: { value: new THREE.Vector3() },
-      part: { value: new THREE.Vector4(0, 0, 1, 1) } },
+      part: { value: new THREE.Vector4(0, 0, 1, 1) }, objects: { value: null }, toObjects: { value: new THREE.Matrix4() } },
     vertexShader: /* glsl */ `
       uniform mat4 toWorld;
       uniform vec3 sun;
@@ -184,9 +192,41 @@ function shadowMaterial() {
       varying vec2 depths;
       #include <common>
       #include <packing>
+      #ifdef LEAVE_OBJECTS
+        // The map then has them too, and the light already sees them itself.
+        uniform highp sampler2D objects;
+        uniform mat4 toWorld;
+        uniform mat4 toObjects;
+        bool is_object(ivec2 at) {
+          float seen = texelFetch(map, at, 0).x;
+          vec2 middle = (vec2(at) + 0.5) / vec2(textureSize(map, 0)) * 2.0 - 1.0;
+          vec3 there = (toObjects * toWorld * vec4(middle.x, -middle.y, seen, 1.0)).xyz;
+          float found = texture2D(objects, there.xy).x;
+          #ifdef USE_REVERSED_DEPTH_BUFFER
+            return found > 0.0 && there.z <= found + 1e-4;
+          #else
+            return found < 1.0 && there.z >= found - 1e-4;
+          #endif
+        }
+      #endif
       void main() {
-        float seen = texture2D(map, place).x;
+        ivec2 at = ivec2(place * vec2(textureSize(map, 0)));
+        float seen = texelFetch(map, at, 0).x;
         if (seen >= 1.0) discard;
+        #ifdef LEAVE_OBJECTS
+          if (is_object(at)) {
+            // Next to an avatar it goes on a little behind the object, or light would come through between
+            // the two shadows.
+            int away = int(ceil(max(fwidth(place.x), fwidth(place.y)) * float(textureSize(map, 0).x))) + 1;
+            bool is_edge = false;
+            for (int i = 0; i < 4; i++) {
+              ivec2 other = clamp(at + (ivec2(i & 1, i >> 1) * 2 - 1) * away, ivec2(0), textureSize(map, 0) - 1);
+              is_edge = is_edge || (texelFetch(map, other, 0).x < 1.0 && !is_object(other));
+            }
+            if (!is_edge) discard;
+            seen += 0.03 / length(toWorld[2].xyz);
+          }
+        #endif
         float z = mix(depths.x, depths.y, seen);
         #ifdef USE_REVERSED_DEPTH_BUFFER
           float written = clamp(z, 0.0, 1.0);
@@ -221,12 +261,114 @@ function webglPicture() {
     castShadow(casts) {
       mesh.castShadow = casts;
     },
+    leaveObjects(leaves) {
+      if (leaves === "LEAVE_OBJECTS" in shadow.defines) return;
+      shadow.defines = leaves ? { LEAVE_OBJECTS: "" } : {};
+      shadow.needsUpdate = true;
+    },
     dispose() {
       mesh.geometry.dispose();
       material.dispose();
       shadow.dispose();
     },
   };
+}
+
+/**
+ * What the main light sees of the scene around the avatars, without them. Only made when it is needed.
+ *
+ * three.js draws it like its own shadow maps, so cut-outs, skinned meshes and materials of one's own look
+ * the same in it. The shadow map of the light itself has the avatars in it too, and larger pixels.
+ */
+class Around {
+  constructor(renderer) {
+    this.renderer = renderer;
+    const depthTexture = new THREE.DepthTexture(SIDE, SIDE, THREE.FloatType);
+    // Nobody reads the colors.
+    this.target = new THREE.WebGLRenderTarget(SIDE, SIDE, { depthTexture, format: THREE.RedFormat, generateMipmaps: false });
+    this.sun = new THREE.DirectionalLight();
+    this.sun.shadow.mapSize.set(SIDE, SIDE);
+    // Otherwise a VSMShadowMap is blurred right away, which clears the depth.
+    this.sun.shadow.isPointLightShadow = true;
+    this.matrix = new THREE.Matrix4();
+    // three.js draws shadows only while it draws a scene. An empty one does, and changes nothing.
+    this.stage = new THREE.Scene();
+  }
+
+  get texture() {
+    return this.target.depthTexture;
+  }
+
+  /** Returns `View.objects` of index.d.ts, or nothing if it has to wait for the next picture. */
+  draw(scene, light, sun, balls, camera) {
+    const { renderer, stage, target } = this;
+    const { shadowMap, info, xr } = renderer;
+    const { shadow } = this.sun;
+    // three.js makes new maps for its lights when it first meets another type, and it must not be here.
+    if (this.type !== shadowMap.type) {
+      this.type = shadowMap.type;
+      return undefined;
+    }
+    this.fit(light, sun, balls);
+    if (scene.matrixWorldAutoUpdate) scene.updateMatrixWorld();
+    const before = [renderer.getRenderTarget(), renderer.getActiveCubeFace(), renderer.getActiveMipmapLevel()];
+    const kept = [renderer.autoClear, shadowMap.autoUpdate, shadowMap.needsUpdate, info.autoReset, xr.enabled];
+    shadow.map = target;
+    [renderer.autoClear, info.autoReset, xr.enabled] = [false, false, false];
+    stage.onAfterRender = () => {
+      shadowMap.autoUpdate = true;
+      shadowMap.render([this.sun], scene, camera);
+    };
+    try {
+      renderer.setRenderTarget(target);
+      renderer.render(stage, shadow.camera);
+    } finally {
+      [renderer.autoClear, shadowMap.autoUpdate, shadowMap.needsUpdate, info.autoReset, xr.enabled] = kept;
+      renderer.setRenderTarget(...before);
+    }
+    const depth = renderer.properties.get(this.texture).__webglTexture;
+    return { depth, side: SIDE, matrix: this.matrix.elements };
+  }
+
+  /** Lets the light look at the avatars, from as far away as the one of the scene. */
+  fit(light, sun, balls) {
+    const { target, shadow } = this.sun;
+    const { camera } = shadow;
+    // The same axes as those of the camera that looks along the light.
+    const toLight = new THREE.Matrix4().lookAt(sun, a.set(0, 0, 0), camera.up).transpose();
+    const box = new THREE.Box3();
+    for (const { center, radius } of balls) {
+      a.copy(center).applyMatrix4(toLight);
+      box.expandByPoint(b.copy(a).addScalar(radius)).expandByPoint(b.copy(a).subScalar(radius));
+    }
+    const middle = box.getCenter(new THREE.Vector3());
+    const half = Math.max(box.max.x - box.min.x, box.max.y - box.min.y) / 2;
+    const pixel = (2 * half) / SIDE;
+    // Moves by whole pixels, so that edges stay calm while somebody walks.
+    middle.x = Math.round(middle.x / pixel) * pixel;
+    middle.y = Math.round(middle.y / pixel) * pixel;
+    middle.z = a.setFromMatrixPosition(light.matrixWorld).applyMatrix4(toLight).z - light.shadow.camera.near;
+    const deep = Math.max(middle.z - box.min.z, pixel);
+    this.sun.position.copy(middle).applyMatrix4(toLight.transpose());
+    target.position.copy(this.sun.position).sub(sun);
+    this.sun.updateMatrixWorld();
+    target.updateMatrixWorld();
+    Object.assign(camera, { left: -half, right: half, top: half, bottom: -half, near: 0, far: deep });
+    const isReversed = this.renderer.state.buffers.depth.getReversed();
+    camera._reversedDepth = isReversed;
+    camera.updateProjectionMatrix();
+    shadow.updateMatrices(this.sun);
+    this.matrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    // To places from 0 to 1. Shadows begin a little behind the objects that cast them.
+    const gap = ((isReversed ? -GAP : GAP) * pixel) / deep;
+    const places = new THREE.Matrix4().set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, isReversed ? 1 : 0.5, (isReversed ? 0 : 0.5) - gap, 0, 0, 0, 1);
+    this.matrix.premultiply(places);
+  }
+
+  dispose() {
+    this.target.depthTexture.dispose();
+    this.target.dispose();
+  }
 }
 
 /** Puts an object where a bone was in the last picture. */
@@ -323,9 +465,9 @@ export class Avatars extends THREE.Group {
     if (this.searched > SEARCH) {
       this.searched = 0;
       this.lights.length = 0;
-      let top = this;
-      while (top.parent) top = top.parent;
-      top.traverse((object) => object.isLight && this.lights.push(object));
+      this.top = this;
+      while (this.top.parent) this.top = this.top.parent;
+      this.top.traverse((object) => object.isLight && this.lights.push(object));
     }
     const on = this.lights.filter((light) => {
       for (let object = light; object; object = object.parent) if (!object.visible) return false;
@@ -335,13 +477,23 @@ export class Avatars extends THREE.Group {
       light.updateWorldMatrix(true, false);
       light.target?.updateWorldMatrix(true, false);
     }
-    const { settings, castsShadow } = lightOf(on, c);
+    const { settings, caster } = lightOf(on, c);
     const key = JSON.stringify(settings);
     if (key !== this.lit) {
       this.lit = key;
       this.viewer.setLighting(settings, 0);
     }
-    return { sun: settings.direction, castsShadow };
+    return { sun: settings.direction, caster };
+  }
+
+  /** What shades the avatars, as `View.objects` of index.d.ts. */
+  objects(caster, sun, balls, camera) {
+    const { renderer } = this;
+    if (!this.receiveShadow || !caster || balls.length === 0 || renderer.isWebGPURenderer || !renderer.shadowMap.enabled) return undefined;
+    this.around ??= new Around(renderer);
+    // The avatars shade themselves without it.
+    for (const mesh of this.picture.meshes) mesh.visible = false;
+    return this.around.draw(this.top, caster, new THREE.Vector3(...sun).normalize(), balls, camera);
   }
 
   update(seconds, camera, afterAnimations) {
@@ -349,6 +501,7 @@ export class Avatars extends THREE.Group {
     const hide = () => picture.meshes.forEach((mesh) => (mesh.visible = false));
     // Someone may stand on something that moves.
     const middle = c.set(0, 0, 0);
+    const balls = [];
     let count = 0;
     for (const [avatar] of this.shown) {
       const { scene } = avatar;
@@ -357,11 +510,12 @@ export class Avatars extends THREE.Group {
       const toward = 2 * Math.atan2(turn.y, turn.w);
       avatar.place(a.x, a.y, a.z, toward, b.y);
       middle.add(a.setY(a.y + (avatar.height * b.y) / 2));
+      balls.push(new THREE.Sphere(a.clone(), avatar.height * b.y * REACH));
       count++;
     }
     middle.divideScalar(Math.max(count, 1));
     camera.updateWorldMatrix(true, false);
-    const { sun, castsShadow } = this.light(seconds);
+    const { sun, caster } = this.light(seconds);
 
     const target = renderer.getRenderTarget();
     if (target) size.set(target.width, target.height);
@@ -372,7 +526,8 @@ export class Avatars extends THREE.Group {
     const height = Math.max(1, size.y);
     const view = camera.matrixWorldInverse.elements;
     const near = camera.near;
-    const seen = this.viewer.frameApart(seconds, { width, height, view, projection, near }, afterAnimations);
+    const objects = this.objects(caster, sun, balls, camera);
+    const seen = this.viewer.frameApart(seconds, { width, height, view, projection, near, objects }, afterAnimations);
     for (const avatar of this.shown.keys()) {
       for (const [bone, object] of attached.get(avatar)) follow(avatar, bone, object);
     }
@@ -388,12 +543,17 @@ export class Avatars extends THREE.Group {
     picture.set("reach", new THREE.Vector2(near, parallel ? 1000 : 0));
     const away = -a.copy(middle).applyMatrix4(camera.matrixWorldInverse).z;
     picture.set("fallback", parallel ? 1 + (near - away) / 1000 : near / Math.max(away, near));
-    const casts = castsShadow && seen.shadow !== undefined;
+    const casts = caster !== undefined && seen.shadow !== undefined;
     if (casts) {
       picture.set("map", this.wrap("map", seen.shadow.depth, true));
       picture.set("toWorld", new THREE.Matrix4().fromArray(seen.shadow.matrix).invert());
       picture.set("sun", a.fromArray(sun).normalize());
       picture.set("part", new THREE.Vector4().fromArray(seen.shadow.part));
+      if (objects) {
+        picture.set("objects", this.around.texture);
+        picture.set("toObjects", new THREE.Matrix4().fromArray(objects.matrix));
+      }
+      picture.leaveObjects?.(objects !== undefined);
     }
     picture.castShadow(casts);
     for (const mesh of picture.meshes) mesh.visible = !seen.isEmpty || casts;
@@ -419,6 +579,7 @@ export class Avatars extends THREE.Group {
     this.removeFromParent();
     for (const texture of this.textures.values()) texture.dispose();
     this.picture.dispose();
+    this.around?.dispose();
     this.viewer.free();
   }
 }
