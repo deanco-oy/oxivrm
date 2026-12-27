@@ -1,8 +1,13 @@
 //! What shiny surfaces reflect.
 
-use std::f32::consts::{PI, TAU};
+use std::{
+    f32::consts::{PI, TAU},
+    sync::Arc,
+};
 
 use glam::{Vec2, Vec3};
+
+use crate::memory::{Keeper, Memory, Owned};
 
 /// The width of a side of the finest cube, in pixels.
 const SIDE: u32 = 128;
@@ -27,6 +32,7 @@ pub struct Surroundings {
     /// Turns them around the vertical axis, in radians.
     pub turn: f32,
     pub(crate) view: wgpu::TextureView,
+    _memory: Arc<Memory>,
 }
 
 impl Surroundings {
@@ -133,7 +139,8 @@ impl Surroundings {
                 wgpu::Extent3d { width: side, height: side, ..size },
             );
         }
-        Self { brightness: 1.0, turn: 0.0, view: cube_view(&texture) }
+        let memory = Arc::new(Keeper::new(device, queue).keep([Owned::Texture(&texture)]));
+        Self { brightness: 1.0, turn: 0.0, view: cube_view(&texture), _memory: memory }
     }
 }
 

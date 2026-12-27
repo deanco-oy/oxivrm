@@ -45,6 +45,7 @@ mod blocks;
 mod crowd;
 mod images;
 mod lazy;
+mod memory;
 #[cfg(feature = "pack")]
 mod pack;
 mod posing;

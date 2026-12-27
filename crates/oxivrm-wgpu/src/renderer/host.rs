@@ -133,6 +133,7 @@ pub struct HostPicture<'a> {
 struct Map {
     view: TextureView,
     import_buffer: wgpu::Buffer,
+    _memory: Memory,
     /// What it shows in this frame.
     shown: Option<Shows>,
 }
@@ -162,10 +163,12 @@ fn address(avatar: &Avatar) -> usize {
 }
 
 impl Map {
-    fn new(device: &wgpu::Device, size: u32) -> Self {
+    fn new(device: &wgpu::Device, keeper: &Keeper, size: u32) -> Self {
         let usage = TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING;
         let import_buffer = settings(device, size_of::<ImportUniform>());
-        Self { view: texture(device, (size, size), SHADOW, 1, usage), import_buffer, shown: None }
+        let view = texture(device, (size, size), SHADOW, 1, usage);
+        let memory = keeper.keep([Owned::from(&view), Owned::from(&import_buffer)]);
+        Self { view, import_buffer, _memory: memory, shown: None }
     }
 }
 
@@ -180,7 +183,7 @@ pub struct HostView {
     near_map: Option<Map>,
     far_map: Option<Map>,
     /// For rim light.
-    scene_depth: Option<TextureView>,
+    scene_depth: Option<(TextureView, Memory)>,
     /// The surroundings in the group.
     around: Option<TextureView>,
     /// `None` if one of the textures has changed.
@@ -200,7 +203,7 @@ impl HostView {
     /// Bytes of GPU memory that it uses.
     pub fn gpu_bytes(&self) -> u64 {
         let maps = [&self.near_map, &self.far_map].map(|m| m.as_ref().map(|m| &m.view));
-        let textures = maps.into_iter().chain([self.scene_depth.as_ref()]).flatten();
+        let textures = maps.into_iter().chain([self.scene_depth.as_ref().map(|(d, _)| d)]).flatten();
         textures.map(|t| t.texture().width() as u64 * t.texture().height() as u64 * 4).sum()
     }
 }
@@ -368,7 +371,7 @@ impl Renderer {
             let import = self.import(device, queue, map, far, picture.shadows);
             self.draw_map(encoder, &map.view, import, &casters, &view.far_early_group);
         }
-        if let (true, Some(depth)) = (rim, &view.scene_depth) {
+        if let (true, Some((depth, _))) = (rim, &view.scene_depth) {
             let pipelines = [(None, &self.depth)];
             self.draw_early(encoder, depth, LoadOp::Clear(0.0), &pipelines, &crowd.seen, &view.early_group);
         }
@@ -387,15 +390,19 @@ impl Renderer {
             .into_iter()
             .filter(|(map, wanted)| *wanted && map.is_none())
         {
-            *map = Some(Map::new(device, size));
+            *map = Some(Map::new(device, &self.keeper, size));
             view.frame_group = None;
         }
-        let now = view.scene_depth.as_ref().map(|d| (d.texture().width(), d.texture().height()));
+        let now = view.scene_depth.as_ref().map(|(d, _)| (d.texture().width(), d.texture().height()));
         if rim.is_some() && now != rim {
             let usage = TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING;
             view.scene_depth = None;
             view.frame_group = None;
-            view.scene_depth = rim.map(|size| texture(device, size, DEPTH, 1, usage));
+            view.scene_depth = rim.map(|size| {
+                let depth = texture(device, size, DEPTH, 1, usage);
+                let memory = self.keeper.keep([Owned::from(&depth)]);
+                (depth, memory)
+            });
         }
         if view.around.as_ref() != Some(self.around()) {
             view.around = Some(self.around().clone());
@@ -405,7 +412,7 @@ impl Renderer {
             let or_none = |t: Option<&'_ TextureView>| t.unwrap_or(&self.no_depth).clone();
             let near = or_none(view.near_map.as_ref().map(|m| &m.view));
             let far = or_none(view.far_map.as_ref().map(|m| &m.view));
-            let depth = or_none(view.scene_depth.as_ref());
+            let depth = or_none(view.scene_depth.as_ref().map(|(d, _)| d));
             let resources = [
                 view.frame_buffer.as_entire_binding(),
                 BindingResource::TextureView(&near),

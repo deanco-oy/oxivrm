@@ -26,6 +26,7 @@ use crate::{
     crowd::{Crowd, Shown, coarser},
     images::ImagePipelines,
     lazy::Lazy,
+    memory::{Keeper, Memory, Owned},
     posing::{self, POSED_SIZE, Posing},
     prop::{Bounds, EMPTY, ModelDraw, ModelMaterial, corners, union},
     room::{Look, Maps, Room, RoomPipelines, ShadowView, draw_model, overlaps},
@@ -199,6 +200,7 @@ struct Targets {
     post_groups: Vec<wgpu::BindGroup>,
     finish_group: wgpu::BindGroup,
     bytes: u64,
+    _memory: Memory,
 }
 
 /// Draws avatars. Make one per output format and keep it.
@@ -270,6 +272,9 @@ pub struct Renderer {
     picture: Option<TextureView>,
     /// Made when there are some.
     lines: Option<lines::Lines>,
+    pub(crate) keeper: Keeper,
+    /// What it keeps until the end.
+    memory: Memory,
 }
 
 pub(crate) fn texture(
@@ -731,6 +736,8 @@ impl Renderer {
         });
         // Each camera of another engine has its own.
         let shadow_size = if host.is_some() { 1 } else { quality.shadow_size() };
+        let shadow_map = texture(device, (shadow_size, shadow_size), SHADOW, 1, usage);
+        let keeper = Keeper::new(device, queue);
         Self {
             host,
             quality,
@@ -769,7 +776,6 @@ impl Renderer {
             grow: post("grow", COLOR, Some(wgpu::BlendState { color: sum, alpha: sum })),
             finish: post("finish", format, None),
             post_buffer: buffer(80),
-            shadow_map: texture(device, (shadow_size, shadow_size), SHADOW, 1, usage),
             linear_sampler,
             shadow_sampler,
             early_group,
@@ -797,6 +803,9 @@ impl Renderer {
             room: None,
             picture: None,
             lines: None,
+            memory: keeper.keep([Owned::from(&shadow_map)]),
+            shadow_map,
+            keeper,
         }
     }
 
@@ -985,6 +994,10 @@ impl Renderer {
         let pixels = size.0 as u64 * size.1 as u64;
         let glow_bytes: u64 = (1..=levels).map(|k| glow_size(k).0 as u64 * glow_size(k).1 as u64 * 8).sum();
         let own = if samples > 1 { pixels * samples as u64 * 12 } else { pixels * 4 };
+        let depth = texture(device, size, DEPTH, samples, in_pass);
+        let multisampled = (samples > 1).then(|| texture(device, size, COLOR, samples, in_pass));
+        let owned = [&color, &depth].into_iter().chain(&scene_depth).chain(&multisampled).chain(&glow);
+        let memory = self.keeper.keep(owned.map(Owned::from));
         Targets {
             size,
             whole,
@@ -993,12 +1006,13 @@ impl Renderer {
             frame_group: group(device, &self.frame_layout, &frame[..self.posing.frame_bindings()]),
             post_groups: std::iter::once(&color).chain(&glow).map(|v| post(v, &self.white)).collect(),
             finish_group: post(&color, glow.first().unwrap_or(&self.white)),
-            multisampled: (samples > 1).then(|| texture(device, size, COLOR, samples, in_pass)),
-            depth: texture(device, size, DEPTH, samples, in_pass),
+            multisampled,
+            depth,
             color,
             scene_depth,
             glow,
             bytes: pixels * if has.0 { 12 } else { 8 } + own + glow_bytes,
+            _memory: memory,
         }
     }
 
@@ -1053,7 +1067,13 @@ impl Renderer {
         let glow = scene.glow.strength > 0.0 && fine && view.is_some();
         let has = (rim || view.is_none(), glow);
         if !props.is_empty() && self.room.is_none() {
-            self.room = Some(Room::new(device, self.props(device), self.maps(), self.quality.shadow_size()));
+            self.room = Some(Room::new(
+                device,
+                &self.keeper,
+                self.props(device),
+                self.maps(),
+                self.quality.shadow_size(),
+            ));
             // They refer to its shadow map.
             self.targets = None;
         }
@@ -1085,7 +1105,9 @@ impl Renderer {
         if closest.is_some() && self.far_map.is_none() {
             let usage = TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING;
             let size = self.quality.shadow_size();
-            self.far_map = Some(texture(device, (size, size), SHADOW, 1, usage));
+            let map = texture(device, (size, size), SHADOW, 1, usage);
+            self.memory.add([Owned::from(&map)]);
+            self.far_map = Some(map);
             self.targets = None;
             rebind = true;
         }

@@ -16,6 +16,7 @@ use wgpu::BufferUsages;
 use crate::{
     Error, Light, Renderer,
     avatar::pack_normal,
+    memory::{Memory, Owned},
     posing::filled_buffer,
     texture::{ImageJob, Textures, Uploaded, UploadedImage},
 };
@@ -66,6 +67,8 @@ pub(crate) struct ModelMaterial {
     source: usize,
     uniform: MaterialUniform,
     buffer: wgpu::Buffer,
+    _memory: Memory,
+    _images: [Option<UploadedImage>; SLOTS],
 }
 
 pub(crate) struct ModelDraw {
@@ -178,6 +181,7 @@ pub struct Model {
     holdouts: HashMap<usize, Holdout>,
     hidden: HashSet<usize>,
     bytes: u64,
+    _memory: Memory,
 }
 
 pub(crate) type Bounds = (Vec3, Vec3);
@@ -603,10 +607,11 @@ impl ModelMaterial {
         let uniform = uniform(source);
         let usage = BufferUsages::UNIFORM | BufferUsages::COPY_DST;
         let buffer = filled_buffer(device, queue, "oxivrm prop material", bytes_of(&uniform), usage);
-        let views = slots.map(|(texture, srgb)| texture.and_then(|t| textures.view(t.texture, srgb)));
+        let images = slots.map(|(texture, srgb)| texture.and_then(|t| textures.view(t.texture, srgb)));
         let samplers = slots.map(|(texture, _)| textures.sampler(texture.map(|t| t.texture)));
-        let views =
-            views.iter().map(|v| wgpu::BindingResource::TextureView(v.as_ref().unwrap_or(&renderer.white)));
+        let view = |image: &Option<UploadedImage>| image.as_ref().map(|image| image.view.clone());
+        let views = images.each_ref().map(|image| view(image).unwrap_or_else(|| renderer.white.clone()));
+        let views = views.iter().map(wgpu::BindingResource::TextureView);
         let samplers = samplers.iter().map(wgpu::BindingResource::Sampler);
         let resources = std::iter::once(buffer.as_entire_binding()).chain(views).chain(samplers);
         let entries =
@@ -622,6 +627,8 @@ impl ModelMaterial {
             cutout: matches!(source.alpha, Alpha::Mask(_)),
             blend: source.alpha == Alpha::Blend,
             source: index,
+            _memory: renderer.keeper.keep([Owned::from(&buffer)]),
+            _images: images,
             uniform,
             buffer,
         }
@@ -740,7 +747,9 @@ impl Model {
             holdouts: HashMap::new(),
             hidden: HashSet::new(),
             bytes,
+            _memory: renderer.keeper.keep([]),
         };
+        model._memory.add([&model.vertices, &model.indices, &model.places].map(Owned::from));
         model.update(queue, prop);
         model.open_room();
         Ok(model)

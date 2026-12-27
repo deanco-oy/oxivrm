@@ -13,6 +13,7 @@ pub(super) struct Lines {
     /// Everywhere, as faint as the blend constant says.
     behind: RenderPipeline,
     buffer: wgpu::Buffer,
+    _memory: Memory,
     count: u32,
     /// From 0 to 1.
     strength: f32,
@@ -72,10 +73,12 @@ impl Lines {
                 cache: None,
             })
         };
+        let buffer = room_for(device, 0);
         Self {
+            _memory: renderer.keeper.keep([Owned::from(&buffer)]),
+            buffer,
             front: make(CompareFunction::GreaterEqual, None),
             behind: make(CompareFunction::Always, Some(wgpu::BlendState { color: faint, alpha: faint })),
-            buffer: room_for(device, 0),
             count: 0,
             strength: 0.0,
         }
@@ -125,6 +128,7 @@ impl Renderer {
         let mut all = self.lines.take().unwrap_or_else(|| Lines::new(device, self));
         if all.buffer.size() < lines.len() as u64 * SIZE {
             all.buffer = room_for(device, lines.len());
+            all._memory = self.keeper.keep([Owned::from(&all.buffer)]);
         }
         let numbers: Vec<[[f32; 3]; 3]> =
             lines.iter().map(|line| [line.from.into(), line.to.into(), line.color]).collect();

@@ -103,6 +103,15 @@ impl Data {
         }
     }
 
+    /// `None` on WebGL.
+    pub fn buffer(&self) -> Option<&wgpu::Buffer> {
+        match self {
+            Self::Buffer(buffer) => Some(buffer),
+            #[cfg(feature = "webgl")]
+            Self::Texture(_) => None,
+        }
+    }
+
     /// Bytes of GPU memory.
     pub fn bytes(&self) -> u64 {
         match self {
@@ -131,6 +140,15 @@ impl Mesh {
             Moved::Buffer(buffer) => pass.set_vertex_buffer(0, buffer.slice(..)),
             #[cfg(feature = "webgl")]
             Moved::Texture(moved) => pass.set_bind_group(2, &moved.group, &[]),
+        }
+    }
+
+    /// `None` on WebGL.
+    pub fn buffer(&self) -> Option<&wgpu::Buffer> {
+        match &self.result {
+            Moved::Buffer(buffer) => Some(buffer),
+            #[cfg(feature = "webgl")]
+            Moved::Texture(_) => None,
         }
     }
 

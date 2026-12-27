@@ -2,7 +2,7 @@
 
 use std::{
     collections::HashMap,
-    sync::{Mutex, mpsc},
+    sync::{Arc, Mutex, mpsc},
 };
 
 use image::ImageDecoder;
@@ -13,7 +13,10 @@ use wgpu::util::DeviceExt;
 use crate::astc;
 #[cfg(feature = "pack")]
 use crate::pack::Layout;
-use crate::{Quality, bc7, blocks};
+use crate::{
+    Quality, bc7, blocks,
+    memory::{Keeper, Memory, Owned},
+};
 
 /// Without the feature, no image is packed, and the compiler leaves out what is for them.
 #[cfg(not(feature = "pack"))]
@@ -37,7 +40,7 @@ pub(crate) struct Textures<'a> {
     gltf: &'a Gltf,
     max_size: u32,
     compress: Option<Compression>,
-    views: HashMap<(usize, bool), Option<wgpu::TextureView>>,
+    views: HashMap<(usize, bool), Option<UploadedImage>>,
     /// The first image with the same file, for images that the avatar holds more than once.
     originals: Vec<usize>,
     samplers: HashMap<Option<usize>, wgpu::Sampler>,
@@ -109,7 +112,7 @@ impl<'a> Textures<'a> {
             let view = match image {
                 Ok(image) => {
                     self.bytes += image.bytes;
-                    Some(image.view)
+                    Some(image)
                 }
                 Err(error) => {
                     self.warnings
@@ -188,7 +191,7 @@ impl<'a> Textures<'a> {
     }
 
     /// The view of a loaded glTF texture, or `None` if it cannot be read.
-    pub fn view(&self, texture: usize, srgb: bool) -> Option<wgpu::TextureView> {
+    pub fn view(&self, texture: usize, srgb: bool) -> Option<UploadedImage> {
         self.views.get(&(self.image(texture)?, srgb))?.clone()
     }
 
@@ -336,8 +339,10 @@ pub(crate) type Uploaded = (ImageJob, Result<UploadedImage, String>);
 /// An image on the GPU, from [`Loader::upload`](crate::Loader::upload).
 #[derive(Debug, Clone)]
 pub struct UploadedImage {
-    view: wgpu::TextureView,
+    pub(crate) view: wgpu::TextureView,
     bytes: u64,
+    /// Shared by all materials that show it, also those of copies.
+    _memory: Arc<Memory>,
 }
 
 impl UploadedImage {
@@ -350,8 +355,9 @@ impl UploadedImage {
         self.bytes
     }
 
-    pub(crate) fn of(texture: &wgpu::Texture, bytes: u64) -> Self {
-        Self { view: texture.create_view(&Default::default()), bytes }
+    pub(crate) fn of(keeper: &Keeper, texture: &wgpu::Texture, bytes: u64) -> Self {
+        let memory = Arc::new(keeper.keep([Owned::Texture(texture)]));
+        Self { view: texture.create_view(&Default::default()), bytes, _memory: memory }
     }
 
     pub(crate) fn new(
@@ -389,7 +395,7 @@ impl UploadedImage {
             queue.submit([]);
             let _ = device.poll(wgpu::PollType::Poll);
         }
-        Ok(Self::of(&texture, bytes))
+        Ok(Self::of(&Keeper::new(device, queue), &texture, bytes))
     }
 }
 

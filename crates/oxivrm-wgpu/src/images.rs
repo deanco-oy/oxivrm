@@ -11,6 +11,7 @@ use crate::{
     Compression, ImageJob, Loader, ReadyImage, UploadedImage,
     blocks::BLOCK,
     lazy::Lazy,
+    memory::{Memory, Owned},
     posing::filled_buffer,
     renderer::{group, layout},
     texture::{DAMAGED, READABLE, SMALL, Tables},
@@ -146,6 +147,8 @@ pub struct GpuImages {
     used: u64,
     /// By whether the image holds colors.
     tables: [Option<wgpu::Buffer>; 2],
+    /// For when loading ends early.
+    memory: Memory,
 }
 
 impl GpuImages {
@@ -159,6 +162,7 @@ impl GpuImages {
             mapped_at_creation: false,
         });
         Self {
+            memory: loader.keeper.keep([Owned::from(&reports)]),
             loader: loader.clone(),
             reports,
             works: Vec::new(),
@@ -199,7 +203,9 @@ impl GpuImages {
                 | TextureUsages::COPY_SRC
                 | TextureUsages::COPY_DST;
             let levels = size.0.max(size.1).ilog2() + 1;
-            self.texture = Some(texture(device, size, levels, TextureFormat::Rgba8Unorm, usage));
+            let texture = texture(device, size, levels, TextureFormat::Rgba8Unorm, usage);
+            self.memory.add([Owned::Texture(&texture)]);
+            self.texture = Some(texture);
         }
         self.texture.as_ref().ok_or_else(|| "there is no texture".into())
     }
@@ -259,6 +265,7 @@ impl GpuImages {
                 usage: BufferUsages::STORAGE | BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
             });
+            self.memory.add([Owned::from(&larger)]);
             if let Some(old) = self.blocks.replace(larger) {
                 old.destroy();
             }
@@ -325,7 +332,7 @@ impl GpuImages {
                     bytes += u64::from(width * height) * BLOCK as u64;
                 }
                 let count = full_width.div_ceil(4) * full_height.div_ceil(4);
-                (UploadedImage::of(&texture, bytes), Some(count))
+                (UploadedImage::of(&self.loader.keeper, &texture, bytes), Some(count))
             }
             _ => {
                 let texture = plain(device, (full_width, full_height), levels, job.srgb);
@@ -338,7 +345,7 @@ impl GpuImages {
                     encoder.copy_texture_to_texture(from, to, extent);
                     bytes += u64::from(width * height) * 4;
                 }
-                (UploadedImage::of(&texture, bytes), None)
+                (UploadedImage::of(&self.loader.keeper, &texture, bytes), None)
             }
         };
         let is_small = full_width * full_height <= SMALL;
@@ -351,12 +358,14 @@ impl GpuImages {
                 length += u64::from(row_of(width) * height);
             }
             if self.kept.is_empty() || self.used + length > LARGE {
-                self.kept.push(device.create_buffer(&wgpu::BufferDescriptor {
+                let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("oxivrm kept images"),
                     size: LARGE,
                     usage: BufferUsages::COPY_SRC | BufferUsages::COPY_DST,
                     mapped_at_creation: false,
-                }));
+                });
+                self.memory.add([Owned::from(&buffer)]);
+                self.kept.push(buffer);
                 self.used = 0;
             }
             kept.starts.iter_mut().for_each(|start| *start += self.used);
@@ -391,7 +400,7 @@ impl GpuImages {
             let is_damaged = |count: u32| damaged as f32 / count as f32 >= DAMAGED;
             if let Some((_, kept)) = compressed.filter(|(count, _)| differs != 0 && is_damaged(*count)) {
                 old.push(image.texture().clone());
-                image = kept.restore(device, &mut encoder, &buffers, job.srgb);
+                image = kept.restore(&loader, &mut encoder, &buffers, job.srgb);
             }
             if differs == 0 {
                 // Some files hold large images of a single color.
@@ -467,12 +476,12 @@ impl Kept {
 
     fn restore(
         &self,
-        device: &wgpu::Device,
+        loader: &Loader,
         encoder: &mut wgpu::CommandEncoder,
         buffers: &[wgpu::Buffer],
         srgb: bool,
     ) -> UploadedImage {
-        let texture = plain(device, (self.width, self.height), self.starts.len() as u32, srgb);
+        let texture = plain(&loader.device, (self.width, self.height), self.starts.len() as u32, srgb);
         let mut bytes = 0;
         for level in 0..self.starts.len() as u32 {
             let (from, extent) = self.level(buffers, level);
@@ -481,7 +490,7 @@ impl Kept {
             encoder.copy_buffer_to_texture(from, to, extent);
             bytes += u64::from(extent.width * extent.height) * 4;
         }
-        UploadedImage::of(&texture, bytes)
+        UploadedImage::of(&loader.keeper, &texture, bytes)
     }
 }
 

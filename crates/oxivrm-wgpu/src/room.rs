@@ -17,6 +17,7 @@ use crate::{
     Avatar, Background, Model, Scene,
     avatar::BODY_BALLS,
     lazy::Lazy,
+    memory::{Keeper, Memory, Owned},
     posing,
     prop::{Bounds, EMPTY, Foot, ModelDraw, ModelMaterial, PLACE_SIZE, SLOTS, VERTEX_SIZE, corners, union},
     renderer::{COLOR, DEPTH, SHADOW, depth_attachment, group, layout, texture},
@@ -320,6 +321,7 @@ pub(crate) struct Room {
     /// What the map in memory shows.
     drawn: Option<Key>,
     stale: bool,
+    memory: Memory,
 }
 
 #[derive(PartialEq)]
@@ -344,7 +346,13 @@ pub(crate) struct Maps<'a> {
 }
 
 impl Room {
-    pub fn new(device: &wgpu::Device, pipelines: &RoomPipelines, maps: Maps, size: u32) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        keeper: &Keeper,
+        pipelines: &RoomPipelines,
+        maps: Maps,
+        size: u32,
+    ) -> Self {
         let usage = TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING;
         let map = texture(device, (size, size), SHADOW, 1, usage);
         let empty = texture(device, (1, 1), SHADOW, 1, usage);
@@ -375,7 +383,10 @@ impl Room {
                 ];
                 group(device, &pipelines.frame_layout, &resources)
             };
+        let textures = [&map, &empty].map(Owned::from);
+        let buffers = [&room_buffer].into_iter().chain(&casters).map(Owned::from);
         Self {
+            memory: keeper.keep(textures.into_iter().chain(buffers)),
             frame_group: make(maps.near, &map, maps.far, &casters[0], maps.lamps),
             early_groups: [0, 1].map(|i| make(&empty, &empty, &empty, &casters[i], maps.no_lamps)),
             lamps: Vec::new(),
@@ -587,6 +598,7 @@ impl Room {
                 maps.lamp_buffer.as_entire_binding(),
             ];
             let group = group(device, &pipelines.frame_layout, &resources);
+            self.memory.add([Owned::from(&buffer)]);
             self.lamps.push((buffer, group));
         }
         for ((buffer, _), view) in self.lamps.iter().zip(views) {

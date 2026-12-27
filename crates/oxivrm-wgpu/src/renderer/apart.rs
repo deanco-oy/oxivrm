@@ -14,7 +14,8 @@ const STEP: u32 = 64;
 const MARGIN: f32 = 4.0;
 
 /// The part of a picture that avatars cover, from [`Renderer::render_apart`]. The textures belong
-/// to the renderer. They change with the next picture, and may then be others.
+/// to the renderer. They change with the next picture, and may then be others. In browsers, the old
+/// ones then stop working, so take these again after each picture.
 #[derive(Clone, Copy)]
 pub struct Apart<'a> {
     /// Linear light, multiplied by the opacity.

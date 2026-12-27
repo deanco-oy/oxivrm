@@ -237,6 +237,60 @@ await test(
   },
 );
 
+if (!webgl) {
+  await test(
+    "memory of the graphics card comes back when sizes change and avatars go",
+    async () => {
+      const kept = new Set();
+      const originals = [];
+      const change = (type, name, wrap) => {
+        const original = type.prototype[name];
+        originals.push(() => (type.prototype[name] = original));
+        type.prototype[name] = wrap(original);
+      };
+      for (const name of ["createTexture", "createBuffer"]) {
+        change(GPUDevice, name, (make) => function (...all) {
+          const made = make.apply(this, all);
+          kept.add(made);
+          return made;
+        });
+      }
+      for (const type of [GPUTexture, GPUBuffer]) {
+        change(type, "destroy", (destroy) => function () {
+          kept.delete(this);
+          destroy.call(this);
+        });
+      }
+      /** Draws, and waits until the browser has given back what is not needed any more. */
+      const settled = async () => {
+        viewer.frame(1 / 60);
+        await device.queue.onSubmittedWorkDone();
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        return kept.size;
+      };
+      const resize = async () => {
+        for (let i = 0; i < 12; i++) {
+          [canvas.width, canvas.height] = [60 + i, 80 + i];
+          viewer.frame(1 / 60);
+        }
+        return settled();
+      };
+      const sizes = [await resize(), await resize()];
+      const other = await viewer.load("/avatar.vrm");
+      const two = await settled();
+      viewer.remove(other);
+      other.free();
+      const one = await settled();
+      [canvas.width, canvas.height] = [360, 480];
+      originals.forEach((restore) => restore());
+      return { sizes, two, one };
+    },
+    ({ sizes: [first, second], two, one }) => {
+      assert.ok(first > 0 && second === first && two > first + 10 && one === first);
+    },
+  );
+}
+
 await test(
   "the browser reads JPEG and WebP images, also transparent ones",
   async () => {

@@ -35,6 +35,7 @@ pub(super) struct Lamps {
     all: TextureView,
     layers: Vec<Layer>,
     side: u32,
+    _memory: Memory,
 }
 
 /// What one map looks at.
@@ -207,7 +208,9 @@ impl Renderer {
             });
             Layer { view, group: self.group_without_maps(device, &buffer), buffer }
         };
-        self.lamps = Some(Lamps { all, layers: views.into_iter().map(layer).collect(), side });
+        let layers: Vec<_> = views.into_iter().map(layer).collect();
+        let owned = std::iter::once(Owned::from(&all)).chain(layers.iter().map(|l| Owned::from(&l.buffer)));
+        self.lamps = Some(Lamps { _memory: self.keeper.keep(owned), all, layers, side });
         true
     }
 

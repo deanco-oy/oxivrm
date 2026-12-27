@@ -17,6 +17,7 @@ use wgpu::BufferUsages;
 use crate::{
     Camera, Error, Quality, Renderer, crowd,
     images::ImagePipelines,
+    memory::{Keeper, Memory, Owned},
     posing::{Data, Kind, Mesh, Posing, filled_buffer},
     texture::{ImageJob, ReadyImage, Textures, Uploaded, UploadedImage},
 };
@@ -119,7 +120,8 @@ pub(crate) struct DrawMaterial {
     uniform: MaterialUniform,
     buffer: wgpu::Buffer,
     pub group: wgpu::BindGroup,
-    images: [(wgpu::TextureView, wgpu::Sampler); SLOTS],
+    images: [(Option<UploadedImage>, wgpu::Sampler); SLOTS],
+    _memory: Memory,
     traits: Traits,
     /// Scroll and rotation so far. Kept in f64, so that it stays smooth for days.
     motion: [f64; 3],
@@ -166,6 +168,7 @@ pub(crate) struct Posed {
 
 /// What all copies of an avatar share.
 struct Shared {
+    _memory: Memory,
     /// The avatar is around these.
     nodes: Vec<usize>,
     joints: Vec<Joint>,
@@ -200,6 +203,7 @@ pub struct Avatar {
     /// Problems in the file that were worked around.
     pub warnings: Vec<String>,
     shared: Arc<Shared>,
+    _memory: Memory,
     pub(crate) materials: Vec<DrawMaterial>,
     pub(crate) mesh: Mesh,
     pub(crate) uvs: wgpu::Buffer,
@@ -1301,7 +1305,7 @@ impl DrawMaterial {
         let images = slots.map(|(texture, srgb)| {
             let view = texture.and_then(|t| textures.view(t.texture, srgb));
             let sampler = textures.sampler(texture.map(|t| t.texture));
-            (view.unwrap_or_else(|| loader.white.clone()), sampler)
+            (view, sampler)
         });
         let uniform = uniform(&source, &source, state, [0.0; 3], 1.0, packed);
         Self::with_images(device, loader, images, source, uniform, packed)
@@ -1310,7 +1314,7 @@ impl DrawMaterial {
     fn with_images(
         device: &wgpu::Device,
         loader: &Loader,
-        images: [(wgpu::TextureView, wgpu::Sampler); SLOTS],
+        images: [(Option<UploadedImage>, wgpu::Sampler); SLOTS],
         source: Material,
         uniform: MaterialUniform,
         packed: Option<Vec2>,
@@ -1322,7 +1326,9 @@ impl DrawMaterial {
             let i = i as u32 + 1;
             entries.push(wgpu::BindGroupEntry {
                 binding: i,
-                resource: wgpu::BindingResource::TextureView(view),
+                resource: wgpu::BindingResource::TextureView(
+                    view.as_ref().map_or(&loader.white, |v| &v.view),
+                ),
             });
             entries.push(wgpu::BindGroupEntry {
                 binding: i + SLOTS as u32,
@@ -1334,7 +1340,9 @@ impl DrawMaterial {
             layout: &loader.material_layout,
             entries: &entries,
         });
-        Self { traits: Traits::of(&source), motion: [0.0; 3], uniform, buffer, group, packed, images, source }
+        let memory = loader.keeper.keep([Owned::from(&buffer)]);
+        let traits = Traits::of(&source);
+        Self { traits, motion: [0.0; 3], uniform, buffer, group, packed, images, source, _memory: memory }
     }
 
     /// The same material with values of its own.
@@ -1374,6 +1382,7 @@ fn textures_of(vrm: &Vrm, shown: &HashSet<usize>) -> impl Iterator<Item = (usize
 pub struct Loader {
     pub(crate) device: wgpu::Device,
     pub(crate) queue: wgpu::Queue,
+    pub(crate) keeper: Keeper,
     quality: Quality,
     submits: bool,
     #[cfg(feature = "pack")]
@@ -1472,6 +1481,7 @@ impl Renderer {
         Loader {
             device: device.clone(),
             queue: queue.clone(),
+            keeper: self.keeper.clone(),
             quality: self.quality(),
             submits: true,
             #[cfg(feature = "pack")]
@@ -1593,7 +1603,10 @@ impl Avatar {
         built.warnings.append(&mut textures.warnings);
         let Builder { draws, nodes, joints, targets, warnings, .. } = built;
         let shared_bytes = vertices.bytes() + first_delta.bytes() + deltas.bytes();
+        let buffers = [&uvs, &indices].into_iter().chain(&second_uvs);
+        let data = [&vertices, &first_delta, &deltas].into_iter().filter_map(Data::buffer);
         let shared = Shared {
+            _memory: loader.keeper.keep(buffers.chain(data).map(Owned::from)),
             nodes,
             joints,
             targets,
@@ -1628,7 +1641,9 @@ impl Avatar {
         let data = [&shared.vertices, &joints, &shared.first_delta, &shared.deltas, &weights];
         let mesh = posing.mesh(device, data, &pose_params, shared.vertex_count);
         let bytes = joints.bytes() + weights.bytes() + mesh.bytes() + pose_params.size();
+        let buffers = [joints.buffer(), weights.buffer(), mesh.buffer(), Some(&pose_params)];
         Self {
+            _memory: loader.keeper.keep(buffers.into_iter().flatten().map(Owned::from)),
             warnings: Vec::new(),
             uvs: shared.uvs.clone(),
             second_uvs: shared.second_uvs.clone(),
