@@ -349,25 +349,27 @@ fn lamp_shadow(light: Light, world: vec3f, normal: vec3f, skipped: f32) -> f32 {
 // A wide, soft shadow for the body, which also falls on what faces away from the light.
 fn body_shadow_at(world: vec3f, normal: vec3f) -> f32 {
   let light = frame.key_direction.xyz;
-  if (dot(normal, light) < -0.25) { return 0.0; }
+  // The light fades out over what turns away from it. A sudden end would draw a line on round arms.
+  let facing = smoothstep(-0.7, -0.2, dot(normal, light));
+  if (facing <= 0.0) { return 0.0; }
   let radius = frame.body_shadow.w * material.uv_motion.w;
   let q = frame.light_view_proj * vec4f(world + normal * radius * 0.5 + light * frame.shadow.z * 2.0, 1.0);
   let uv = vec2f(0.5 + 0.5 * q.x, 0.5 - 0.5 * q.y);
-  if (any(uv < vec2f(0.0)) || any(uv > vec2f(1.0))) { return far_shadow_at(world, normal); }
+  if (any(uv < vec2f(0.0)) || any(uv > vec2f(1.0))) { return facing * far_shadow_at(world, normal); }
   let wide = radius / frame.shadow.z * frame.shadow.y;
   // The 32 points are spread evenly over a disk. Most of the body is fully lit
   // or fully dark. The first 8 points go around the rim of the disk, where any edge
   // that crosses it shows up.
   var lit = four(uv, q.z, wide * vec4f(0.849905, -0.944037, 0.536604, -0.357895), wide * vec4f(0.446696, 0.248836, -0.834525, 0.855153));
   lit += four(uv, q.z, wide * vec4f(-0.319400, 0.826105, 0.435028, -0.850446), wide * vec4f(-0.888036, -0.381674, 0.759194, -0.271323));
-  if (lit <= 0.0 || lit >= 8.0) { return lit / 8.0; }
+  if (lit <= 0.0 || lit >= 8.0) { return facing * lit / 8.0; }
   lit += four(uv, q.z, wide * vec4f(-0.159645, 0.349803, -0.503642, 0.634370), wide * vec4f(0.146248, -0.222515, 0.207894, -0.139462));
   lit += four(uv, q.z, wide * vec4f(-0.738879, 0.812359, 0.125000, 0.024436), wide * vec4f(0.030551, 0.109307, 0.000000, -0.278438));
   lit += four(uv, q.z, wide * vec4f(0.201222, -0.369267, -0.117003, -0.223135), wide * vec4f(0.262459, -0.065319, 0.435242, -0.429635));
   lit += four(uv, q.z, wide * vec4f(0.484115, 0.242790, 0.179412, -0.540756), wide * vec4f(0.176799, -0.518824, 0.572002, -0.313382));
   lit += four(uv, q.z, wide * vec4f(-0.387148, -0.089437, 0.549070, 0.538958), wide * vec4f(0.550674, -0.690200, 0.462761, -0.536329));
   lit += four(uv, q.z, wide * vec4f(-0.036063, -0.512814, -0.688314, 0.188092), wide * vec4f(0.779791, -0.614530, 0.478904, -0.836060));
-  return lit / 32.0;
+  return facing * lit / 32.0;
 }
 
 // Meters from the camera, apart from a number that is the same everywhere.
@@ -572,7 +574,10 @@ fn shade(in: VertexOut, front: bool, outline: bool) -> vec4f {
   rim += material.rim.rgb * pow(fresnel, max(material.numbers.x, 1e-5));
   color += rim * rim_mask * mix(vec3f(1.0), around, material.rim.w);
   if (shadowed && frame.body_shadow.w > 0.0 && in.body > 0.0) {
-    let dark = (1.0 - body_shadow_at(in.world, smooth_n)) * in.body;
+    // Strands of fur and hair have the normals of what they grow on, so the light is on that side of
+    // them, whichever side the camera sees.
+    let outward = select(smooth_n, smooth_n * side, CUTOUT);
+    let dark = (1.0 - body_shadow_at(in.world, outward)) * in.body;
     color *= mix(vec3f(1.0), frame.body_shadow.rgb, dark);
   }
   color += emission;

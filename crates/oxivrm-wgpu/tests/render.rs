@@ -983,6 +983,82 @@ fn body_shadows_leave_the_head_alone() {
 }
 
 #[test]
+fn body_shadows_know_where_fur_grows() {
+    let Some(mut s) = setup(Quality::High) else { return };
+    // Only the back of the box, seen from inside. The light shines on its other side.
+    let mut back = |mode: &str| {
+        let mut material = toon([0.5; 4], json!({"shadeColorFactor": [0.2, 0.2, 0.2]}));
+        material["pbrMetallicRoughness"]["baseColorFactor"][3] = 1.0.into();
+        (material["alphaMode"], material["doubleSided"]) = (mode.into(), true.into());
+        let mut file = box_file(material, 1.0);
+        (file["accessors"][3]["byteOffset"], file["accessors"][3]["count"]) = (12.into(), 6.into());
+        let (_, avatar) = s.avatar(&Gltf::from_slice(file.to_string().as_bytes()).unwrap());
+        let mut scene = front();
+        scene.style.shadows = true;
+        scene.lighting.direction = Vec3::NEG_Z;
+        let without = at(&s.draw(&scene, &[&avatar]), 100, 100);
+        scene.style.body_shadow = Some(BodyShadow { color: [0.5; 3], softness: 0.016 });
+        (without, at(&s.draw(&scene, &[&avatar]), 100, 100))
+    };
+    let (without, with) = back("MASK");
+    assert_eq!(with, without, "light reaches thin fur from both sides");
+    let (without, with) = back("OPAQUE");
+    assert!(with[0] + 20 < without[0], "the inside of cloth is dark");
+}
+
+#[test]
+fn body_shadows_draw_no_line_on_arms() {
+    let Some(mut s) = setup(Quality::High) else { return };
+    // An upright tube, 6 cm wide.
+    let (mut data, mut corners): (Vec<u8>, Vec<u8>) = Default::default();
+    const SIDES: u16 = 48;
+    let around = |i: u16| {
+        let (x, z) = (f32::from(i) / f32::from(SIDES) * std::f32::consts::TAU).sin_cos();
+        Vec3::new(x, 0.0, z)
+    };
+    let mut floats = |v: Vec3| v.to_array().iter().for_each(|f| data.extend(f.to_le_bytes()));
+    for scale in [0.03, 1.0] {
+        for i in 0..=SIDES {
+            let d = around(i) * scale;
+            [-0.4, 0.4].iter().for_each(|y| floats(if scale < 1.0 { d.with_y(*y) } else { d }));
+        }
+    }
+    for i in (0..SIDES * 2).step_by(2) {
+        [i, i + 2, i + 1, i + 1, i + 2, i + 3].iter().for_each(|i| corners.extend(i.to_le_bytes()));
+    }
+    let count = usize::from(SIDES + 1) * 2;
+    data.extend(corners);
+    let mut file = box_file(toon([1.0; 4], json!({"shadeColorFactor": [1, 1, 1]})), 1.0);
+    let uri = format!("data:application/octet-stream;base64,{}", STANDARD.encode(&data));
+    file["buffers"] = json!([{"byteLength": data.len(), "uri": uri}]);
+    let view = |at: usize, length: usize| json!({"buffer": 0, "byteOffset": at, "byteLength": length});
+    file["bufferViews"] =
+        json!([view(0, count * 12), view(count * 12, count * 12), view(count * 24, SIDES as usize * 12)]);
+    let vec3 = |view| json!({"bufferView": view, "componentType": 5126, "count": count, "type": "VEC3"});
+    let indices = json!({"bufferView": 2, "componentType": 5123, "count": SIDES * 6, "type": "SCALAR"});
+    file["accessors"] = json!([vec3(0), vec3(1), indices]);
+    file["meshes"] =
+        json!([{"primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1}, "indices": 2, "material": 0}]}]);
+    file["extensions"]["VRMC_vrm"]["expressions"] = json!({});
+    let (_, avatar) = s.avatar(&Gltf::from_slice(file.to_string().as_bytes()).unwrap());
+    let mut scene = front();
+    scene.camera = Camera::look_at(Vec3::Z, Vec3::ZERO);
+    scene.camera.orthographic = Some(0.1);
+    scene.style.shadows = false;
+    scene.lighting.direction = Vec3::X;
+    let plain = at(&s.draw(&scene, &[&avatar]), 100, 100);
+    scene.style.shadows = true;
+    scene.style.body_shadow = Some(BodyShadow { color: [0.2; 3], softness: 0.016 });
+    // Skip the last pixels on both sides, which show the outline of the tube.
+    let picture = s.draw(&scene, &[&avatar]);
+    let row: Vec<u8> = (46..154).map(|x| at(&picture, x, 100)[0]).collect();
+    println!("{row:?} {plain:?}");
+    assert!(row[0] + 60 < row[row.len() - 1], "the light comes from the right");
+    let step = row.windows(2).map(|p| p[0].abs_diff(p[1])).max().unwrap();
+    assert!(step <= 8, "a step of {step} between two pixels");
+}
+
+#[test]
 fn hair_that_follows_the_chest_stays_hair() {
     let Some(mut s) = setup(Quality::High) else { return };
     // A box that follows the head, and a little the chest or the neck. By corner: how much it
