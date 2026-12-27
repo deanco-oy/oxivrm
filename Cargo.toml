@@ -16,3 +16,10 @@ strip = "debuginfo"
 # Where the graphics card cannot compress images, this crate does, and loading waits for it.
 [profile.web.package.oxivrm-wgpu]
 opt-level = 3
+
+# These read PNG files.
+[profile.web.package.png]
+opt-level = 3
+
+[profile.web.package.fdeflate]
+opt-level = 3

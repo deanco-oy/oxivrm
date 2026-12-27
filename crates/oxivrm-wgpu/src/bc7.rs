@@ -7,11 +7,16 @@
 
 use glam::Vec4;
 
-use crate::blocks::{BLOCK, Bits, Line, between};
+use crate::blocks::{BLOCK, Bits, Line, between, channels};
 
-/// How far each step is from the first end of a line to the second, out of 64.
-const FINE: [u32; 16] = [0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64];
-const COARSE: [u32; 4] = [0, 21, 43, 64];
+/// The highest of 16 and of 4 steps.
+const FINE: u8 = 15;
+const COARSE: u8 = 3;
+
+/// How far a step is from the first end of a line to the second, out of 64. The GPU has tables with these numbers.
+fn share(last: u8) -> impl Fn(Vec4) -> Vec4 {
+    move |step| (step * (64.0 / f32::from(last)) + 0.5).floor()
+}
 
 /// Turns a line around if its first step has the highest bit set, because that bit is not stored.
 fn turn(mut line: Line, last: u8) -> Line {
@@ -36,9 +41,9 @@ pub(crate) fn encode(block: &[[u8; 4]; 16]) -> ([u8; BLOCK], f32) {
     if block.iter().all(|p| p == &block[0]) {
         return (flat(block[0]), 0.0);
     }
-    let pixels = block.map(|p| Vec4::from_array(p.map(f32::from)));
+    let pixels = channels(block);
     let opaque = block.iter().all(|p| p[3] == 255);
-    let together = Line::fit(&pixels, &FINE, |color| {
+    let together = Line::fit(&pixels, FINE, share(FINE), |color| {
         // All channels share their lowest bit.
         let [even, odd] = [0.0, 1.0].map(|low| {
             let shown = ((color - low) * 0.5).round().clamp(Vec4::ZERO, Vec4::splat(127.0)) * 2.0 + low;
@@ -49,12 +54,13 @@ pub(crate) fn encode(block: &[[u8; 4]; 16]) -> ([u8; BLOCK], f32) {
         shown.to_array().map(|c| c as u32)
     });
     if block.iter().any(|p| p[3] != block[0][3]) {
-        let colors = pixels.map(|p| p.truncate().extend(0.0));
-        let colors = Line::fit(&colors, &COARSE, |color| {
+        let [red, green, blue, alpha] = pixels;
+        let nothing = [Vec4::ZERO; 4];
+        let colors = Line::fit(&[red, green, blue, nothing], COARSE, share(COARSE), |color| {
             let seven = (color * (127.0 / 255.0)).round().clamp(Vec4::ZERO, Vec4::splat(127.0));
             seven.to_array().map(|c| widen(c as u32))
         });
-        let alphas = Line::fit(&pixels.map(|p| Vec4::W * p.w), &COARSE, |alpha| {
+        let alphas = Line::fit(&[nothing, nothing, nothing, alpha], COARSE, share(COARSE), |alpha| {
             alpha.round().clamp(Vec4::ZERO, Vec4::splat(255.0)).to_array().map(|c| c as u32)
         });
         if colors.error + alphas.error < together.error {
@@ -64,7 +70,7 @@ pub(crate) fn encode(block: &[[u8; 4]; 16]) -> ([u8; BLOCK], f32) {
     }
 
     // Mode 6.
-    let Line { ends, steps, error } = turn(together, 15);
+    let Line { ends, steps, error } = turn(together, FINE);
     let mut bits = Bits::default();
     bits.put(1 << 6, 7);
     (0..4).for_each(|c| ends.iter().for_each(|end| bits.put(end[c] >> 1, 7)));
@@ -75,7 +81,7 @@ pub(crate) fn encode(block: &[[u8; 4]; 16]) -> ([u8; BLOCK], f32) {
 
 /// Mode 5, for colors and transparency that do not change together.
 fn apart(colors: Line, alphas: Line) -> [u8; BLOCK] {
-    let (colors, alphas) = (turn(colors, 3), turn(alphas, 3));
+    let (colors, alphas) = (turn(colors, COARSE), turn(alphas, COARSE));
     let mut bits = Bits::default();
     // The two zeros above the mode say that no channels are swapped.
     bits.put(1 << 5, 8);
@@ -86,6 +92,9 @@ fn apart(colors: Line, alphas: Line) -> [u8; BLOCK] {
     bits.all().to_le_bytes()
 }
 
+/// Where the second of four steps is.
+const THIRD: u32 = 21;
+
 /// One color, exactly: every value lies a third of the way between two that can be stored.
 fn flat(color: [u8; 4]) -> [u8; BLOCK] {
     let color = color.map(u32::from);
@@ -94,7 +103,7 @@ fn flat(color: [u8; 4]) -> [u8; BLOCK] {
         let near = color[c] / 2;
         let pairs = (near.saturating_sub(1)..=near).flat_map(|a| (a..=(a + 2).min(127)).map(move |b| (a, b)));
         let exact =
-            pairs.map(|(a, b)| (widen(a), widen(b))).find(|(a, b)| between(*a, *b, COARSE[1]) == color[c]);
+            pairs.map(|(a, b)| (widen(a), widen(b))).find(|(a, b)| between(*a, *b, THIRD) == color[c]);
         let (from, to) = exact.unwrap_or((color[c], color[c]));
         (ends[0][c], ends[1][c]) = (from, to);
     }
@@ -105,6 +114,16 @@ fn flat(color: [u8; 4]) -> [u8; BLOCK] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn steps_are_where_the_gpu_has_them() {
+        let fine = [0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64];
+        for (last, shares) in [(FINE, &fine[..]), (COARSE, &[0, THIRD, 43, 64])] {
+            for (step, wanted) in shares.iter().enumerate() {
+                assert_eq!(share(last)(Vec4::splat(step as f32)), Vec4::splat(*wanted as f32));
+            }
+        }
+    }
 
     fn compress(pixels: &[u8], width: u32, height: u32) -> (Vec<u8>, f32) {
         crate::blocks::compress(pixels, width, height, encode)

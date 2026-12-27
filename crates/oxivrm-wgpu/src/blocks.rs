@@ -5,8 +5,6 @@ use glam::{Mat4, Vec4};
 
 /// Bytes of a compressed block.
 pub(crate) const BLOCK: usize = 16;
-/// The most steps between two stored colors.
-pub(crate) const STEPS: usize = 16;
 /// The squared error of a block from which its colors look different: about 14 out of
 /// 255 for each pixel.
 const VISIBLE: f32 = 16.0 * 192.0;
@@ -29,13 +27,16 @@ pub(crate) fn compress(
         0..0x4000 => 1,
         _ => std::thread::available_parallelism().map_or(1, usize::from).min(rows),
     };
-    let work = |first: usize, part: &mut [u8]| {
+    // One row of blocks. Browsers replace slow code with fast code only between two calls, so this must stay a
+    // function of its own.
+    let work_row = |y: usize, part: &mut [u8]| {
+        let lines =
+            [0, 1, 2, 3].map(|i| &pixels.as_chunks::<4>().0[(y + i).min(height - 1) * width..][..width]);
         let mut damaged = 0;
-        for (i, block) in part.as_chunks_mut::<BLOCK>().0.iter_mut().enumerate() {
-            let (x, y) = (i % (row / BLOCK) * 4, (first + i / (row / BLOCK)) * 4);
+        for (x, block) in part.as_chunks_mut::<BLOCK>().0.iter_mut().enumerate() {
+            let x = x * 4;
             let mut block_pixels = [[0; 4]; 16];
-            for (i, four) in block_pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                let line = &pixels.as_chunks::<4>().0[(y + i).min(height - 1) * width..][..width];
+            for (line, four) in lines.iter().zip(block_pixels.as_chunks_mut::<4>().0) {
                 match line.get(x..x + 4) {
                     Some(line) => four.copy_from_slice(line),
                     None => *four = std::array::from_fn(|i| line[(x + i).min(width - 1)]),
@@ -46,6 +47,10 @@ pub(crate) fn compress(
             damaged += usize::from(error > VISIBLE);
         }
         damaged
+    };
+    let work = |first: usize, part: &mut [u8]| {
+        let rows = part.chunks_exact_mut(row).enumerate();
+        rows.map(|(i, part)| on_its_own(|| work_row((first + i) * 4, part))).sum::<usize>()
     };
     let share_of = |damaged: usize| (damaged * BLOCK) as f32 / (rows * row) as f32;
     if threads == 1 {
@@ -62,6 +67,11 @@ pub(crate) fn compress(
     (out, share_of(damaged))
 }
 
+#[inline(never)]
+fn on_its_own<T>(work: impl FnOnce() -> T) -> T {
+    work()
+}
+
 /// The two ends of a line through color space, and each pixel's step along it.
 pub(crate) struct Line {
     pub ends: [[u32; 4]; 2],
@@ -69,20 +79,17 @@ pub(crate) struct Line {
     pub error: f32,
 }
 
-/// The channels of 16 pixels, four pixels at a time, which processors work on faster than on one
-/// pixel after the other.
-type Channels = [[Vec4; 4]; 4];
+/// Red, green, blue and alpha of 16 pixels, four pixels at a time, which processors work on faster than
+/// on one pixel after the other.
+pub(crate) type Channels = [[Vec4; 4]; 4];
 
-fn channels(pixels: &[Vec4; 16]) -> Channels {
-    let mut channels = [[Vec4::ZERO; 4]; 4];
-    for (i, four) in pixels.as_chunks::<4>().0.iter().enumerate() {
-        let turned = Mat4::from_cols(four[0], four[1], four[2], four[3]).transpose();
-        channels[0][i] = turned.x_axis;
-        channels[1][i] = turned.y_axis;
-        channels[2][i] = turned.z_axis;
-        channels[3][i] = turned.w_axis;
-    }
-    channels
+pub(crate) fn channels(block: &[[u8; 4]; 16]) -> Channels {
+    let four = |c: usize, i: usize| Vec4::from_array(std::array::from_fn(|k| f32::from(block[i * 4 + k][c])));
+    std::array::from_fn(|c| std::array::from_fn(|i| four(c, i)))
+}
+
+fn sum(four: [Vec4; 4]) -> f32 {
+    ((four[0] + four[1]) + (four[2] + four[3])).element_sum()
 }
 
 /// The dot product of each pixel, seen from `origin`, and a direction.
@@ -91,17 +98,31 @@ fn dots(channels: &Channels, origin: Vec4, direction: Vec4) -> [Vec4; 4] {
     std::array::from_fn(|i| (part(0, i) + part(1, i)) + (part(2, i) + part(3, i)))
 }
 
+/// A line whose steps are not whole numbers in bytes yet.
+struct Guess {
+    ends: [[u32; 4]; 2],
+    steps: [Vec4; 4],
+    /// How far each pixel is from the first end to the second, out of 64.
+    shares: [Vec4; 4],
+    error: f32,
+}
+
 impl Line {
-    /// The line that suits these pixels best. `round` turns a color into one that can be stored.
-    pub fn fit(pixels: &[Vec4; 16], shares: &[u32], round: impl Fn(Vec4) -> [u32; 4]) -> Self {
-        let channels = channels(pixels);
-        let sum = pixels.iter().sum::<Vec4>();
-        let mean = sum / 16.0;
+    /// The line that suits these pixels best. `last` is the highest step, `share` turns steps into how far they
+    /// are from the first end to the second, out of 64, and `round` a color into one that can be stored.
+    ///
+    /// All sums of colors and shares are exact, so their order does not matter.
+    pub fn fit(
+        channels: &Channels,
+        last: u8,
+        share: impl Fn(Vec4) -> Vec4,
+        round: impl Fn(Vec4) -> [u32; 4],
+    ) -> Self {
+        let total = Vec4::from_array(channels.map(sum));
+        let mean = total / 16.0;
         // The direction in which the pixels differ most.
-        let spread = |a: usize, b: usize| {
-            let product = |i: usize| (channels[a][i] - mean[a]) * (channels[b][i] - mean[b]);
-            ((product(0) + product(1)) + (product(2) + product(3))).element_sum()
-        };
+        let apart: Channels = std::array::from_fn(|c| channels[c].map(|four| four - mean[c]));
+        let spread = |a: usize, b: usize| sum(std::array::from_fn(|i| apart[a][i] * apart[b][i]));
         let (xy, xz, xw, yz, yw, zw) =
             (spread(0, 1), spread(0, 2), spread(0, 3), spread(1, 2), spread(1, 3), spread(2, 3));
         let spread = Mat4::from_cols(
@@ -116,24 +137,22 @@ impl Line {
         for _ in 0..4 {
             direction = (spread * direction).normalize_or_zero();
         }
-        let along = dots(&channels, mean, direction);
+        let along = dots(channels, mean, direction);
         let ends = [
             along.into_iter().fold(Vec4::ZERO, Vec4::min).min_element(),
             along.into_iter().fold(Vec4::ZERO, Vec4::max).max_element(),
         ];
 
         let ends = ends.map(|end| round(mean + direction * end));
-        let mut best = Self::through(pixels, &channels, shares, ends);
+        let mut best = Guess::new(channels, last, &share, ends);
         for _ in 0..3 {
             // The two ends that fit these steps best, by least squares.
-            let (mut t, mut bb, mut b) = (0.0, 0.0, Vec4::ZERO);
-            for (pixel, step) in pixels.iter().zip(best.steps) {
-                let share = shares[usize::from(step)] as f32 / 64.0;
-                t += share;
-                bb += share * share;
-                b += *pixel * share;
-            }
-            let (aa, ab, a) = (16.0 - 2.0 * t + bb, t - bb, sum - b);
+            let shares = best.shares.map(|four| four / 64.0);
+            let t = sum(shares);
+            let bb = sum(shares.map(|four| four * four));
+            let b = channels.map(|channel| sum(std::array::from_fn(|i| channel[i] * shares[i])));
+            let b = Vec4::from_array(b);
+            let (aa, ab, a) = (16.0 - 2.0 * t + bb, t - bb, total - b);
             let determinant = aa * bb - ab * ab;
             if determinant < 1e-3 {
                 break;
@@ -144,42 +163,43 @@ impl Line {
             if ends == best.ends {
                 break;
             }
-            let next = Self::through(pixels, &channels, shares, ends);
+            let next = Guess::new(channels, last, &share, ends);
             if next.error >= best.error {
                 break;
             }
             best = next;
         }
-        best
-    }
-
-    /// Gives each pixel the closest step between two ends.
-    fn through(pixels: &[Vec4; 16], channels: &Channels, shares: &[u32], ends: [[u32; 4]; 2]) -> Self {
-        let last = shares.len() - 1;
-        let mut palette = [Vec4::ZERO; STEPS];
-        let [from, to] = ends.map(|end| Vec4::from_array(end.map(|c| c as f32)));
-        for (color, share) in palette.iter_mut().zip(shares) {
-            // The same as `between`, as these numbers are small enough to be exact.
-            *color = ((from * (64 - share) as f32 + to * *share as f32 + 32.0) / 64.0).floor();
-        }
-        let line = palette[last] - palette[0];
-        let scale = last as f32 / line.length_squared().max(1e-6);
-        let limit = Vec4::splat(last as f32);
-        let steps = dots(channels, palette[0], line);
-        let steps = steps.map(|four| (four * scale + 0.5).clamp(Vec4::ZERO, limit).to_array());
-        let steps: [u8; 16] = std::array::from_fn(|i| steps[i / 4][i % 4] as u8);
-        let mut error = Vec4::ZERO;
-        for (pixel, step) in pixels.iter().zip(steps) {
-            let gap = *pixel - palette[usize::from(step) % STEPS];
-            error += gap * gap;
-        }
-        Self { ends, steps, error: error.element_sum() }
+        let steps = best.steps.map(|four| four.to_array());
+        let steps = std::array::from_fn(|i| steps[i / 4][i % 4] as u8);
+        Self { ends: best.ends, steps, error: best.error }
     }
 
     /// The same line from the other end. `last` is its highest step.
     pub fn flip(&mut self, last: u8) {
         self.steps = self.steps.map(|step| last - step);
         self.ends.swap(0, 1);
+    }
+}
+
+impl Guess {
+    /// Gives each pixel the closest step between two ends.
+    fn new(channels: &Channels, last: u8, share: impl Fn(Vec4) -> Vec4, ends: [[u32; 4]; 2]) -> Self {
+        let [from, to] = ends.map(|end| Vec4::from_array(end.map(|c| c as f32)));
+        let (line, last) = (to - from, f32::from(last));
+        let scale = last / line.length_squared().max(1e-6);
+        let steps = dots(channels, from, line);
+        let steps = steps.map(|four| (four * scale + 0.5).clamp(Vec4::ZERO, Vec4::splat(last)).floor());
+        let shares = steps.map(share);
+        let mut error = Vec4::ZERO;
+        for (c, channel) in channels.iter().enumerate() {
+            for (four, share) in channel.iter().zip(shares) {
+                // The same as `between`, as these numbers are small enough to be exact.
+                let shown = ((share * line[c] + (from[c] * 64.0 + 32.0)) / 64.0).floor();
+                let gap = *four - shown;
+                error += gap * gap;
+            }
+        }
+        Self { ends, steps, shares, error: error.element_sum() }
     }
 }
 

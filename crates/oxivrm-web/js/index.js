@@ -511,6 +511,8 @@ async function makeAtOnce(viewer, loading) {
  * compiled programs when wgpu makes the same ones again.
  */
 async function makeProgramsAtOnce(viewer, loading) {
+  // This keeps the page busy for a while, and the web workers should have their first images by then.
+  await pause();
   const gl = viewers.get(viewer).canvas.getContext("webgl2");
   if (!gl || gl.isContextLost()) return;
   const done = gl.getExtension("KHR_parallel_shader_compile")?.COMPLETION_STATUS_KHR;
@@ -584,6 +586,9 @@ function startWorker() {
   return worker;
 }
 
+/** Gives memory back at once. Pages often stand still after loading, and browsers then keep it for long. */
+const forget = (bytes) => bytes.buffer.transfer?.(0);
+
 /** Prepares other images in web workers, so that the page keeps moving. */
 async function prepareAll(viewer, loading, images, signal) {
   const total = images.length;
@@ -624,7 +629,10 @@ async function prepareAll(viewer, loading, images, signal) {
       /** Hands over what is ready, and sends the next image. */
       const go = (image) => {
         try {
-          if (image) within(viewers.get(viewer), () => loading.add(index, image));
+          if (image) {
+            within(viewers.get(viewer), () => loading.add(index, image));
+            forget(image[4]);
+          }
           if (next >= total || signal?.aborted) return end();
           index = images[next++];
           const file = loading.file(index) ?? new Uint8Array();
@@ -722,8 +730,9 @@ async function load(viewer, source, begin, options) {
       const { resets } = known;
       const before = viewer.shortages;
       let loading;
+      let file;
       try {
-        loading = await readAll(viewer, source, (bytes) => begin(bytes, true), options);
+        loading = await readAll(viewer, source, (bytes) => begin((file = bytes), true), options);
       } catch (error) {
         if (known.isFreed) continue;
         if (error.code || error.name === "AbortError" || !viewer.lost) throw error;
@@ -742,6 +751,7 @@ async function load(viewer, source, begin, options) {
         continue;
       }
       const made = within(known, () => viewer.finish(loading));
+      forget(file);
       // If the graphics card is reset meanwhile, `recover` reads this file again.
       known.sources.set(made.key, { source, begin });
       await viewer.answer();

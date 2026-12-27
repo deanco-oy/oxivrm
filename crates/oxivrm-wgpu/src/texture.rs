@@ -533,8 +533,8 @@ pub(crate) const DAMAGED: f32 = 0.002;
 
 /// Lookup tables that let mipmaps average colors in linear light.
 pub(crate) struct Tables {
-    pub to_linear: Vec<f32>,
-    pub from_linear: Vec<u8>,
+    pub to_linear: [f32; 256],
+    pub from_linear: [u8; 4096],
 }
 
 impl Tables {
@@ -550,29 +550,46 @@ impl Tables {
             true => 1.055 * c.powf(1.0 / 2.4) - 0.055,
         };
         Self {
-            to_linear: (0..256).map(|i| decode(i as f32 / 255.0)).collect(),
-            from_linear: (0..=4095).map(|i| (encode(i as f32 / 4095.0) * 255.0).round() as u8).collect(),
+            to_linear: std::array::from_fn(|i| decode(i as f32 / 255.0)),
+            from_linear: std::array::from_fn(|i| (encode(i as f32 / 4095.0) * 255.0).round() as u8),
         }
     }
 
     /// Half the size, averaging each block of four pixels.
     fn halve(&self, pixels: &[u8], width: u32, height: u32) -> Vec<u8> {
-        let (new_width, new_height) = ((width / 2).max(1), (height / 2).max(1));
-        let mut out = Vec::with_capacity((new_width * new_height * 4) as usize);
-        for y in 0..new_height {
-            let rows = [y * 2, (y * 2 + 1).min(height - 1)].map(|y| (y * width * 4) as usize);
-            for x in 0..new_width {
-                let columns = [x * 2, (x * 2 + 1).min(width - 1)].map(|x| (x * 4) as usize);
-                let four =
-                    [rows[0] + columns[0], rows[0] + columns[1], rows[1] + columns[0], rows[1] + columns[1]];
-                for channel in 0..3 {
-                    let sum: f32 = four.iter().map(|at| self.to_linear[pixels[at + channel] as usize]).sum();
-                    out.push(self.from_linear[(sum * 0.25 * 4095.0).round() as usize]);
-                }
-                let alpha: u32 = four.iter().map(|at| pixels[at + 3] as u32).sum();
-                out.push(((alpha + 2) / 4) as u8);
-            }
+        let (row, height) = (width as usize * 4, height as usize);
+        let new_row = (width as usize / 2).max(1) * 4;
+        let mut out = vec![0; new_row * (height / 2).max(1)];
+        for (y, line) in out.chunks_exact_mut(new_row).enumerate() {
+            let [above, below] = [y * 2, (y * 2 + 1).min(height - 1)].map(|y| &pixels[y * row..][..row]);
+            self.halve_row(above, below, line);
         }
         out
+    }
+
+    /// A function of its own, because browsers replace slow code with fast code only between two calls.
+    #[inline(never)]
+    fn halve_row(&self, above: &[u8], below: &[u8], out: &mut [u8]) {
+        let average = |four: [&[u8; 4]; 4]| {
+            let color = |channel: usize| {
+                let [a, b, c, d] = four.map(|pixel| self.to_linear[usize::from(pixel[channel])]);
+                let share = (a + b + c + d) * 0.25 * 4095.0;
+                // Like `round`, which WebAssembly has no instruction for.
+                let whole = share as usize;
+                self.from_linear[(whole + usize::from(share - whole as f32 >= 0.5)).min(4095)]
+            };
+            let alpha = four.iter().map(|pixel| u32::from(pixel[3])).sum::<u32>();
+            [color(0), color(1), color(2), ((alpha + 2) / 4) as u8]
+        };
+        let [above, below] = [above, below].map(|line| line.as_chunks::<4>().0);
+        let out = out.as_chunks_mut::<4>().0;
+        if let ([a], [b]) = (above, below) {
+            out[0] = average([a, a, b, b]);
+            return;
+        }
+        let pairs = above.as_chunks::<2>().0.iter().zip(below.as_chunks::<2>().0);
+        for (([a, b], [c, d]), pixel) in pairs.zip(out) {
+            *pixel = average([a, b, c, d]);
+        }
     }
 }

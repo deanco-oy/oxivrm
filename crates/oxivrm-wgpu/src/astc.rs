@@ -9,7 +9,10 @@ use std::sync::LazyLock;
 
 use glam::Vec4;
 
-use crate::blocks::{BLOCK, Bits, Line, STEPS};
+use crate::blocks::{BLOCK, Bits, Channels, Line, channels};
+
+/// The most steps between two stored colors.
+const STEPS: usize = 16;
 
 /// Three numbers for each end of a line: red, green and blue.
 const SOLID: u32 = 8;
@@ -95,7 +98,7 @@ struct Layout {
     closest: [(u8, u8); 256],
     steps: Range,
     /// How far each step is from the first end of a line to the second, out of 64.
-    shares: Vec<u32>,
+    shares: [f32; STEPS],
     /// The number of each step.
     stored: Vec<u8>,
 }
@@ -119,7 +122,9 @@ impl Layout {
         });
         let mut sorted: Vec<(u32, u8)> = (0..=steps.last()).map(|n| (steps.step(n.into()), n)).collect();
         sorted.sort_unstable();
-        let (shares, stored) = sorted.into_iter().unzip();
+        let mut shares = [0.0; STEPS];
+        shares.iter_mut().zip(&sorted).for_each(|(share, (step, _))| *share = *step as f32);
+        let stored = sorted.into_iter().map(|(_, number)| number).collect();
         Self { head: mode | ends << 13, colors, closest, steps, shares, stored }
     }
 
@@ -213,9 +218,11 @@ pub(crate) fn encode(block: &[[u8; 4]; 16]) -> ([u8; BLOCK], f32) {
         let color = block[0].iter().rev().fold(0, |all, c| (all << 16) | (u128::from(*c) * 257));
         return ((color << 64 | 0xffff_ffff_ffff_fdfc).to_le_bytes(), 0.0);
     }
-    let pixels = block.map(|p| Vec4::from_array(p.map(f32::from)));
-    let fit = |layout: &'static Layout, pixels: &[Vec4; STEPS]| {
-        Line::fit(pixels, &layout.shares, |color| layout.round(color))
+    let pixels = channels(block);
+    let fit = |layout: &'static Layout, pixels: &Channels| {
+        let share =
+            |steps: Vec4| Vec4::from_array(steps.to_array().map(|step| layout.shares[step as usize % STEPS]));
+        Line::fit(pixels, layout.steps.last(), share, |color| layout.round(color))
     };
     let solid = block.iter().all(|p| p[3] == 255);
     let [fine, exact] = if solid { &TABLES.solid } else { &TABLES.clear };
@@ -229,8 +236,10 @@ pub(crate) fn encode(block: &[[u8; 4]; 16]) -> ([u8; BLOCK], f32) {
     }
     if block.iter().any(|p| p[3] != block[0][3]) {
         let layout = &TABLES.apart;
-        let colors = fit(layout, &pixels.map(|p| p.truncate().extend(0.0)));
-        let clear = fit(layout, &pixels.map(|p| Vec4::W * p.w));
+        let [red, green, blue, alpha] = pixels;
+        let nothing = [Vec4::ZERO; 4];
+        let colors = fit(layout, &[red, green, blue, nothing]);
+        let clear = fit(layout, &[nothing, nothing, nothing, alpha]);
         let error = colors.error + clear.error;
         if error < line.error {
             return (layout.write(colors, Some(clear)), error);
