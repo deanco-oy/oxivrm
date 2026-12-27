@@ -228,13 +228,16 @@ impl GpuImages {
                 ..Default::default()
             })
         };
-        let image_group = |level: u32, (start, row): (u32, u32)| {
+        // Small ones, needed only until the GPU has done this.
+        let mut passing = self.loader.keeper.keep([]);
+        let mut image_group = |level: u32, (start, row): (u32, u32)| {
             let (width, height) = size(level);
             let level_shown = level - level.min(skip);
             let params =
                 Params { size: [width, height], start, row, slot, level: level_shown, unused: [0; 2] };
             let params =
                 filled_buffer(device, queue, "oxivrm image", bytes_of(&params), BufferUsages::UNIFORM);
+            passing.add([Owned::from(&params)]);
             let view = view(level);
             let resources = [
                 params.as_entire_binding(),
@@ -275,7 +278,10 @@ impl GpuImages {
             let Tables { to_linear, from_linear } = Tables::new(job.srgb);
             let tables: Vec<f32> =
                 to_linear.into_iter().chain(from_linear.into_iter().map(f32::from)).collect();
-            filled_buffer(device, queue, "oxivrm brightness", cast_slice(&tables), BufferUsages::STORAGE)
+            let tables =
+                filled_buffer(device, queue, "oxivrm brightness", cast_slice(&tables), BufferUsages::STORAGE);
+            self.memory.add([Owned::from(&tables)]);
+            tables
         });
         {
             let mut pass = encoder.begin_compute_pass(&Default::default());

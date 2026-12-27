@@ -281,12 +281,29 @@ if (!webgl) {
       viewer.remove(other);
       other.free();
       const one = await settled();
+      // Again and again, on what looks like a real graphics card, which also prepares the images.
+      const info = GPUAdapterInfo.prototype;
+      const honest = Object.getOwnPropertyDescriptor(info, "isFallbackAdapter");
+      Object.defineProperty(info, "isFallbackAdapter", { get: () => false, configurable: true });
+      const real = await oxivrm.createViewer(document.createElement("canvas"));
+      if (honest) Object.defineProperty(info, "isFallbackAdapter", honest);
+      const after = [];
+      for (let i = 0; i < 20; i++) {
+        const next = await real.load("/avatar.vrm");
+        real.frame(1 / 60);
+        real.remove(next);
+        next.free();
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        after.push(kept.size);
+      }
+      real.free();
       [canvas.width, canvas.height] = [360, 480];
       originals.forEach((restore) => restore());
-      return { sizes, two, one };
+      return { sizes, two, one, after };
     },
-    ({ sizes: [first, second], two, one }) => {
+    ({ sizes: [first, second], two, one, after }) => {
       assert.ok(first > 0 && second === first && two > first + 10 && one === first);
+      assert.deepEqual([after.length, after.at(-1)], [20, after[0]]);
     },
   );
 }
