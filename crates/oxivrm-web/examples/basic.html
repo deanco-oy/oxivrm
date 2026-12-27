@@ -11,6 +11,7 @@
 </aside>
 <script type="module">
   import { createViewer, loadMotion } from "../dist/index.js";
+  import { orbit } from "../dist/camera.js";
   import { SAMPLE, SAMPLE_CREDIT } from "./sample.js";
 
   const canvas = document.querySelector("canvas");
@@ -23,6 +24,7 @@
   });
   viewer.setLighting("studio");
   viewer.setBackground("#565b69", "#8d92a0");
+  const view = orbit(viewer); // the mouse and fingers turn, move and zoom
 
   // 2. It loads avatars, from an address or from a file.
   let avatar;
@@ -37,10 +39,7 @@
       }
       avatar = next;
       avatar.setAlive(true); // breathing, blinking and small glances
-      // Avatars start with their arms stretched out. This lets them hang, until an animation plays.
-      const half = (72 * Math.PI) / 360;
-      avatar.setBone("leftUpperArm", 0, 0, -Math.sin(half), Math.cos(half));
-      avatar.setBone("rightUpperArm", 0, 0, Math.sin(half), Math.cos(half));
+      view.frame(avatar); // from head to toe
       message.textContent = credit || avatar.name;
     } catch (error) {
       message.textContent = error.message;
@@ -48,17 +47,7 @@
   }
 
   // 3. It draws every frame. What the page changes in a frame goes into this function.
-  let turn = 0;
-  viewer.run(canvas, () => {
-    if (!avatar) return;
-    const middle = avatar.height / 2;
-    const [x, z] = [Math.sin(turn) * 4, Math.cos(turn) * 4];
-    viewer.setCamera(x, middle, z, 0, middle, 0);
-    avatar.lookAt(x, middle, z);
-  });
-  canvas.onpointermove = (event) => {
-    if (event.buttons) turn -= event.movementX * 0.01;
-  };
+  viewer.run(canvas, () => avatar?.lookAt(...view.eye));
 
   document.ondragover = (event) => event.preventDefault();
   document.ondrop = async (event) => {

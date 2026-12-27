@@ -21,7 +21,7 @@ const run = (program, args, env) =>
 
 const chosen = process.argv.find((option) => option.startsWith("--features="));
 const manifest = readFileSync(join(here, "Cargo.toml"), "utf8");
-const byDefault = [.../^default = \[(.*)\]/m.exec(manifest)[1].matchAll(/"(\w+)"/g)].map(([, name]) => name);
+const byDefault = [.../^default = \[([^\]]*)\]/m.exec(manifest)[1].matchAll(/"(\w+)"/g)].map(([, name]) => name);
 // WebGPU is always there, and WebGL gets a file of its own.
 const everything = [...byDefault.filter((name) => name !== "webgpu"), "webgl"];
 const included = chosen ? chosen.split("=")[1].split(",").filter(Boolean) : everything;

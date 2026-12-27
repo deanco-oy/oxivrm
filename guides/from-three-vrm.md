@@ -13,10 +13,10 @@ with WebGL 2 where that is missing. An optional part, `oxivrm/three`, puts its a
 
 Stay with three-vrm if you
 
-- change the materials of avatars with three.js,
+- replace the materials or shaders of avatars with your own. Colors and settings can change here too,
 - need shadows of other objects on avatars, or WebXR,
 - need the smallest download: oxivrm takes 560 KB with Brotli, or 360 KB with only the basics, or
-- depend on it in Firefox, Safari or on phones today. oxivrm [has not been tested there yet](../README.md).
+- depend on it in Safari or on phones today. oxivrm [has not been tested there yet](../README.md#where-it-was-tried).
 
 ## The same avatar in both
 
@@ -47,7 +47,8 @@ With oxivrm:
 ```js
 const viewer = await createViewer(canvas);
 const avatar = await viewer.load("avatar.vrm");
-viewer.run(canvas, () => viewer.setCamera(0, 1, 5, 0, 1, 0, 30));
+viewer.setCamera(0, 1, 5, 0, 1, 0, 30);
+viewer.run(canvas);
 ```
 
 If your page has a loop of its own, call `viewer.frame(seconds)` in it in place of `run`.
@@ -88,7 +89,9 @@ The calls on avatars below are the same in both.
 | `vrm.meta.metaVersion`, `"0"` or `"1"` | `avatar.vrmVersion`, `"0.x"` or `"1.0"` |
 | `vrm.meta` | `avatar.name`, `avatar.authors`, and `JSON.parse(avatar.metaJson)` as the file has it |
 | `DirectionalLight`, `AmbientLight` | `viewer.setLighting(...)`: a mood, or lights of your own |
-| `PerspectiveCamera` | `viewer.setCamera(x, y, z, toX, toY, toZ, fov)` |
+| `PerspectiveCamera` | `viewer.setCamera(x, y, z, toX, toY, toZ, fov)`, or `frameAvatar` from `oxivrm/camera` |
+| `OrbitControls` | `orbit(viewer)` from `oxivrm/camera` |
+| `vrm.materials`, `material.color`, `shadeColorFactor`, `outlineWidthFactor` | `avatar.setMaterial({ color, shadeColor, outlineWidth }, name)`, `avatar.materialNames` |
 
 ### Bones
 
@@ -101,7 +104,8 @@ The calls on avatars below are the same in both.
 | `getNormalizedBoneNode(name).getWorldQuaternion(...)` | `avatar.worldRotation(name)` |
 | `getNormalizedBoneNode("hips").position` | `avatar.adjustHips(x, y, z)`, which moves them from where they are |
 | `vrm.humanoid.setNormalizedPose(pose)` | `avatar.setBone` for each bone |
-| `vrm.humanoid.autoUpdateHumanBones` | nothing: there are no second bones to update |
+| `vrm.humanoid.autoUpdateHumanBones = false`, then moving the raw bones | `avatar.poseNodes(values)` for the whole skeleton |
+| `vrm.scene.getObjectByName("tail").quaternion` | `avatar.turnNode("tail", x, y, z, w)`, from how the file has it |
 
 Names and rotations are those of the normalized bones, so numbers can be kept. The exception are avatars of VRM 0.x: in
 three-vrm they face −Z, so many pages turn the x and z of their rotations around for them. Leave that out.

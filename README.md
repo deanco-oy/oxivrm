@@ -249,7 +249,7 @@ WebP images themselves. More than half of the desktop size is wgpu.
 | Graphics cards | one: NVIDIA GeForce RTX 2080 | **AMD, Intel**, Apple, Qualcomm, Arm and all others |
 | Systems | Windows 11; Linux only with a software renderer | Linux with a graphics card, macOS, Android, iOS |
 | Graphics systems | DirectX 12, Vulkan | Metal |
-| Browsers | Chrome and Edge, with WebGPU and with WebGL 2 | Firefox, Safari, everything on phones and tablets |
+| Browsers | Chrome and Edge, with WebGPU and with WebGL 2; Firefox only on Linux, with a software renderer | Safari, everything on phones and tablets |
 
 oxivrm is written to work in the untested places too, but nobody has checked. Reports are welcome, also when all is
 well: name the graphics card, the system and its version.

@@ -13,6 +13,7 @@
 </aside>
 <script type="module">
   import { createViewer, loadSpeech } from "../dist/index.js";
+  import { frameAvatar } from "../dist/camera.js";
   import { SAMPLE, SAMPLE_CREDIT } from "./sample.js";
 
   const canvas = document.querySelector("canvas");
@@ -40,10 +41,8 @@
   const player = new Audio();
   let speech;
   let stopListening;
-  const [, eyes] = avatar.bonePosition("head");
+  avatar.lookAt(...frameAvatar(viewer, avatar, "portrait"));
   viewer.run(canvas, () => {
-    viewer.setCamera(0, eyes, 1.6, 0, eyes, 0);
-    avatar.lookAt(0, eyes, 1.6);
     // A recording is known from start to end, so the mouth can move exactly in time with it.
     if (speech && !player.paused) avatar.speakAlong(speech, player.currentTime);
   });

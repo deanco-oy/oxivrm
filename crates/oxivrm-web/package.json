@@ -43,6 +43,7 @@
     "./package.json": "./package.json"
   },
   "sideEffects": [
+    "./demo/demo.js",
     "./dist/element.js"
   ],
   "files": [

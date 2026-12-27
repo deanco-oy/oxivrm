@@ -75,6 +75,11 @@ await example("index", async (page) => {
   for (const link of links) readFileSync(join(root, "examples", link));
 });
 
+await example("element", async (page) => {
+  await page.waitForFunction(() => document.querySelector("vrm-avatar").avatar, null, { timeout: 60_000 });
+  await page.waitForTimeout(500);
+});
+
 await example("basic", async (page) => {
   /** Drops a file on the page, as from a folder. */
   const drop = async (file, name) => {

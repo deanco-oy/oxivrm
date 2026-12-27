@@ -62,8 +62,6 @@
     throw error;
   }
   avatar.setAlive(true);
-  avatar.setBone("leftUpperArm", 0, 0, -Math.sin(0.6), Math.cos(0.6));
-  avatar.setBone("rightUpperArm", 0, 0, Math.sin(0.6), Math.cos(0.6));
   message.textContent = SAMPLE_CREDIT;
 
   const timer = new THREE.Timer();

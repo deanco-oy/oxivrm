@@ -14,6 +14,19 @@ For apps in Rust, start with the [main readme] instead.
 - **A web server**, also on your own computer, because browsers do not let pages from the disk load modules. With a
   bundler, you have one. Without, `npx serve` or `python3 -m http.server` will do.
 
+## The short way
+
+If the avatar only has to stand there, breathe and blink, no code is needed:
+
+```html
+<script type="module" src="main.js"></script>
+<vrm-avatar src="avatar.vrm" background="#565b69 #8d92a0" orbit></vrm-avatar>
+```
+
+with `import "oxivrm/element"` in `main.js`. Without a bundler, use `src="dist/element.js"` in place of `main.js`. The
+attributes `motion="dance.vrma"`, `lighting="sunset"` and `frame="portrait"` do what they say. `orbit` lets visitors
+turn the avatar. For everything else, go on here.
+
 ## 2. The page
 
 The avatar is drawn into a canvas, as large as the page shows it:
@@ -35,6 +48,7 @@ This is `main.js`:
 
 ```js
 import { createViewer } from "oxivrm";
+import { frameAvatar } from "oxivrm/camera";
 
 const canvas = document.querySelector("canvas");
 const viewer = await createViewer(canvas);
@@ -42,23 +56,24 @@ viewer.setLighting("studio");                  // or day, sunset, night, candle,
 viewer.setBackground("#565b69", "#8d92a0");    // from top to bottom. Without colors, the page shows through
 
 const avatar = await viewer.load("avatar.vrm");
+const eye = frameAvatar(viewer, avatar);       // from head to toe. Or "portrait"
 
-viewer.run(canvas, () => {
-  const middle = avatar.height / 2;
-  viewer.setCamera(0, middle, 4,  0, middle, 0);
-});
+viewer.run(canvas);
 ```
 
 The avatar shows sooner if the browser fetches it while the graphics card starts: write
 `const file = fetch("avatar.vrm")` before `createViewer`, and then `await viewer.load(file)`.
 
-`run` draws the canvas again and again, and calls your function before each picture. `setCamera` takes two points: where
-the camera is, and what it looks at.
+`frameAvatar` aims the camera and returns where it is. To aim it yourself, `viewer.setCamera(0, 1, 4, 0, 1, 0)` takes two
+points: where the camera is, and what it looks at. `orbit` from the same file lets visitors turn and zoom.
+
+`run` draws the canvas again and again. If you give it a function, `viewer.run(canvas, () => { ... })`, it calls that before
+each picture.
 
 Points are in meters. +Y is up, and the avatar stands at 0, 0, 0 and faces +Z, toward the camera. That is the same for
 all avatars, also for those of VRM 0.x.
 
-You should now see the avatar with its arms stretched out. This is the T-pose, in which every avatar starts.
+You should now see the avatar, with hanging arms.
 
 ## 4. Bring it to life
 
@@ -72,13 +87,14 @@ avatar.setExpression("happy", 0.6, 0.5);       // to 60%, within half a second
 Every avatar can have `happy`, `angry`, `sad`, `relaxed`, `surprised` and `neutral`, and many have more.
 `avatar.expressions` lists them all. `releaseExpression("happy", 0.5)` gives the face back to animations.
 
-To make it look at something, tell it where that is. In the function of `run`:
+To make it look at something, tell it where that is:
 
 ```js
-avatar.lookAt(0, middle, 4);                   // into the camera
+avatar.lookAt(...eye);                         // into the camera
 ```
 
-The eyes go first, and the head follows. `avatar.lookFreely()` ends it.
+The eyes go first, and the head follows. If the target moves, call it in the function of `run`. `avatar.lookFreely()` ends
+it.
 
 ## 5. Animations
 
@@ -99,12 +115,12 @@ An animation moves over softly from what the avatar did before. One on a higher 
 Without a file, pose the bones yourself:
 
 ```js
-const down = (70 * Math.PI) / 180 / 2;         // half of the angle, as quaternions want it
-avatar.setBone("leftUpperArm", 0, 0, -Math.sin(down), Math.cos(down));
-avatar.setBone("rightUpperArm", 0, 0, Math.sin(down), Math.cos(down));
+const half = (30 * Math.PI) / 180 / 2;         // half of the angle, as quaternions want it
+avatar.setBone("leftUpperArm", 0, 0, -Math.sin(half), Math.cos(half)); // 30 degrees down
 ```
 
-The names are those of VRM 1.0, and the rotations start from the T-pose. They mean the same for every avatar. `Motion`
+The names are those of VRM 1.0. The rotations start from the T-pose, in which the arms point to the sides, and mean the
+same for every avatar. `Motion`
 makes whole animations this way, as in [this example](../crates/oxivrm-web/examples/animation.html).
 
 ## 6. Let it talk
@@ -118,7 +134,6 @@ button.onclick = () => player.play();          // browsers only play sound after
 
 viewer.run(canvas, () => {
   if (!player.paused) avatar.speakAlong(speech, player.currentTime);
-  // and the camera, as before
 });
 ```
 
@@ -147,7 +162,6 @@ Some usual problems:
 | --- | --- |
 | Nothing at all | The canvas has no size. Give it one with CSS. |
 | `not-found`, but the file is there | Its server does not let other sites load it. Put the file on your own, or allow it with CORS. |
-| The avatar stretches its arms out | It has no animation yet: `play` one, or use `setBone`. |
 | Errors about `wasm` | The bundler did not take along `oxivrm_core_bg.wasm`, or the page's policy lacks `'wasm-unsafe-eval'`. |
 
 ## 8. Tidy up
