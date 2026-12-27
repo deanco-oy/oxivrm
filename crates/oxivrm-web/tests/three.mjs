@@ -125,6 +125,19 @@ const tests = [
     const most = Object.entries(calls).sort((a, b) => b[1] - a[1]);
     return { calls: most.reduce((sum, [, count]) => sum + count, 0), most: most.slice(0, 5).map((one) => one.join(" ")) };
   }, ({ calls }, kind) => assert.ok(kind === "webgpu" ? calls === 0 : calls > 100 && calls < 900)],
+  ["mixes see-through parts as three.js does, if asked", () => {
+    const before = look();
+    avatars.viewer.setStyle({ webMixing: true });
+    const mixed = look("webMixing");
+    avatars.viewer.setStyle({ webMixing: false });
+    const again = look();
+    // The chest is not see-through.
+    const chest = (picture) => colorAt(picture, 0, 1.1, 0.1);
+    return { mixed: chest(mixed), usual: chest(before), changed: changes(mixed, before), same: changes(again, before) };
+  }, ({ mixed, usual, changed, same }) => {
+    near(mixed, usual, 2);
+    assert.ok(changed < 2000 && same < 20, `${changed} points changed, then ${same}`);
+  }],
   ["hides behind things and hides them", () => {
     const front = box([0.6, 0.1, 0.1], [0, 1, 0.5], "#ff0000");
     const back = box([3, 0.1, 0.1], [0, 1.1, -0.5], "#0000ff");

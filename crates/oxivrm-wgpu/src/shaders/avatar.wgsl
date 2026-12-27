@@ -13,7 +13,7 @@ struct Frame {
   view: mat4x4f,
   eye: vec4f, // the place of the camera and 1, or the direction to it and 0 without perspective
   screen: vec4f, // width, height, cot(fov / 2) or 2 / height, near or the depth of the picture
-  key_direction: vec4f,
+  key_direction: vec4f, // and whether see-through parts mix as in web viewers
   key_color: vec4f,
   sky: vec4f,
   ground: vec4f,
@@ -593,12 +593,21 @@ fn shade(in: VertexOut, front: bool, outline: bool) -> vec4f {
   return vec4f(color, base.a);
 }
 
+// The color to mix with what is behind it, multiplied by its opacity.
+fn layer(c: vec3f, alpha: f32) -> vec4f {
+  if (frame.key_direction.w > 0.5) {
+    let light = max(c, vec3f(0.0));
+    return vec4f(select(1.055 * pow(light, vec3f(1.0 / 2.4)) - 0.055, light * 12.92, light <= vec3f(0.0031308)) * alpha, alpha);
+  }
+  return vec4f(c * alpha, alpha);
+}
+
 @fragment fn surface_fragment(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec4f {
   let c = shade(in, front, false);
-  return vec4f(c.rgb * c.a, c.a);
+  return layer(c.rgb, c.a);
 }
 
 @fragment fn outline_fragment(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec4f {
   let c = shade(in, front, true);
-  return vec4f(c.rgb * c.a, c.a);
+  return layer(c.rgb, c.a);
 }

@@ -6,6 +6,7 @@ struct Params {
   bottom: vec4f,
   picture: vec4f, // share of its width and height that is shown, 1 if there is one, exposure of the film curve or 0
   part: vec4f, // from the picture to the part of it that was drawn: scale, offset
+  mixing: vec4f, // whether the source has encoded colors, -, -, -
 };
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var linear_s: sampler;
@@ -25,8 +26,23 @@ fn in_part(uv: vec2f) -> vec2f { return uv * params.part.xy + params.part.zw; }
 
 fn brightest(c: vec3f) -> f32 { return max(c.r, max(c.g, c.b)); }
 
+fn to_srgb(c: vec3f) -> vec3f {
+  return select(1.055 * pow(max(c, vec3f(0.0)), vec3f(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3f(0.0031308));
+}
+
+fn to_linear(c: vec3f) -> vec3f {
+  return select(pow((c + 0.055) / 1.055, vec3f(2.4)), c / 12.92, c <= vec3f(0.04045));
+}
+
+// Linear light, multiplied by the opacity.
+fn drawn_at(uv: vec2f) -> vec4f {
+  let c = textureSample(source, linear_s, in_part(uv));
+  if (params.mixing.x > 0.5 && c.a > 0.0) { return vec4f(to_linear(c.rgb / c.a) * c.a, c.a); }
+  return c;
+}
+
 @fragment fn bright(in: Corner) -> @location(0) vec4f {
-  let c = textureSample(source, linear_s, in_part(in.uv)).rgb;
+  let c = drawn_at(in.uv).rgb;
   let kept = c * smoothstep(params.glow.y, params.glow.y + 0.5, brightest(c));
   return vec4f(min(kept, vec3f(12.0)), 0.0);
 }
@@ -58,14 +74,6 @@ fn brightest(c: vec3f) -> f32 { return max(c.r, max(c.g, c.b)); }
   return 0.8 * c;
 }
 
-fn to_srgb(c: vec3f) -> vec3f {
-  return select(1.055 * pow(max(c, vec3f(0.0)), vec3f(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3f(0.0031308));
-}
-
-fn to_linear(c: vec3f) -> vec3f {
-  return select(pow((c + 0.055) / 1.055, vec3f(2.4)), c / 12.92, c <= vec3f(0.04045));
-}
-
 // Colors up to 0.85 stay exactly as painted. Brighter ones roll off and keep their hue instead of clipping to white.
 fn protect(c: vec3f) -> vec3f {
   let m = brightest(c);
@@ -86,7 +94,7 @@ fn film(c: vec3f) -> vec3f {
 }
 
 @fragment fn finish(in: Corner) -> @location(0) vec4f {
-  let drawn = textureSample(source, linear_s, in_part(in.uv));
+  let drawn = drawn_at(in.uv);
   var color = vec3f(0.0);
   if (drawn.a > 0.0) {
     color = drawn.rgb / drawn.a;

@@ -293,6 +293,11 @@ pub struct Style {
     /// textures in their own colors at a brightness of π instead of 1. Applies to all lights, but
     /// not to the rim light. The moods get dark with it.
     pub physical_lights: bool,
+    /// Mixes see-through parts and smooth edges after encoding the colors, as web viewers do, instead of
+    /// in linear light. Blush, lashes and soft hair then look exactly as strong as there. Off by
+    /// default, because linear light is how real layers mix. Not used for
+    /// [`Renderer::draw`](crate::Renderer::draw), and what a [`Layer`](crate::Layer) draws must then be encoded too.
+    pub web_mixing: bool,
 }
 
 impl Style {
@@ -310,6 +315,7 @@ impl Style {
         protect_highlights: false,
         film: None,
         physical_lights: false,
+        web_mixing: false,
     };
     /// For apps that show avatars with the usual web libraries and should keep their look. Copy the
     /// lights with their numbers, and set [`Glow::strength`] to 0. If the app has an ACES film curve,
@@ -332,6 +338,7 @@ impl Default for Style {
             protect_highlights: true,
             film: None,
             physical_lights: false,
+            web_mixing: false,
         }
     }
 }

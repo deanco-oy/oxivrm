@@ -64,6 +64,7 @@ fn scene(shot: &Value) -> Scene {
     if shot["body_shadow"] == true {
         style.body_shadow = Some(Default::default());
     }
+    style.web_mixing = shot["web_mixing"] == true;
     style.film = shot["film"].as_f64().map(|v| v as f32);
     style.soft_face = number(&shot["soft_face"], style.soft_face);
     let glow =

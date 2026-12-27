@@ -109,6 +109,7 @@ avatar.poseNodes(numbers);                                 // or the whole skele
 
 viewer.setStyle({ bodyShadow: true, film: 1 });            // or headShadows: false, for faces without shadows of hair
 viewer.setStyle({ from: "web" });                          // the look of the usual web libraries, with their light values
+viewer.setStyle({ webMixing: true });                      // see-through blush and lashes are exactly as strong as there
 
 canvas.onclick = ({ offsetX, offsetY }) => viewer.pick(avatar, offsetX, offsetY)?.bone; // "head"
 

@@ -144,7 +144,7 @@ impl FrameUniform {
                 zoom(&scene.camera),
                 scene.camera.orthographic.map_or(scene.camera.near, |_| DEPTH_RANGE),
             ),
-            key_direction: lighting.direction.normalize_or(Vec3::Y).extend(0.0),
+            key_direction: lighting.direction.normalize_or(Vec3::Y).extend(flag(style.web_mixing)),
             key_color: light(lighting.color),
             sky: light(lighting.sky),
             ground: light(lighting.ground),
@@ -780,7 +780,7 @@ impl Renderer {
             shrink: post("shrink", COLOR, None),
             grow: post("grow", COLOR, Some(wgpu::BlendState { color: sum, alpha: sum })),
             finish: post("finish", format, None),
-            post_buffer: buffer(80),
+            post_buffer: buffer(96),
             linear_sampler,
             shadow_sampler,
             early_group,
@@ -1211,6 +1211,7 @@ impl Renderer {
             bottom,
             picture,
             part.place(whole),
+            Vec4::new(flag(style.web_mixing), 0.0, 0.0, 0.0),
         ];
         queue.write_buffer(&self.post_buffer, 0, cast_slice(&post));
         let mut encoder = device.create_command_encoder(&Default::default());

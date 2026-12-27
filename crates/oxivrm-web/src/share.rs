@@ -18,6 +18,7 @@ pub(crate) fn describe(device: &wgpu::Device, apart: &Apart) -> JsValue {
     });
     object([
         ("color", handle(apart.color)),
+        ("isEncoded", apart.is_encoded.into()),
         ("depth", handle(apart.depth)),
         ("origin", list([apart.origin.0 as f32, apart.origin.1 as f32])),
         ("size", list([apart.size.0 as f32, apart.size.1 as f32])),

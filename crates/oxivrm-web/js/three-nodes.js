@@ -22,6 +22,7 @@ function stored(renderer, depth) {
 export function nodePicture(renderer, geometry) {
   const values = {
     color: texture(empty(renderer, false)),
+    encoded: uniform(0),
     depth: texture(empty(renderer, true)),
     map: texture(empty(renderer, true)),
     corners: uniform(new THREE.Vector4()),
@@ -32,7 +33,7 @@ export function nodePicture(renderer, geometry) {
     // Where there is anything in the map.
     part: uniform(new THREE.Vector4(0, 0, 1, 1)),
   };
-  const { color, corners, depth, fallback, map, part, reach, sun, toWorld } = values;
+  const { color, corners, depth, encoded, fallback, map, part, reach, sun, toWorld } = values;
   const place = varying(positionGeometry.xy);
   const from = (found) =>
     select(reach.y.equal(0), reach.x.negate().div(found), found.sub(1).mul(reach.y).sub(reach.x));
@@ -45,7 +46,9 @@ export function nodePicture(renderer, geometry) {
   material.vertexNode = vec4(mix(corners.xy, corners.zw, positionGeometry.xy).mul(middle.w), middle.zw);
   const seen = color.sample(place).toVar();
   material.maskNode = seen.a.greaterThan(0);
-  material.colorNode = vec4(seen.rgb.div(max(seen.a, 1e-5)), seen.a);
+  const shown = seen.rgb.div(max(seen.a, 1e-5));
+  const linear = mix(shown.add(0.055).div(1.055).pow(2.4), shown.div(12.92), shown.lessThanEqual(0.04045));
+  material.colorNode = vec4(select(encoded.greaterThan(0.5), linear, shown), seen.a);
   material.depthNode = Fn(() => {
     const size = ivec2(textureSize(depth, int(0)));
     const at = ivec2(place.mul(vec2(size))).toVar();

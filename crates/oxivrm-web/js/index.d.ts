@@ -103,8 +103,10 @@ export interface View {
 
 /** Avatars without a canvas. The textures are the core's own: read them before the next frame. */
 export interface Apart {
-  /** Linear colors, multiplied with their alpha, in `rgba16float`. */
+  /** Linear colors, multiplied with their alpha, in `rgba16float`. sRGB colors if `isEncoded`. */
   color: GPUTexture | WebGLTexture;
+  /** Whether the style has `webMixing`. Divide the colors by their alpha before you turn them into linear ones. */
+  isEncoded: boolean;
   /** In `depth32float`: `near` divided by the distance, and 0 where nothing is. */
   depth: GPUTexture | WebGLTexture;
   /** The part of the picture that the textures cover, in pixels from its top left corner. */
@@ -231,6 +233,11 @@ export interface Style {
   film?: boolean | number;
   /** Whether white light shows textures in their own colors at a brightness of π instead of 1, as in physically based renderers. */
   physicalLights?: boolean;
+  /**
+   * Whether see-through parts and smooth edges mix as in the usual web viewers, so that blush, lashes and soft hair
+   * are exactly as strong as there. Off by default, because in linear light layers mix as real ones do.
+   */
+  webMixing?: boolean;
   /** Lets bright colors keep their hue instead of turning white. `film` replaces it. */
   protectHighlights?: boolean;
   /** How much the shading on faces is calmed, from 0 to 1. */

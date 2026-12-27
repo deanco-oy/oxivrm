@@ -383,6 +383,36 @@ fn transparency_and_cutouts() {
 }
 
 #[test]
+fn see_through_parts_mix_as_in_web_viewers() {
+    let Some(mut s) = setup(Quality::High) else { return };
+    let mut file = box_file(toon([0.6, 0.1, 0.1, 1.0], json!({})), 1.0);
+    let mut veil = toon([0.0, 0.0, 0.6, 0.5], json!({}));
+    veil["alphaMode"] = "BLEND".into();
+    file["materials"].as_array_mut().unwrap().push(veil);
+    let parts = file["meshes"][0]["primitives"].as_array_mut().unwrap();
+    parts.push(parts[0].clone());
+    parts[1]["material"] = 1.into();
+    let (_, avatar) = s.avatar(&Gltf::from_slice(file.to_string().as_bytes()).unwrap());
+    let mut scene = front();
+    let (red, blue) = ([0.54, 0.09, 0.09], [0.0, 0.0, 0.54]);
+    let real = [0, 1, 2].map(|i| (red[i] + blue[i]) / 2.0);
+    assert_color(at(&s.draw(&scene, &[&avatar]), 100, 100), real, 1.0);
+    scene.style.web_mixing = true;
+    let pixel = at(&s.draw(&scene, &[&avatar]), 100, 100);
+    for i in 0..3 {
+        let expected = (encoded(red[i]) + encoded(blue[i])) / 2.0;
+        assert!((f32::from(pixel[i]) - expected).abs() <= 1.5, "got {pixel:?}, expected {expected} at {i}");
+    }
+    // Over a transparent background, and where nothing is see-through, colors stay the same.
+    let plain = s.avatar(&box_with(toon([0.6, 0.1, 0.1, 1.0], json!({})))).1;
+    assert_color(at(&s.draw(&scene, &[&plain]), 100, 100), red, 1.0);
+    let mut veil = toon([1.0, 1.0, 1.0, 0.4], json!({}));
+    veil["alphaMode"] = "BLEND".into();
+    let veil = s.avatar(&box_with(veil)).1;
+    assert_color(at(&s.draw(&scene, &[&veil]), 100, 100), [0.9; 3], 0.4);
+}
+
+#[test]
 fn what_is_cut_out_shows_what_it_touches() {
     let Some(mut s) = setup(Quality::Medium) else { return };
     let solid = toon([0.6, 0.0, 0.0, 1.0], json!({"shadeColorFactor": [0.6, 0.0, 0.0]}));

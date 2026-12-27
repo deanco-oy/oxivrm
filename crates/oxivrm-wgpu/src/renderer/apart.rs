@@ -18,8 +18,11 @@ const MARGIN: f32 = 4.0;
 /// ones then stop working, so take these again after each picture.
 #[derive(Clone, Copy)]
 pub struct Apart<'a> {
-    /// Linear light, multiplied by the opacity.
+    /// Linear light, multiplied by the opacity. With `is_encoded`, sRGB colors instead: divide them by
+    /// the opacity before you turn them into linear light.
     pub color: &'a TextureView,
+    /// As [`Style::web_mixing`](crate::Style::web_mixing) says.
+    pub is_encoded: bool,
     /// `Depth32Float`, 1 at the camera's `near` and 0 where there is nothing. Outlines and
     /// see-through parts are not in it.
     pub depth: &'a TextureView,
@@ -178,6 +181,7 @@ impl Renderer {
         });
         Some(Apart {
             color: &targets.color,
+            is_encoded: scene.style.web_mixing,
             depth: targets.scene_depth.as_ref()?,
             origin: cut?.origin,
             size: targets.size,

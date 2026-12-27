@@ -90,7 +90,7 @@ function pictureMaterial() {
     fog: true,
     uniforms: THREE.UniformsUtils.merge([
       THREE.UniformsLib.fog,
-      { color: { value: null }, depth: { value: null }, corners: { value: new THREE.Vector4() },
+      { color: { value: null }, encoded: { value: 0 }, depth: { value: null }, corners: { value: new THREE.Vector4() },
         reach: { value: new THREE.Vector2() }, fallback: { value: 1 } },
     ]),
     vertexShader: /* glsl */ `
@@ -102,6 +102,7 @@ function pictureMaterial() {
       }`,
     fragmentShader: /* glsl */ `
       uniform sampler2D color;
+      uniform float encoded; // whether its colors are sRGB
       uniform highp sampler2D depth;
       uniform vec2 reach; // the closest distance, and 0, or how deep the picture is without perspective
       uniform float fallback;
@@ -137,7 +138,11 @@ function pictureMaterial() {
         #else
           gl_FragDepth = clip.z / clip.w * 0.5 + 0.5;
         #endif
-        gl_FragColor = vec4(seen.rgb / seen.a, seen.a);
+        vec3 shown = seen.rgb / seen.a;
+        if (encoded > 0.5) {
+          shown = mix(pow((shown + 0.055) / 1.055, vec3(2.4)), shown / 12.92, vec3(lessThanEqual(shown, vec3(0.04045))));
+        }
+        gl_FragColor = vec4(shown, seen.a);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
         #ifdef USE_FOG
@@ -377,6 +382,7 @@ export class Avatars extends THREE.Group {
     const [x, y] = [seen.origin[0] / width, seen.origin[1] / height];
     const [right, down] = [x + seen.size[0] / width, y + seen.size[1] / height];
     picture.set("color", this.wrap("color", seen.color, false));
+    picture.set("encoded", Number(seen.isEncoded));
     picture.set("depth", this.wrap("depth", seen.depth, true));
     picture.set("corners", new THREE.Vector4(x * 2 - 1, 1 - y * 2, right * 2 - 1, 1 - down * 2));
     picture.set("reach", new THREE.Vector2(near, parallel ? 1000 : 0));

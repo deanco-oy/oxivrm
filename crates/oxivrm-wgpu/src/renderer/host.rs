@@ -342,6 +342,8 @@ impl Renderer {
         let shadow_size = self.quality.shadow_size() as f32;
         let mut frame = FrameUniform::new(scene, picture.view_proj, size, near, shadow_size, (shadows, rim));
         frame.origin = Vec4::new(picture.origin.0 as f32, picture.origin.1 as f32, 0.0, 0.0);
+        // The engine mixes the rest of its picture in linear light.
+        frame.key_direction.w = 0.0;
         frame.surroundings = self.reflected();
         frame.surroundings.x *= picture.reflections;
         if !picture.perspective {

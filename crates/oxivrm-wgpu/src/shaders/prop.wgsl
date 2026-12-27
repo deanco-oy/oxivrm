@@ -13,7 +13,7 @@ struct Frame {
   view: mat4x4f,
   eye: vec4f, // the place of the camera and 1, or the direction to it and 0 without perspective
   screen: vec4f,
-  key_direction: vec4f,
+  key_direction: vec4f, // and whether see-through parts mix as in web viewers
   key_color: vec4f,
   sky: vec4f,
   ground: vec4f,
@@ -396,13 +396,22 @@ fn shade(in: VertexOut, front: bool) -> vec4f {
   return vec4f(color + emission, base.a);
 }
 
+// The color to mix with what is behind it, multiplied by its opacity.
+fn layer(c: vec3f, alpha: f32) -> vec4f {
+  if (frame.key_direction.w > 0.5) {
+    let light = max(c, vec3f(0.0));
+    return vec4f(select(1.055 * pow(light, vec3f(1.0 / 2.4)) - 0.055, light * 12.92, light <= vec3f(0.0031308)) * alpha, alpha);
+  }
+  return vec4f(c * alpha, alpha);
+}
+
 @fragment fn prop_solid(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec4f {
-  return vec4f(shade(in, front).rgb, 1.0);
+  return layer(shade(in, front).rgb, 1.0);
 }
 
 @fragment fn prop_see_through(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec4f {
   let c = shade(in, front);
-  return vec4f(c.rgb * c.a, c.a);
+  return layer(c.rgb, c.a);
 }
 
 // not on WebGL {
@@ -414,7 +423,7 @@ struct Covered { @location(0) color: vec4f, @builtin(sample_mask) mask: u32 };
   let c = shade(in, front);
   let count = u32(c.a * f32(samples) + 0.5);
   if (count == 0u) { discard; }
-  return Covered(vec4f(c.rgb, 1.0), (1u << count) - 1u);
+  return Covered(layer(c.rgb, 1.0), (1u << count) - 1u);
 }
 // }
 

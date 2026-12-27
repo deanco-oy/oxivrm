@@ -245,7 +245,7 @@ The keys of the viewer are listed at the top of [viewer.rs].
   WebGL 2 in browsers. On Linux only with a software renderer. **Not tested:** AMD, Intel and all other graphics
   cards, macOS with Metal, and phones. See [Where it was tried].
 - Colors blend in linear light. Some viewers blend them after encoding, so see-through parts and soft edges can look
-  slightly different.
+  slightly different. `style.web_mixing = true` does the same as they do.
 - Outlines measured in screen height follow the specification, which makes them twice as wide on VRM 1.0 avatars
   as in some web viewers. On VRM 0.x avatars they are the same.
 - The glow colors of VRM 0.x avatars are read as linear, as the format stores them. Some viewers convert them from

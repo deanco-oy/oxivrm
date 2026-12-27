@@ -6,6 +6,7 @@ struct Frame { // the start of what avatar.wgsl has
   view: mat4x4f,
   eye: vec4f,
   screen: vec4f, // width, height, -, -
+  key_direction: vec4f, // and whether see-through parts mix as in web viewers
 };
 struct Corner {
   @builtin(position) position: vec4f,
@@ -49,7 +50,16 @@ fn line_vertex(
   return Corner(place, color);
 }
 
+// The color to mix with what is behind it, multiplied by its opacity.
+fn layer(c: vec3f, alpha: f32) -> vec4f {
+  if (frame.key_direction.w > 0.5) {
+    let light = max(c, vec3f(0.0));
+    return vec4f(select(1.055 * pow(light, vec3f(1.0 / 2.4)) - 0.055, light * 12.92, light <= vec3f(0.0031308)) * alpha, alpha);
+  }
+  return vec4f(c * alpha, alpha);
+}
+
 @fragment
 fn line_fragment(corner: Corner) -> @location(0) vec4f {
-  return vec4f(corner.color, 1.0);
+  return layer(corner.color, 1.0);
 }

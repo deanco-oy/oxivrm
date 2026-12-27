@@ -86,6 +86,7 @@ pub(crate) fn restyle(value: &JsValue, style: &mut Style, glow: &mut Glow) -> Re
         ("lampShadows", &mut style.lamp_shadows),
         ("protectHighlights", &mut style.protect_highlights),
         ("physicalLights", &mut style.physical_lights),
+        ("webMixing", &mut style.web_mixing),
     ];
     for (key, part) in flags {
         *part = flag(key).unwrap_or(*part);
