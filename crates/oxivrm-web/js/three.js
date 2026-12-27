@@ -152,15 +152,17 @@ function shadowMaterial() {
   return new THREE.ShaderMaterial({
     name: "oxivrm shadow",
     side: THREE.DoubleSide,
-    uniforms: { map: { value: null }, toWorld: { value: new THREE.Matrix4() }, sun: { value: new THREE.Vector3() } },
+    uniforms: { map: { value: null }, toWorld: { value: new THREE.Matrix4() }, sun: { value: new THREE.Vector3() },
+      part: { value: new THREE.Vector4(0, 0, 1, 1) } },
     vertexShader: /* glsl */ `
       uniform mat4 toWorld;
       uniform vec3 sun;
+      uniform vec4 part; // where there is anything in the map
       varying vec2 place;
       varying vec2 depths;
       void main() {
-        place = position.xy;
-        vec2 at = position.xy * 2.0 - 1.0;
+        place = mix(part.xy, part.zw, position.xy);
+        vec2 at = place * 2.0 - 1.0;
         vec4 near = projectionMatrix * viewMatrix * toWorld * vec4(at.x, -at.y, 0.0, 1.0);
         vec4 far = projectionMatrix * viewMatrix * toWorld * vec4(at.x, -at.y, 1.0, 1.0);
         depths = vec2(near.z, far.z);
@@ -358,6 +360,7 @@ export class Avatars extends THREE.Group {
       picture.set("map", this.wrap("map", seen.shadow.depth, true));
       picture.set("toWorld", new THREE.Matrix4().fromArray(seen.shadow.matrix).invert());
       picture.set("sun", a.fromArray(sun).normalize());
+      picture.set("part", new THREE.Vector4().fromArray(seen.shadow.part));
     }
     picture.castShadow(casts);
     for (const mesh of picture.meshes) mesh.visible = !seen.isEmpty || casts;

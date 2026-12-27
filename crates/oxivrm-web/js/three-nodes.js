@@ -29,8 +29,10 @@ export function nodePicture(renderer, geometry) {
     fallback: uniform(1),
     toWorld: uniform(new THREE.Matrix4()),
     sun: uniform(new THREE.Vector3()),
+    // Where there is anything in the map.
+    part: uniform(new THREE.Vector4(0, 0, 1, 1)),
   };
-  const { color, corners, depth, fallback, map, reach, sun, toWorld } = values;
+  const { color, corners, depth, fallback, map, part, reach, sun, toWorld } = values;
   const place = varying(positionGeometry.xy);
   const from = (found) =>
     select(reach.y.equal(0), reach.x.negate().div(found), found.sub(1).mul(reach.y).sub(reach.x));
@@ -69,14 +71,15 @@ export function nodePicture(renderer, geometry) {
   Object.assign(caster, { side: THREE.DoubleSide, colorWrite: false, depthWrite: false, fog: false });
   // Nothing in the picture itself.
   caster.vertexNode = vec4(2, 2, 2, 1);
-  const lit = positionGeometry.xy.mul(2).sub(1).mul(vec2(1, -1));
+  const used = mix(part.xy, part.zw, positionGeometry.xy);
+  const lit = used.mul(2).sub(1).mul(vec2(1, -1));
   const spot = (depth) => toWorld.mul(vec4(lit, depth, 1));
   // The map only fits this one light.
   const back = cameraViewMatrix.transpose().mul(vec4(0, 0, 1, 0)).xyz;
   const same = back.dot(sun).greaterThan(0.9999);
   caster.castShadowPositionNode = select(same, spot(0).xyz, spot(0).xyz.add(sun.mul(1e6)));
   const depthOf = (depth) => varying(cameraProjectionMatrix.mul(cameraViewMatrix).mul(spot(depth)).z);
-  const shadow = map.sample(place).x;
+  const shadow = map.sample(varying(used)).x;
   caster.maskShadowNode = shadow.lessThan(1);
   caster.depthNode = clamp(stored(renderer, mix(depthOf(0), depthOf(1), shadow)), 0, 1);
 

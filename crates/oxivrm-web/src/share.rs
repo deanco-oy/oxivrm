@@ -8,11 +8,12 @@ use crate::values::{list, object};
 /// An `Apart` as in index.d.ts.
 pub(crate) fn describe(device: &wgpu::Device, apart: &Apart) -> JsValue {
     let handle = |view: &wgpu::TextureView| handle(device, view.texture());
-    let shadow = apart.shadow.map_or(JsValue::UNDEFINED, |(map, matrix)| {
+    let shadow = apart.shadow.map_or(JsValue::UNDEFINED, |shadow| {
         object([
-            ("depth", handle(map)),
-            ("size", map.texture().width().into()),
-            ("matrix", js_sys::Float32Array::from(&matrix.to_cols_array()[..]).into()),
+            ("depth", handle(shadow.depth)),
+            ("size", shadow.depth.texture().width().into()),
+            ("matrix", js_sys::Float32Array::from(&shadow.matrix.to_cols_array()[..]).into()),
+            ("part", list([shadow.part.0.x, shadow.part.0.y, shadow.part.1.x, shadow.part.1.y])),
         ])
     });
     object([

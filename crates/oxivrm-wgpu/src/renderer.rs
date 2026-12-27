@@ -16,7 +16,7 @@ use wgpu::{
     ShaderStages, StoreOp, TextureFormat, TextureUsages, TextureView, util::DeviceExt,
 };
 
-pub use self::apart::Apart;
+pub use self::apart::{Apart, ApartShadow};
 use self::host::HostPipelines;
 pub use self::host::{HostCaster, HostPicture, HostShadow, HostView};
 pub use self::layers::{Layer, Place};
@@ -255,8 +255,8 @@ pub struct Renderer {
     is_apart: bool,
     /// Whether the last picture had no avatars in it.
     shown_nobody: bool,
-    /// Whether the far shadow map shows everybody, and the matrix of the map that does.
-    shown_shadow: Option<(bool, Mat4)>,
+    /// Whether the far shadow map shows everybody, and the matrix and the used part of the map that does.
+    shown_shadow: Option<(bool, Mat4, (Vec2, Vec2))>,
     /// Made when [`GpuImages`](crate::GpuImages) first needs them.
     pub(crate) image_pipelines: Arc<OnceLock<ImagePipelines>>,
     /// Made when the first prop is.
@@ -1090,7 +1090,16 @@ impl Renderer {
         if let Some(room) = &room {
             room.write(queue, &near, far_shadow.as_ref(), avatars, props, scene);
         }
-        self.shown_shadow = shadows.then(|| (far.is_some(), far.as_ref().unwrap_or(&near).view_proj));
+        self.shown_shadow = (shadows && view.is_none()).then(|| {
+            let matrix = far.as_ref().unwrap_or(&near).view_proj;
+            let boxes = crowd.seen.iter().chain(&crowd.casters).map(|s| s.avatar.reach);
+            // Props can be anywhere.
+            let part = match props {
+                [] => apart::lit_part(boxes, matrix, self.quality.shadow_size()),
+                _ => (Vec2::ZERO, Vec2::ONE),
+            };
+            (far.is_some(), matrix, part)
+        });
         let rgb = |c: [f32; 3], w: f32| Vec4::new(c[0], c[1], c[2], w);
         let flag = |on: bool| if on { 1.0 } else { 0.0 };
         let covers = |view: Option<ShadowView>| {

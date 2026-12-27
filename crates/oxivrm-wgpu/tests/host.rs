@@ -285,8 +285,9 @@ fn textures_of_a_part_look_the_same_too() {
     let mut apart = Renderer::new(device, queue, common::FORMAT, Quality::Medium);
     let seen = apart.render_apart(device, queue, whole, &scene, &[&avatar], &[]).unwrap();
     assert!(!seen.is_empty && seen.size.0 < whole.0 / 2, "{:?}", seen.size);
-    let (map, matrix) = seen.shadow.unwrap();
-    assert!(map.texture().width() > 0 && matrix != Mat4::IDENTITY);
+    let shadow = seen.shadow.unwrap();
+    assert!(shadow.depth.texture().width() > 0 && shadow.matrix != Mat4::IDENTITY);
+    assert!((shadow.part.1 - shadow.part.0).element_product() < 0.8, "{:?}", shadow.part);
 
     // The textures are only for reading in shaders.
     let copy = engine.texture(seen.size, COLOR, 1);

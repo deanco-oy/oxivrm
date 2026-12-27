@@ -24,9 +24,34 @@ pub struct Apart<'a> {
     pub size: (u32, u32),
     /// Whether no avatar is in the picture.
     pub is_empty: bool,
-    /// The avatars as [`Lighting::direction`] sees them: a `Depth32Float` texture where 0 is close
-    /// to the light and 1 is empty, and the matrix from the world to it. `None` without shadows.
-    pub shadow: Option<(&'a TextureView, Mat4)>,
+    /// `None` without shadows.
+    pub shadow: Option<ApartShadow<'a>>,
+}
+
+/// The avatars as [`Lighting::direction`] sees them.
+#[derive(Clone, Copy)]
+pub struct ApartShadow<'a> {
+    /// 0 is close to the light and 1 is empty.
+    pub depth: &'a TextureView,
+    /// From the world to the clip space of the texture.
+    pub matrix: Mat4,
+    /// The corners of the part that is not empty, from 0 at the top left to 1.
+    pub part: (Vec2, Vec2),
+}
+
+/// The part of a square shadow map with `side` pixels that boxes cover.
+pub(super) fn lit_part(boxes: impl Iterator<Item = Bounds>, view_proj: Mat4, side: u32) -> (Vec2, Vec2) {
+    let (mut low, mut high) = (Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY));
+    for corner in boxes.flat_map(corners) {
+        let place = view_proj.project_point3(corner).truncate() * Vec2::new(0.5, -0.5) + 0.5;
+        if !place.is_finite() {
+            return (Vec2::ZERO, Vec2::ONE);
+        }
+        (low, high) = (low.min(place), high.max(place));
+    }
+    let margin = MARGIN / side as f32;
+    let (low, high) = ((low - margin).max(Vec2::ZERO), (high + margin).min(Vec2::ONE));
+    if low.cmplt(high).all() { (low, high) } else { (Vec2::ZERO, Vec2::ZERO) }
 }
 
 /// A part of a picture.
@@ -108,9 +133,9 @@ impl Renderer {
         self.is_apart = true;
         let cut = self.render_all(device, queue, None, size, scene, avatars, props, None);
         let targets = self.targets.as_ref()?;
-        let shadow = self.shown_shadow.map(|(far, matrix)| {
+        let shadow = self.shown_shadow.map(|(far, matrix, part)| {
             let far_map = self.far_map.as_ref().filter(|_| far);
-            (far_map.unwrap_or(&self.shadow_map), matrix)
+            ApartShadow { depth: far_map.unwrap_or(&self.shadow_map), matrix, part }
         });
         Some(Apart {
             color: &targets.color,
@@ -157,6 +182,12 @@ mod tests {
         // Whoever stands around the camera needs all of the picture.
         let around = (Vec3::splat(-5.0), Vec3::splat(5.0));
         assert_eq!(Cut::around(&[around], view_proj, whole, None).size, whole);
+        // From the side, only the middle of a map for something larger is used.
+        let light = Mat4::from_scale(Vec3::new(0.5, 0.5, -0.1));
+        let (low, high) = lit_part([body].into_iter(), light, 2048);
+        assert!((low - Vec2::new(0.425, 0.1)).abs().max_element() < 0.003, "{low}");
+        assert!((high - Vec2::new(0.575, 0.5)).abs().max_element() < 0.003, "{high}");
+        assert_eq!(lit_part([].into_iter(), light, 2048), (Vec2::ZERO, Vec2::ZERO));
         // Nobody needs next to nothing.
         assert_eq!(Cut::around(&[], view_proj, whole, None).size, (STEP, STEP));
     }

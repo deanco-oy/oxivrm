@@ -251,6 +251,23 @@ const tests = [
     look();
     return { dark, lit };
   }, ({ dark, lit }) => assert.ok(dark.flat().every((value) => value < lit * 0.75))],
+  ["draws only the used part of the shadow, and misses nothing", async () => {
+    const { viewer } = avatars;
+    const { frameApart } = viewer;
+    let part;
+    const pictures = [];
+    for (const all of [false, true]) {
+      viewer.frameApart = function (...settings) {
+        const seen = frameApart.apply(this, settings);
+        part = seen.shadow.part;
+        return all ? { ...seen, shadow: { ...seen.shadow, part: [0, 0, 1, 1] } } : seen;
+      };
+      await new Promise(requestAnimationFrame);
+      pictures.push(look());
+    }
+    delete viewer.frameApart;
+    return { other: changes(...pictures), area: (part[2] - part[0]) * (part[3] - part[1]) };
+  }, ({ other, area }) => assert.ok(other < 10 && area > 0.02 && area < 0.7)],
   ["draws into a render target and into another size", async () => {
     const target = new T.WebGLRenderTarget ? new T.WebGLRenderTarget(160, 120, { samples: 4 }) : new T.RenderTarget(160, 120, { samples: 4 });
     renderer.setRenderTarget(target);

@@ -92,8 +92,11 @@ export interface Apart {
   size: [number, number];
   /** Whether no avatar is in sight. */
   isEmpty: boolean;
-  /** What the main light sees, if avatars cast shadows. */
-  shadow?: { depth: GPUTexture | WebGLTexture; size: number; matrix: Float32Array };
+  /**
+   * What the main light sees, if avatars cast shadows. `part` has the left, top, right and bottom of what is not
+   * empty in it, from 0 to 1.
+   */
+  shadow?: { depth: GPUTexture | WebGLTexture; size: number; matrix: Float32Array; part: number[] };
 }
 // #endif
 
