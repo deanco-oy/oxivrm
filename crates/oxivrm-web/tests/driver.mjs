@@ -2,13 +2,13 @@
 // tests/parts.mjs. DRIVER is the path of geckodriver or WebKitWebDriver, BROWSER the path of the browser.
 // They need a screen for WebGL, such as the one of `xvfb-run`.
 import { spawn } from "node:child_process";
-import { createServer } from "node:http";
+import { createServer, request } from "node:http";
 
 /** `answer(path)` gives the type and the content of a file, or nothing. */
 export async function open(answer, problems) {
   const { DRIVER, BROWSER } = process.env;
-  const site = createServer((request, response) => {
-    const [type, body] = answer(new URL(request.url, "http://localhost").pathname) ?? [];
+  const site = createServer((asked, response) => {
+    const [type, body] = answer(new URL(asked.url, "http://localhost").pathname) ?? [];
     response.writeHead(body ? 200 : 404, { "content-type": type ?? "text/plain", "content-length": body?.length ?? 0 }).end(body);
   });
   await new Promise((resolve) => site.listen(0, "127.0.0.1", resolve));
@@ -16,9 +16,16 @@ export async function open(answer, problems) {
   const port = 20000 + (process.pid % 20000);
   const driver = spawn(DRIVER, [`--port=${port}`], { stdio: "ignore" });
   const command = async (method, path, body) => {
-    const headers = { "content-type": "application/json" };
-    const response = await fetch(`http://127.0.0.1:${port}${path}`, { method, headers, body: body && JSON.stringify(body) });
-    const { value } = await response.json();
+    // `fetch` gives up after five minutes, and without a graphics card a test can take longer.
+    const { value } = await new Promise((resolve, reject) => {
+      const sent = request(`http://127.0.0.1:${port}${path}`, { method, headers: { "content-type": "application/json" } });
+      sent.on("error", reject).on("response", async (response) => {
+        let text = "";
+        for await (const part of response.setEncoding("utf8")) text += part;
+        resolve(JSON.parse(text));
+      });
+      sent.end(body && JSON.stringify(body));
+    });
     if (value?.error) throw new Error(`${value.error}: ${value.message}`);
     return value;
   };
@@ -34,7 +41,7 @@ export async function open(answer, problems) {
     : { "webkitgtk:browserOptions": { binary: BROWSER, args: ["--automation", "--autoplay-policy=allow"] } };
   const { sessionId, capabilities } = await command("POST", "/session", { capabilities: { alwaysMatch } });
   const session = `/session/${sessionId}`;
-  await command("POST", `${session}/timeouts`, { script: 300000 });
+  await command("POST", `${session}/timeouts`, { script: 1800000 });
 
   const run = async (text, argument) => {
     // JSON has no `undefined`, but tests compare with it.

@@ -942,6 +942,8 @@ await test(
 await test(
   "what the graphics card refuses becomes an error, or is done in another way",
   async () => {
+    // Some browsers have WebGL only.
+    for (const name of ["GPUAdapterInfo", "GPUDevice", "GPUQueue"]) window[name] ??= class {};
     const info = GPUAdapterInfo.prototype;
     const honest = Object.getOwnPropertyDescriptor(info, "isFallbackAdapter");
     Object.defineProperty(info, "isFallbackAdapter", { get: () => false, configurable: true });
@@ -969,7 +971,7 @@ await test(
     };
     found.memory = await other.load("/avatar.vrm").then(() => "loaded", (error) => error.code);
     GPUDevice.prototype.createTexture = createTexture;
-    Object.defineProperty(info, "isFallbackAdapter", honest);
+    if (honest) Object.defineProperty(info, "isFallbackAdapter", honest);
     try {
       other.frame(0);
       found.again = (await other.load("/avatar.vrm")).warnings.length;
@@ -1296,7 +1298,7 @@ await test(
     window.stick = await viewer.loadProp("/stick.glb");
     const recovered = async (test) => {
       const start = performance.now();
-      while (!test() && performance.now() - start < 20000) {
+      while (!test() && performance.now() - start < 120000) {
         await new Promise((resolve) => setTimeout(resolve, 30));
         run(1);
       }
