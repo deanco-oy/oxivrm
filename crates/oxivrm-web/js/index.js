@@ -360,8 +360,11 @@ async function sendBitmaps(viewer, loading, signal) {
 /** Prepares other images in web workers, so that the page keeps moving. */
 async function prepareAll(loading, images, signal) {
   const total = images.length;
-  const cores = Math.max(1, (navigator.hardwareConcurrency || 4) - 1);
-  const count = Math.min(4, cores, total);
+  const cores = navigator.hardwareConcurrency || 4;
+  // Each worker takes the memory of an image. Phones have fewer than 12 cores.
+  const count = Math.min(cores < 12 ? 4 : 6, Math.max(1, cores - 1), total);
+  // A large image that comes last would keep everyone waiting.
+  images.sort((a, b) => loading.size(b) - loading.size(a));
   const module = await core;
   let next = 0;
   const work = () =>

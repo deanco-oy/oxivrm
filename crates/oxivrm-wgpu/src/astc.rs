@@ -156,7 +156,7 @@ impl Layout {
             None => self.steps.put(&mut steps, &line.steps.map(|step| self.stored[usize::from(step)])),
         }
         debug_assert!(bits.count + steps.count <= 128);
-        (bits.bits | steps.bits.reverse_bits()).to_le_bytes()
+        (bits.all() | steps.all().reverse_bits()).to_le_bytes()
     }
 }
 

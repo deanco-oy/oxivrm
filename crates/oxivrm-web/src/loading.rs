@@ -150,6 +150,11 @@ impl Loading {
         Some(js_sys::Uint8Array::from(&bytes[..]))
     }
 
+    /// The size of an image file in bytes.
+    pub fn size(&self, index: usize) -> usize {
+        self.jobs.get(index).and_then(|job| self.gltf.image_size(job.image)).unwrap_or(0)
+    }
+
     /// Whether `addBitmap` can take an image.
     #[wasm_bindgen(js_name = takesBitmap)]
     pub fn takes_bitmap(&self, index: usize) -> bool {

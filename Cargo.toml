@@ -12,3 +12,7 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = "debuginfo"
+
+# Where the graphics card cannot compress images, this crate does, and loading waits for it.
+[profile.web.package.oxivrm-wgpu]
+opt-level = 3

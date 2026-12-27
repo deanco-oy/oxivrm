@@ -33,10 +33,14 @@ pub(crate) fn compress(
         let mut damaged = 0;
         for (i, block) in part.as_chunks_mut::<BLOCK>().0.iter_mut().enumerate() {
             let (x, y) = (i % (row / BLOCK) * 4, (first + i / (row / BLOCK)) * 4);
-            let block_pixels = std::array::from_fn(|p| {
-                let at = ((y + p / 4).min(height - 1) * width + (x + p % 4).min(width - 1)) * 4;
-                [pixels[at], pixels[at + 1], pixels[at + 2], pixels[at + 3]]
-            });
+            let mut block_pixels = [[0; 4]; 16];
+            for (i, four) in block_pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let line = &pixels.as_chunks::<4>().0[(y + i).min(height - 1) * width..][..width];
+                match line.get(x..x + 4) {
+                    Some(line) => four.copy_from_slice(line),
+                    None => *four = std::array::from_fn(|i| line[(x + i).min(width - 1)]),
+                }
+            }
             let (bytes, error) = encode(&block_pixels);
             *block = bytes;
             damaged += usize::from(error > VISIBLE);
@@ -65,43 +69,82 @@ pub(crate) struct Line {
     pub error: f32,
 }
 
+/// The channels of 16 pixels, four pixels at a time, which processors work on faster than on one
+/// pixel after the other.
+type Channels = [[Vec4; 4]; 4];
+
+fn channels(pixels: &[Vec4; 16]) -> Channels {
+    let mut channels = [[Vec4::ZERO; 4]; 4];
+    for (i, four) in pixels.as_chunks::<4>().0.iter().enumerate() {
+        let turned = Mat4::from_cols(four[0], four[1], four[2], four[3]).transpose();
+        channels[0][i] = turned.x_axis;
+        channels[1][i] = turned.y_axis;
+        channels[2][i] = turned.z_axis;
+        channels[3][i] = turned.w_axis;
+    }
+    channels
+}
+
+/// The dot product of each pixel, seen from `origin`, and a direction.
+fn dots(channels: &Channels, origin: Vec4, direction: Vec4) -> [Vec4; 4] {
+    let part = |c: usize, i: usize| (channels[c][i] - origin[c]) * direction[c];
+    std::array::from_fn(|i| (part(0, i) + part(1, i)) + (part(2, i) + part(3, i)))
+}
+
 impl Line {
     /// The line that suits these pixels best. `round` turns a color into one that can be stored.
     pub fn fit(pixels: &[Vec4; 16], shares: &[u32], round: impl Fn(Vec4) -> [u32; 4]) -> Self {
-        let mean = pixels.iter().sum::<Vec4>() / 16.0;
+        let channels = channels(pixels);
+        let sum = pixels.iter().sum::<Vec4>();
+        let mean = sum / 16.0;
         // The direction in which the pixels differ most.
-        let mut spread = Mat4::ZERO;
-        for pixel in pixels {
-            let d = *pixel - mean;
-            spread += Mat4::from_cols(d * d.x, d * d.y, d * d.z, d * d.w);
-        }
+        let spread = |a: usize, b: usize| {
+            let product = |i: usize| (channels[a][i] - mean[a]) * (channels[b][i] - mean[b]);
+            ((product(0) + product(1)) + (product(2) + product(3))).element_sum()
+        };
+        let (xy, xz, xw, yz, yw, zw) =
+            (spread(0, 1), spread(0, 2), spread(0, 3), spread(1, 2), spread(1, 3), spread(2, 3));
+        let spread = Mat4::from_cols(
+            Vec4::new(spread(0, 0), xy, xz, xw),
+            Vec4::new(xy, spread(1, 1), yz, yw),
+            Vec4::new(xz, yz, spread(2, 2), zw),
+            Vec4::new(xw, yw, zw, spread(3, 3)),
+        );
         let widest = [spread.x_axis, spread.y_axis, spread.z_axis, spread.w_axis];
         let widest = widest.into_iter().max_by(|a, b| a.length_squared().total_cmp(&b.length_squared()));
         let mut direction = widest.unwrap_or_default();
         for _ in 0..4 {
             direction = (spread * direction).normalize_or_zero();
         }
-        let along = pixels.map(|pixel| (pixel - mean).dot(direction));
-        let ends = [along.into_iter().fold(0.0, f32::min), along.into_iter().fold(0.0, f32::max)];
+        let along = dots(&channels, mean, direction);
+        let ends = [
+            along.into_iter().fold(Vec4::ZERO, Vec4::min).min_element(),
+            along.into_iter().fold(Vec4::ZERO, Vec4::max).max_element(),
+        ];
 
-        let mut best = Self::through(pixels, shares, ends.map(|end| round(mean + direction * end)));
+        let ends = ends.map(|end| round(mean + direction * end));
+        let mut best = Self::through(pixels, &channels, shares, ends);
         for _ in 0..3 {
             // The two ends that fit these steps best, by least squares.
-            let (mut aa, mut ab, mut bb, mut a, mut b) = (0.0, 0.0, 0.0, Vec4::ZERO, Vec4::ZERO);
+            let (mut t, mut bb, mut b) = (0.0, 0.0, Vec4::ZERO);
             for (pixel, step) in pixels.iter().zip(best.steps) {
-                let t = shares[usize::from(step)] as f32 / 64.0;
-                aa += (1.0 - t) * (1.0 - t);
-                ab += (1.0 - t) * t;
-                bb += t * t;
-                a += *pixel * (1.0 - t);
-                b += *pixel * t;
+                let share = shares[usize::from(step)] as f32 / 64.0;
+                t += share;
+                bb += share * share;
+                b += *pixel * share;
             }
+            let (aa, ab, a) = (16.0 - 2.0 * t + bb, t - bb, sum - b);
             let determinant = aa * bb - ab * ab;
             if determinant < 1e-3 {
                 break;
             }
             let ends = [(a * bb - b * ab) / determinant, (b * aa - a * ab) / determinant];
-            let next = Self::through(pixels, shares, ends.map(&round));
+            let ends = ends.map(&round);
+            // The same ends give the same steps.
+            if ends == best.ends {
+                break;
+            }
+            let next = Self::through(pixels, &channels, shares, ends);
             if next.error >= best.error {
                 break;
             }
@@ -111,22 +154,26 @@ impl Line {
     }
 
     /// Gives each pixel the closest step between two ends.
-    pub fn through(pixels: &[Vec4; 16], shares: &[u32], ends: [[u32; 4]; 2]) -> Self {
+    fn through(pixels: &[Vec4; 16], channels: &Channels, shares: &[u32], ends: [[u32; 4]; 2]) -> Self {
         let last = shares.len() - 1;
         let mut palette = [Vec4::ZERO; STEPS];
+        let [from, to] = ends.map(|end| Vec4::from_array(end.map(|c| c as f32)));
         for (color, share) in palette.iter_mut().zip(shares) {
-            *color =
-                Vec4::from_array(std::array::from_fn(|c| between(ends[0][c], ends[1][c], *share) as f32));
+            // The same as `between`, as these numbers are small enough to be exact.
+            *color = ((from * (64 - share) as f32 + to * *share as f32 + 32.0) / 64.0).floor();
         }
         let line = palette[last] - palette[0];
         let scale = last as f32 / line.length_squared().max(1e-6);
-        let mut error = 0.0;
-        let steps = pixels.map(|pixel| {
-            let step = ((pixel - palette[0]).dot(line) * scale + 0.5).clamp(0.0, last as f32) as usize;
-            error += (pixel - palette[step]).length_squared();
-            step as u8
-        });
-        Self { ends, steps, error }
+        let limit = Vec4::splat(last as f32);
+        let steps = dots(channels, palette[0], line);
+        let steps = steps.map(|four| (four * scale + 0.5).clamp(Vec4::ZERO, limit).to_array());
+        let steps: [u8; 16] = std::array::from_fn(|i| steps[i / 4][i % 4] as u8);
+        let mut error = Vec4::ZERO;
+        for (pixel, step) in pixels.iter().zip(steps) {
+            let gap = *pixel - palette[usize::from(step) % STEPS];
+            error += gap * gap;
+        }
+        Self { ends, steps, error: error.element_sum() }
     }
 
     /// The same line from the other end. `last` is its highest step.
@@ -141,16 +188,28 @@ pub(crate) fn between(from: u32, to: u32, share: u32) -> u32 {
     (from * (64 - share) + to * share + 32) >> 6
 }
 
-/// Collects a block from its lowest bit up.
+/// Collects a block from its lowest bit up. In halves, because shifting 128 bits is slow in WebAssembly.
 #[derive(Default)]
 pub(crate) struct Bits {
-    pub bits: u128,
+    halves: [u64; 2],
     pub count: u32,
 }
 
 impl Bits {
     pub fn put(&mut self, value: u32, count: u32) {
-        self.bits |= u128::from(value) << self.count;
+        let value = u64::from(value);
+        match self.count {
+            0 => self.halves[0] = value,
+            1..64 => {
+                self.halves[0] |= value << self.count;
+                self.halves[1] |= value >> (64 - self.count);
+            }
+            _ => self.halves[1] |= value << (self.count - 64),
+        }
         self.count += count;
+    }
+
+    pub fn all(&self) -> u128 {
+        u128::from(self.halves[0]) | u128::from(self.halves[1]) << 64
     }
 }

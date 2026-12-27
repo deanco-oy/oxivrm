@@ -70,7 +70,7 @@ pub(crate) fn encode(block: &[[u8; 4]; 16]) -> ([u8; BLOCK], f32) {
     (0..4).for_each(|c| ends.iter().for_each(|end| bits.put(end[c] >> 1, 7)));
     ends.iter().for_each(|end| bits.put(end[0] & 1, 1));
     put_steps(&mut bits, steps, 4);
-    (bits.bits.to_le_bytes(), error)
+    (bits.all().to_le_bytes(), error)
 }
 
 /// Mode 5, for colors and transparency that do not change together.
@@ -83,7 +83,7 @@ fn apart(colors: Line, alphas: Line) -> [u8; BLOCK] {
     alphas.ends.iter().for_each(|end| bits.put(end[3], 8));
     put_steps(&mut bits, colors.steps, 2);
     put_steps(&mut bits, alphas.steps, 2);
-    bits.bits.to_le_bytes()
+    bits.all().to_le_bytes()
 }
 
 /// One color, exactly: every value lies a third of the way between two that can be stored.
