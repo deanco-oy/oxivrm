@@ -983,6 +983,51 @@ fn body_shadows_leave_the_head_alone() {
 }
 
 #[test]
+fn hair_that_follows_the_chest_stays_hair() {
+    let Some(mut s) = setup(Quality::High) else { return };
+    // A box that follows the head, and a little the chest or the neck. By corner: how much it
+    // follows the neck, out of 255.
+    let hair = |necks: [u8; 8], names_neck: bool| {
+        let mut file =
+            box_file(toon([0.5, 0.25, 0.1, 1.0], json!({"shadeColorFactor": [0.1, 0.2, 0.3]})), 1.0);
+        let data: Vec<u8> = necks.iter().flat_map(|neck| [0, 1, 2, 0, 51 - neck, *neck, 204, 0]).collect();
+        let uri = format!("data:application/octet-stream;base64,{}", STANDARD.encode(&data));
+        let add = |list: &mut Value, item: Value| list.as_array_mut().unwrap().push(item);
+        add(&mut file["buffers"], json!({"byteLength": data.len(), "uri": uri}));
+        add(&mut file["bufferViews"], json!({"buffer": 1, "byteLength": 64, "byteStride": 8}));
+        let corners = json!({"bufferView": 5, "componentType": 5121, "count": 8, "type": "VEC4"});
+        add(&mut file["accessors"], corners.clone());
+        add(&mut file["accessors"], corners);
+        (file["accessors"][6]["byteOffset"], file["accessors"][6]["normalized"]) = (4.into(), true.into());
+        let attributes = &mut file["meshes"][0]["primitives"][0]["attributes"];
+        (attributes["JOINTS_0"], attributes["WEIGHTS_0"]) = (5.into(), 6.into());
+        file["nodes"] = json!([{"mesh": 0, "skin": 0}, {"children": [2]}, {"children": [3]}, {}]);
+        file["skins"] = json!([{"joints": [1, 2, 3]}]);
+        let bones = &mut file["extensions"]["VRMC_vrm"]["humanoid"]["humanBones"];
+        *bones = json!({"chest": {"node": 1}, "head": {"node": 3}});
+        if names_neck {
+            bones["neck"] = json!({"node": 2});
+        }
+        Gltf::from_slice(file.to_string().as_bytes()).unwrap()
+    };
+    let mut scene = front();
+    scene.style.shadows = true;
+    scene.lighting.direction = Vec3::NEG_Z;
+    let mut dark = scene.clone();
+    dark.style.body_shadow = Some(BodyShadow { color: [0.5; 3], softness: 0.016 });
+    let mut gets_dark = |gltf: Gltf| {
+        let (_, avatar) = s.avatar(&gltf);
+        let [without, with] = [&scene, &dark].map(|scene| at(&s.draw(scene, &[&avatar]), 100, 100));
+        with != without
+    };
+    assert!(!gets_dark(hair([0; 8], true)), "long hair is not a part of the body");
+    assert!(gets_dark(hair([51; 8], true)), "a neck is");
+    // Corner 4 belongs to both triangles in front.
+    assert!(gets_dark(hair([0, 0, 0, 0, 51, 0, 0, 0], true)), "single vertices of a neck don't stand out");
+    assert!(gets_dark(hair([0; 8], false)), "nothing tells them apart without a neck");
+}
+
+#[test]
 fn lights_can_be_in_physical_units() {
     let Some(mut s) = setup(Quality::Low) else { return };
     let (_, avatar) = s.avatar(&box_with(toon([0.9, 0.5, 0.4, 1.0], json!({}))));

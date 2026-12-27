@@ -290,8 +290,12 @@ fn on_head(vrm: &Vrm, node: usize) -> bool {
 
 /// How much a vertex is shaded as a part of the body, by how much it follows the head. The upper
 /// half of a neck mostly follows the head too, but should be as dark as the rest under the chin.
-/// So only what follows nothing else is all head, and the change is soft.
-fn body_share(on_head: f32) -> f32 {
+/// So only what follows nothing else is all head, and the change is soft. Away from the neck, long
+/// hair follows the chest a little, and stays hair.
+fn body_share(on_head: f32, near_neck: bool) -> f32 {
+    if !near_neck {
+        return (1.0 - 3.0 * on_head).max(0.0);
+    }
     let share = (on_head * 5.0 - 4.0).clamp(0.0, 1.0);
     1.0 - share * share
 }
@@ -365,6 +369,8 @@ struct Builder {
     faces: Vec<(usize, f32)>,
     /// How much each vertex follows the head or something that hangs from it, such as hair.
     on_head: Vec<f32>,
+    /// Whether each vertex follows the neck at all. True for all if the avatar names no neck.
+    on_neck: Vec<bool>,
     uvs: Vec<[f32; 4]>,
     indices: Vec<u32>,
     first_delta: Vec<u32>,
@@ -508,6 +514,7 @@ impl Builder {
         self.normals.reserve_exact(vertices);
         self.faces.reserve_exact(vertices);
         self.on_head.reserve_exact(vertices);
+        self.on_neck.reserve_exact(vertices);
         self.uvs.reserve_exact(vertices);
         self.first_delta.reserve_exact(vertices);
         self.indices.reserve_exact(indices.min(most / size_of::<u32>()));
@@ -639,6 +646,13 @@ impl Builder {
         let head = vrm.humanoid.node(Bone::Head);
         let hanging: Vec<bool> =
             self.joints[joints.clone()].iter().map(|joint| on_head(vrm, joint.node)).collect();
+        // Also what hangs from it, such as a second joint for twisting.
+        let is_neck: Vec<bool> = match vrm.humanoid.node(Bone::Neck) {
+            Some(neck) => (self.joints[joints.clone()].iter().zip(&hanging))
+                .map(|(joint, on_head)| !on_head && vrm.nodes.is_ancestor(neck, joint.node))
+                .collect(),
+            None => vec![true; joints.len()],
+        };
 
         // What each vertex does in each morph, and how many morphs move each vertex.
         let mut moved: Vec<Vec<(u32, Delta)>> = Vec::new();
@@ -730,6 +744,7 @@ impl Builder {
             self.faces.push((node, face));
             let hangs = |k: &usize| hanging[joint[*k] as usize - joints.start];
             self.on_head.push((0..4).filter(hangs).map(|k| weight[k]).sum());
+            self.on_neck.push((0..4).any(|k| weight[k] > 0.0 && is_neck[joint[k] as usize - joints.start]));
             self.normals.push(normals[i].normalize_or_zero());
             self.vertices.push(Vertex {
                 position: positions[i].to_array(),
@@ -1110,11 +1125,26 @@ impl Builder {
             }
         }
         drop(table);
+        // Single vertices of a neck may follow only the head and the chest. Their neighbors tell.
+        let mut neck = vec![false; sums.len()];
+        for (place, on_neck) in place_of.iter().zip(&self.on_neck) {
+            neck[*place as usize] |= on_neck;
+        }
+        let mut near_neck = neck.clone();
+        for triangle in self.indices.as_chunks::<3>().0 {
+            let places = triangle.map(|i| place_of[i as usize] as usize);
+            if places.iter().any(|place| neck[*place]) {
+                places.iter().for_each(|place| near_neck[*place] = true);
+            }
+        }
         for (i, vertex) in self.vertices.iter_mut().enumerate() {
             let average = sums[place_of[i] as usize].normalize_or_zero();
             // The two sides of a thin sheet cancel out. Keep them apart.
             let normal = if average.dot(self.normals[i]) > 0.25 { average } else { self.normals[i] };
-            vertex.smooth_normal = pack_normal_and(normal.normalize_or(Vec3::Y), body_share(self.on_head[i]));
+            vertex.smooth_normal = pack_normal_and(
+                normal.normalize_or(Vec3::Y),
+                body_share(self.on_head[i], near_neck[place_of[i] as usize]),
+            );
         }
     }
 
@@ -1552,7 +1582,7 @@ impl Avatar {
         if loader.levels {
             levels = built.simplify(vrm);
         }
-        (built.faces, built.on_head) = Default::default();
+        (built.faces, built.on_head, built.on_neck) = Default::default();
         built.split_heads(&mut levels, vrm, &sources);
 
         let needed = built.largest() as u64;
@@ -1887,9 +1917,13 @@ mod tests {
 
     #[test]
     fn necks_belong_to_the_body_up_to_the_chin() {
-        assert_eq!([0.0, 0.5, 0.8].map(body_share), [1.0; 3]);
-        assert_eq!(body_share(1.0), 0.0);
-        assert!((0.7..0.8).contains(&body_share(0.9)), "no edge below the chin");
+        assert_eq!([0.0, 0.5, 0.8].map(|on_head| body_share(on_head, true)), [1.0; 3]);
+        assert_eq!(body_share(1.0, true), 0.0);
+        assert!((0.7..0.8).contains(&body_share(0.9, true)), "no edge below the chin");
+        // Hair that ends on the chest gets no edge either.
+        assert_eq!([1.0, 0.8, 0.4].map(|on_head| body_share(on_head, false)), [0.0; 3]);
+        assert!((0.4..0.6).contains(&body_share(0.17, false)));
+        assert_eq!(body_share(0.0, false), 1.0);
     }
 
     #[test]
