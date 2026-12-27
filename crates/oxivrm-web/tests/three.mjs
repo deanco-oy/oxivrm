@@ -322,6 +322,8 @@ const tests = [
       return hit && [hit.avatar === other ? "other" : "first", hit.bone, hit.distance > 3 && hit.distance < 6];
     });
     avatars.remove(other);
+    // That freed it already.
+    other.free();
     // A WebGPURenderer draws shadows once per animation frame.
     await new Promise(requestAnimationFrame);
     window.usual = look();

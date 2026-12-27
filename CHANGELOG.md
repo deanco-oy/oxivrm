@@ -16,8 +16,9 @@ The first version.
 - **oxivrm-bevy**, with **oxivrm-wgpu30**: avatars in Bevy 0.20.
 - **oxivrm-web**, on npm as `oxivrm`: a JavaScript interface for pages, with types. It draws with WebGPU, or with WebGL 2
   in browsers without it. Optional helpers aim and turn the camera, and an element `<vrm-avatar>` needs no code.
-  Avatars can stand in the scene of another 3D library, which shares its graphics connection. Errors have codes.
-  Pages that only want WebGL import `oxivrm/webgl`.
+  Avatars can stand in the scene of another 3D library, which shares its graphics connection. With
+  `avatars.receiveShadow`, objects of that scene shade them, and the style `webMixing` mixes see-through parts as such
+  libraries do. Errors have codes. Pages that only want WebGL import `oxivrm/webgl`.
   With a beginner guide, live examples, and a guide for moving an existing page.
 - **oxivrm-convert**: turns FBX, BVH, glTF and VMD animations into `.vrma`.
 - **oxivrm-lipsync**: mouth shapes from speech, live or recorded.

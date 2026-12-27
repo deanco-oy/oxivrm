@@ -935,6 +935,8 @@ await test(
     const along = changes(before, look("speech"));
     run(60);
     const closed = changes(before, look());
+    const pause = oxivrm.Motion.empty();
+    for (const thing of [speech, speech, pause, pause]) thing.free();
 
     const live = new AudioContext();
     const sound = await live.decodeAudioData(await (await fetch("/speech.wav")).arrayBuffer());
@@ -1306,7 +1308,7 @@ await test(
     } catch (error) {
       found.message = error.message;
     }
-    avatar.free();
+    for (let i = 0; i < 2; i++) avatar.free();
     viewer.free();
     return found;
   },

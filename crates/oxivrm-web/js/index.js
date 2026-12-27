@@ -125,7 +125,7 @@ async function useWebgl() {
     if (layers) throw new Error("own layers need WebGPU, which this browser does not have");
   };
   // #endif
-  watchFree(other.Viewer);
+  watchAll(other);
   // What this file adds to the classes.
   for (const [from, to] of [[Viewer, other.Viewer], [Avatar, other.Avatar], [Motion, other.Motion]]) {
     for (const [name, value] of Object.entries(Object.getOwnPropertyDescriptors(from.prototype))) {
@@ -432,7 +432,28 @@ function watchFree({ prototype }) {
     // #endif
   };
 }
-watchFree(Viewer);
+
+/** Lets a page free something again, which throws in the core: a `remove` for example freed it already. */
+function freeOnce({ prototype }) {
+  const { free } = prototype;
+  prototype.free = prototype[Symbol.dispose ?? "free"] = function () {
+    if (this.__wbg_ptr) free.call(this);
+  };
+}
+
+/** Makes `free` of all classes of a core safe for pages. */
+function watchAll(classes) {
+  watchFree(classes.Viewer);
+  freeOnce(classes.Avatar);
+  freeOnce(classes.Motion);
+  // #if props
+  freeOnce(classes.Prop);
+  // #endif
+  // #if lipsync
+  freeOnce(classes.Speech);
+  // #endif
+}
+watchAll(webgpu);
 
 export async function createViewer(canvas, options = {}) {
   const { images = "gpu", quality = "medium", maxPixelRatio = 2 } = options;
