@@ -267,18 +267,55 @@ Viewer.prototype.on = function (event, listener) {
 const taken = new WeakSet();
 // #if webgl
 
-/** With WebGL, browsers give back what was deleted only while the canvas gets some more pictures. */
+/** How many frames browsers need to give back what was deleted. It was measured with 10 and 24. */
+const FRAMES = 24;
+
+function clear(gl) {
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.disable(gl.SCISSOR_TEST);
+  gl.colorMask(true, true, true, true);
+  gl.clearColor(0, 0, 0, 0);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+}
+
+/** With WebGL, browsers give back what was deleted only while the page gets some more pictures. */
 function wipe(canvas) {
   const gl = canvas.getContext("webgl2");
-  let left = 20;
+  let left = FRAMES;
+  let helped = false;
   const next = () => {
     if (taken.has(canvas) || gl.isContextLost()) return;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.disable(gl.SCISSOR_TEST);
-    gl.colorMask(true, true, true, true);
-    gl.clearColor(0, 0, 0, 0);
-    gl.clear(gl.COLOR_BUFFER_BIT);
+    clear(gl);
+    // What nobody can see does not count.
+    if (!helped && !canvas.getClientRects().length) {
+      helped = true;
+      stir(canvas.ownerDocument);
+    }
     if (--left) requestAnimationFrame(next);
+  };
+  requestAnimationFrame(next);
+}
+
+/** The frames that the canvas of `stir` still gets. All share one, because pages can have only a few. */
+let stirring = 0;
+
+/** Keeps the page drawing for some frames, with an empty canvas of one pixel. */
+function stir({ body }) {
+  const runs = stirring > 0;
+  stirring = FRAMES;
+  if (runs) return;
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 1;
+  canvas.ariaHidden = "true";
+  canvas.style.cssText = "all: initial; position: fixed; left: 0; top: 0; z-index: 2147483647; pointer-events: none";
+  const gl = canvas.getContext("webgl2");
+  body.append(canvas);
+  const next = () => {
+    if (gl) clear(gl);
+    if (gl && --stirring > 0) return requestAnimationFrame(next);
+    stirring = 0;
+    canvas.remove();
+    gl?.getExtension("WEBGL_lose_context")?.loseContext();
   };
   requestAnimationFrame(next);
 }

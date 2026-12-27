@@ -969,14 +969,30 @@ await test(
     await wait(500);
     found.disturbed = clears;
     second.free();
-    for (let i = 0; i < 100 && clears < 20; i++) await wait(50);
+    for (let i = 0; i < 100 && clears < 24; i++) await wait(50);
     await wait(200);
     found.clears = clears;
     WebGL2RenderingContext.prototype.clear = clear;
     canvas.remove();
+    // Two that leave the page at once share the canvas that helps them.
+    const both = [0, 1].map(() => document.body.appendChild(document.createElement("canvas")));
+    const viewers = [await oxivrm.createViewer(both[0]), await oxivrm.createViewer(both[1])];
+    viewers.forEach(draw);
+    const before = document.querySelectorAll("canvas").length - 2;
+    const counts = new Set();
+    viewers.forEach((viewer, i) => (viewer.free(), both[i].remove()));
+    for (let i = 0; i < 100; i++) {
+      await new Promise(requestAnimationFrame);
+      counts.add(document.querySelectorAll("canvas").length - before);
+    }
+    found.helpers = Math.max(...counts);
+    found.left = document.querySelectorAll("canvas").length - before;
     return found;
   },
-  (found) => assert.deepEqual(found, { first: 255, second: 255, disturbed: 0, clears: webgl ? 20 : 0 }),
+  (found) => {
+    const expected = { first: 255, second: 255, disturbed: 0, clears: webgl ? 24 : 0, helpers: webgl ? 1 : 0, left: 0 };
+    assert.deepEqual(found, expected);
+  },
 );
 
 await test(

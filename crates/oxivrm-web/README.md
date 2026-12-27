@@ -260,8 +260,9 @@ build stops if a library has a license that is not known to fit.
   you, use `createViewer(canvas, { images: "workers" })`.
 - Errors have a `code` that a page can react to: `no-gpu`, `not-found`, `bad-file`, `out-of-memory` and `gpu-lost`.
 - `viewer.free()` gives the memory of the graphics card back within a moment. Call it when the canvas leaves the page. With
-  WebGL 2 the canvas gets empty and is drawn for 20 more frames, because browsers let go of the memory only then. In a test
-  in Edge, about 10 to 35 MB were still there some seconds later.
+  WebGL 2 the canvas gets empty and is drawn for 24 more frames, because browsers let go of the memory only then. If it
+  has left the page already, an empty canvas of one pixel is on the page for that time. In a test in Edge, about 15 to
+  40 MB stayed.
 - Browsers take the graphics card away at times, such as when its driver is updated or a phone runs out of memory. When
   people see the page again, the viewer loads all files again by itself, and avatars go on where they were. So keep
   files reachable at their addresses, or give their content to `load`, which remembers it. `viewer.on("lost", ...)`,
