@@ -27,6 +27,15 @@ const browser = await chromium.launch({ executablePath: process.env.CHROME ?? "/
 
 /** What every test of a page can use. */
 async function prepare([kind, folder]) {
+  window.calls = {};
+  const { prototype } = WebGL2RenderingContext;
+  for (const [name, { value }] of Object.entries(Object.getOwnPropertyDescriptors(prototype))) {
+    if (typeof value !== "function" || name === "constructor") continue;
+    prototype[name] = function (...all) {
+      calls[name] = (calls[name] ?? 0) + 1;
+      return value.apply(this, all);
+    };
+  }
   const T = await import(kind === "webgl" ? "three" : "three/webgpu");
   const { createAvatars } = await import(`${folder}/three.js`);
   const [W, H] = [320, 240];
@@ -108,6 +117,14 @@ const tests = [
     assert.ok(avatar > 3000 && shadow > 200 && same < 20);
     assert.equal(graphics, kind === "webgpu" ? "webgpu" : "webgl");
   }],
+  // Each costs time in the page and in the browser. There were 1986 before `withoutRepeats` in index.js.
+  ["asks WebGL for little per frame", () => {
+    look(undefined, 1 / 60);
+    calls = {};
+    avatars.update(1 / 60, camera);
+    const most = Object.entries(calls).sort((a, b) => b[1] - a[1]);
+    return { calls: most.reduce((sum, [, count]) => sum + count, 0), most: most.slice(0, 5).map((one) => one.join(" ")) };
+  }, ({ calls }, kind) => assert.ok(kind === "webgpu" ? calls === 0 : calls > 100 && calls < 900)],
   ["hides behind things and hides them", () => {
     const front = box([0.6, 0.1, 0.1], [0, 1, 0.5], "#ff0000");
     const back = box([3, 0.1, 0.1], [0, 1.1, -0.5], "#0000ff");

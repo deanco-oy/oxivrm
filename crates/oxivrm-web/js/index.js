@@ -208,20 +208,111 @@ function leave(share) {
 }
 // #endif
 
+// #if webgl
+
+/** By WebGL context: what `withoutRepeats` made of it. */
+const lean = new WeakMap();
+
+/**
+ * wgpu sets each texture of a material again for every mesh, with its sampler and its levels, though most
+ * are the same as before. Each call costs time in the page and in the browser. This leaves out those that
+ * change nothing, but only between `start` and `stop`: others may use the context the rest of the time.
+ */
+function withoutRepeats(gl) {
+  if (lean.has(gl)) return lean.get(gl);
+  const { activeTexture, bindTexture, bindSampler, texParameteri } = gl;
+  let isOn = false;
+  // The unit that wgpu has chosen, and the one that the browser knows of. Most are chosen for nothing.
+  let unit;
+  let chosen;
+  const textures = new Map();
+  const samplers = new Map();
+  const settings = new Map();
+  const switches = new Map();
+  const choose = () => {
+    if (unit !== chosen) activeTexture.call(gl, (chosen = unit));
+  };
+  /** Remembers a value. Returns whether it was the same before. */
+  const isKnown = (values, key, value) => {
+    if (values.get(key) === value) return true;
+    values.set(key, value);
+    return false;
+  };
+  // Targets have less than 17 bits.
+  const place = (target) => unit * 2 ** 17 + target;
+  gl.activeTexture = (next) => {
+    if (isOn) unit = next;
+    else activeTexture.call(gl, next);
+  };
+  gl.bindTexture = (target, texture = null) => {
+    if (isOn && unit !== undefined && isKnown(textures, place(target), texture)) return;
+    choose();
+    bindTexture.call(gl, target, texture);
+  };
+  gl.bindSampler = (at, sampler = null) => {
+    if (!isOn || !isKnown(samplers, at, sampler)) bindSampler.call(gl, at, sampler);
+  };
+  gl.texParameteri = (target, name, value) => {
+    const texture = isOn && textures.get(place(target));
+    if (texture) {
+      if (!settings.has(name)) settings.set(name, new Map());
+      if (isKnown(settings.get(name), texture, value)) return;
+    }
+    choose();
+    texParameteri.call(gl, target, name, value);
+  };
+  for (const [name, value] of [["enable", true], ["disable", false]]) {
+    const usual = gl[name];
+    gl[name] = (what) => {
+      if (!isOn || !isKnown(switches, what, value)) usual.call(gl, what);
+    };
+  }
+  // These also mean the chosen unit.
+  const others = /^(generateMipmap|get(Tex)?Parameter|(compressed|copy)?tex(Sub)?(Image|Storage|Parameterf))/i;
+  for (const name of Object.getOwnPropertyNames(WebGL2RenderingContext.prototype)) {
+    if (!others.test(name)) continue;
+    const usual = gl[name];
+    gl[name] = (...all) => {
+      choose();
+      return usual.apply(gl, all);
+    };
+  }
+  const made = {
+    start() {
+      isOn = true;
+      unit = chosen = undefined;
+      for (const values of [textures, samplers, settings, switches]) values.clear();
+    },
+    stop() {
+      choose();
+      isOn = false;
+      unit = chosen = undefined;
+    },
+  };
+  lean.set(gl, made);
+  return made;
+}
+// #endif
+
 /** Everything that uses the graphics card goes through here. */
 function within(known, work) {
   // #if share
   const { share } = known;
-  if (share?.context) {
-    enter(share);
-    try {
-      return work();
-    } finally {
-      leave(share);
-    }
-  }
+  if (share?.context) enter(share);
   // #endif
-  return work();
+  // #if webgl
+  known.calls?.start();
+  // #endif
+  try {
+    return work();
+  } finally {
+    // #if webgl
+    known.calls?.stop();
+    // #endif
+    // #if share
+    if (share?.context) leave(share);
+    // #endif
+  }
 }
 
 async function open(known) {
@@ -383,6 +474,9 @@ export async function createViewer(canvas, options = {}) {
     taken.delete(canvas);
     throw failure("no-gpu", error.message, error);
   }
+  // #if webgl
+  if (isWebgl) known.calls = withoutRepeats(known.share?.context ?? canvas.getContext("webgl2"));
+  // #endif
   const viewer = within(known, () => new Viewer(canvas, gpu));
   viewers.set(viewer, known);
   makeAtOnce(viewer);
