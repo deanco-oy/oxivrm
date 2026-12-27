@@ -95,6 +95,8 @@ fn main() {
             })
             .set(AssetPlugin { unapproved_path_mode: UnapprovedPathMode::Allow, ..default() })
             .set(RenderPlugin {
+                // Otherwise a saved picture can miss what Bevy still compiles.
+                synchronous_pipeline_compilation: options.picture.is_some(),
                 render_creation: RenderCreation::Automatic(Box::new(WgpuSettings {
                     memory_hints,
                     ..default()

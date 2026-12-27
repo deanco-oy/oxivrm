@@ -37,7 +37,10 @@ struct Stage {
 fn stage(name: &'static str, plugin: AvatarPlugin) -> Option<Stage> {
     let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../avatars");
     if !std::path::Path::new(folder).join("sample-b.vrm").exists() {
-        assert!(std::env::var_os("SKIP_MISSING").is_some(), "run scripts/fetch-avatars.sh, see Tests in README.md");
+        assert!(
+            std::env::var_os("SKIP_MISSING").is_some(),
+            "run scripts/fetch-avatars.sh, see Tests in README.md"
+        );
         eprintln!("skipped: run scripts/fetch-avatars.sh");
         return None;
     }
@@ -59,7 +62,10 @@ fn stage(name: &'static str, plugin: AvatarPlugin) -> Option<Stage> {
     app.finish();
     app.cleanup();
     if app.world().get_resource::<RenderAdapterInfo>().is_none() {
-        assert!(std::env::var_os("SKIP_MISSING").is_some(), "no GPU or software renderer found, see Tests in README.md");
+        assert!(
+            std::env::var_os("SKIP_MISSING").is_some(),
+            "no GPU or software renderer found, see Tests in README.md"
+        );
         eprintln!("skipped: no GPU or software renderer found");
         return None;
     }
