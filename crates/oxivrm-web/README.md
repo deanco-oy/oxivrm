@@ -158,11 +158,11 @@ build stops if a library has a license that is not known to fit.
 - With WebGL 2 the picture is nearly the same. Cut-out parts of props have harder edges, and avatars far from the others
   miss the shadows of furniture. `setLayers` fails, and web workers prepare the images, so avatars appear later. The
   browser compiles the shaders while an avatar loads, if it has `KHR_parallel_shader_compile`. Still, the page pauses
-  for a moment when the first avatar appears. In a test at high quality, Edge held on to about 270 MB more of shared
-  graphics memory than with WebGPU, but no more at medium. `createViewer(canvas, { graphics: "webgl" })` shows how a
-  page looks there.
+  for a moment when the first avatar appears, 0.17 seconds in a test on a first visit. In a test at high quality, Edge
+  held on to about 270 MB more of shared graphics memory than with WebGPU, but no more at medium.
+  `createViewer(canvas, { graphics: "webgl" })` shows how a page looks there.
 - **Tested** in Chrome and Edge on Windows 11 with one graphics card, an NVIDIA GeForce RTX 2080, and in Chrome on Linux
-  with a software renderer. On the graphics card, WebGL 2 ran only in Edge, and only because the page asked for it.
+  with a software renderer. On the graphics card, WebGL 2 was tried by asking for it and by leaving WebGPU out.
   **Not tested:** AMD, Intel and all other graphics cards, Firefox, Safari, macOS, phones and tablets.
 - Serve the files with gzip or Brotli. The core shrinks to a third.
 - The browser reads the images and the graphics card compresses them. On phones, web workers do it, so that the page
