@@ -67,8 +67,11 @@ Avatars look like with other viewers for three.js: without a rim light, film col
 
 - Objects of three.js cast shadows on avatars only with a `WebGLRenderer`, only in the main light, and only after
   `avatars.receiveShadow = true`. Without it, nothing is made or drawn for them. With it, three.js draws the objects
-  around the avatars once more per picture, into a map of 1024 x 1024 pixels that takes 5 MB. Things in a hand are there
-  one picture later.
+  around the avatars once more per picture, into a map of 1024 x 1024 pixels that takes 5 MB. In a small scene on a
+  desktop PC, that took about 0.2 ms more of the page's time per picture, and no measurable time of the graphics card.
+  It grows with the number of objects. Things in a hand are there one picture later.
+- These shadows turn an avatar's own shade colors on, so they are faint where those are close to the lit ones, as in
+  three.js itself. `avatars.viewer.setStyle({ bodyShadow: true })` makes them clearer.
 - Shadows need medium or high quality.
 - `avatars.update` takes one camera. Draw with a second one after another `update(0, other)`. WebXR doesn't work.
 - `update` draws in the size of the current render target, or of the canvas without one. Set the target first if it has
