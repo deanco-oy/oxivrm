@@ -49,6 +49,9 @@ viewer.run(canvas, () => {
 });
 ```
 
+The avatar shows sooner if the browser fetches it while the graphics card starts: write
+`const file = fetch("avatar.vrm")` before `createViewer`, and then `await viewer.load(file)`.
+
 `run` draws the canvas again and again, and calls your function before each picture. `setCamera` takes two points: where
 the camera is, and what it looks at.
 

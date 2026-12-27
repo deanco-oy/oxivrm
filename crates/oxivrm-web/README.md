@@ -10,8 +10,9 @@ another way today, there is a [guide for moving].
 ```js
 import { createViewer, loadMotion } from "./dist/index.js";
 
+const file = fetch("avatar.vrm");                          // arrives while the graphics card starts
 const viewer = await createViewer(canvas, { quality: "medium" });
-const avatar = await viewer.load("avatar.vrm");            // or a File, Blob or ArrayBuffer
+const avatar = await viewer.load(file);                    // or an address, File, Blob or ArrayBuffer
 avatar.setAlive(true);                                     // breathing, blinking, small glances
 avatar.setExpression("happy", 0.7, 0.3);                   // to 0.7, over 0.3 seconds
 avatar.play(await loadMotion("dance.vrma"));               // also FBX, BVH, glTF and VMD

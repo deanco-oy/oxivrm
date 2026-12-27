@@ -295,8 +295,23 @@ export async function createViewer(canvas, options = {}) {
   return viewer;
 }
 
+/** Waits for what the page may have begun to fetch by itself. */
+async function arrive(source) {
+  try {
+    source = await source;
+    if (!(source instanceof Response)) return source;
+    if (!source.ok) throw failure("not-found", `${source.url} cannot be loaded: ${source.status}`);
+    // A response can be read only once, and a graphics card that is reset needs the file again.
+    return await source.blob();
+  } catch (error) {
+    if (error.code || error.name === "AbortError") throw error;
+    throw failure("not-found", `the file cannot be loaded: ${error.message}`, error);
+  }
+}
+
 /** Reads a file, and says how far it is, because a busy disk or network can take long. */
 async function read(source, { progress, signal } = {}) {
+  source = await arrive(source);
   if (source instanceof Uint8Array) return source;
   if (source instanceof ArrayBuffer) return new Uint8Array(source);
   let stream;
@@ -594,10 +609,11 @@ function release(thing) {
 /** Loads something and remembers where it came from, for when the graphics card is reset. */
 async function load(viewer, source, begin, options) {
   const known = viewers.get(viewer);
-  // The browser keeps blobs outside of the memory of the page.
-  if (source instanceof ArrayBuffer || ArrayBuffer.isView(source)) source = new Blob([source]);
   known.loading++;
   try {
+    source = await arrive(source);
+    // The browser keeps blobs outside of the memory of the page.
+    if (source instanceof ArrayBuffer || ArrayBuffer.isView(source)) source = new Blob([source]);
     for (;;) {
       await known.recovering;
       if (known.isFreed) throw new DOMException("the viewer was freed meanwhile", "AbortError");

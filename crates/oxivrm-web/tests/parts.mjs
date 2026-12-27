@@ -913,6 +913,8 @@ await test(
       noGpu,
       missing: await code(() => viewer.load("/nothing.vrm")),
       unreachable: await code(() => viewer.load("http://localhost:9/a.vrm")),
+      missingEarly: await code(() => viewer.load(fetch("/nothing.vrm"))),
+      unreachableEarly: await code(() => viewer.load(fetch("http://localhost:9/a.vrm"))),
       avatar: await code(() => viewer.load(new Blob(["Hello"]))),
       prop: await code(() => viewer.loadProp(new Blob(["Hello"]))),
       motion: await code(() => oxivrm.loadMotion("/speech.wav")),
@@ -921,9 +923,9 @@ await test(
       call: await code(() => viewer.setLighting("purple")),
     };
   },
-  ({ call, noGpu, missing, unreachable, ...files }) => {
+  ({ call, noGpu, missing, unreachable, missingEarly, unreachableEarly, ...files }) => {
     assert.deepEqual(noGpu, ["no-gpu", true, true]);
-    for (const found of [missing, unreachable]) assert.deepEqual(found, ["not-found", true, true]);
+    for (const found of [missing, unreachable, missingEarly, unreachableEarly]) assert.deepEqual(found, ["not-found", true, true]);
     for (const [name, found] of Object.entries(files)) assert.deepEqual(found, ["bad-file", true, true], name);
     assert.deepEqual(call, [undefined, true, true]);
     // The browser says so too when a file is missing.
@@ -944,7 +946,7 @@ await test(
       let frames = 0;
       other.run(canvas, () => frames++);
       await new Promise((resolve) => setTimeout(resolve, 100));
-      const loading = other.load("/avatar.vrm").catch((error) => error.name);
+      const loading = other.load(fetch("/avatar.vrm")).catch((error) => error.name);
       await new Promise((resolve) => setTimeout(resolve, round * 15));
       other.free();
       other.free();
@@ -1018,7 +1020,7 @@ await test(
   async () => {
     const canvas = document.createElement("canvas");
     const other = await oxivrm.createViewer(canvas);
-    const [avatar, room] = [await other.load("/avatar.vrm"), await other.loadProp("/room.glb")];
+    const [avatar, room] = [await other.load(fetch("/avatar.vrm")), await other.loadProp("/room.glb")];
     let calls = 0;
     const behind = () => {
       calls++;

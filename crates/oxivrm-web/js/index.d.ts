@@ -11,8 +11,13 @@ export { Speech };
 
 export { Avatar, Motion, Viewer };
 
-/** A URL, a file that someone picked or dropped, or the content of a file. */
-export type Source = string | URL | Blob | ArrayBuffer | Uint8Array;
+type Content = string | URL | Blob | ArrayBuffer | Uint8Array | Response;
+
+/**
+ * A URL, a file that someone picked or dropped, or the content of a file. Or a promise of one:
+ * `fetch(url)` before `createViewer` lets the browser get the file while the graphics card starts.
+ */
+export type Source = Content | Promise<Content>;
 
 /**
  * Why something failed: the `code` of an error.
