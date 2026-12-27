@@ -90,6 +90,9 @@ const [, y, , w] = avatar.worldRotation("head");           // where the face poi
 avatar.setSwing({ stiffness: 0.5, gravity: 0.2 }, "ribbon_L"); // a name from avatar.swingingBones, and all below it
 const { strand } = avatar.nearestStrand(x, y, z);          // then holdStrand every time the mouse moves, and dropStrand
 avatar.holdStrand(strand, x, y, z);
+avatar.setObstacles([{ point: [0, 0.5, 0], normal: [0, 1, 0] }]); // hair and clothes rest on a bed; also balls and capsules
+avatar.setSwingMotion({ travel: 0.25 });                   // hair stays calm while place moves the avatar
+avatar.settleSwing();                                      // and hangs still at once, after a move that nobody saw
 
 walk.extras = { steps: [0.2, 0.7] };                       // your notes, saved in the file by toVrma
 if (avatar.events.some(({ kind }) => kind === "ended")) next();
@@ -216,7 +219,7 @@ that needs less can leave parts out: `node build.mjs --features=limbs,props` bui
 | `lines` | `showPhysics`, which draws how hair and clothes swing | 5 KB |
 | `materials` | `setMaterial`, for colors, outlines and more | 1 KB |
 | `nodes` | `poseNodes` and `turnNode`, for a skeleton that the page moves | 1 KB |
-| `swing` | settings for hair and clothes, `holdStrand` and `push` | 2 KB |
+| `swing` | settings for hair and clothes, `setObstacles`, `holdStrand` and `push` | 2 KB |
 | `share` | `frameApart`, and the adapter in [THREE.md](THREE.md), which only pages that import it load | 3 KB |
 | `webgl` | the folder `webgl`, for browsers without WebGPU | nothing for the others |
 | `layers` | `setLayers`, for your own drawing in the same picture | 1 KB |

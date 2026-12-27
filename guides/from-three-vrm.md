@@ -151,7 +151,9 @@ In three-vrm only the eyes move. Here the head follows them. `avatar.setFollow(f
 | --- | --- |
 | `vrm.springBoneManager.joints` | `avatar.swingingBones`, the names |
 | `joint.settings.stiffness`, `gravityPower`, `gravityDir`, `dragForce`, `hitRadius` | `avatar.setSwing({ stiffness, gravity, gravityDirection, drag, radius }, bone)` |
-| `vrm.springBoneManager.reset()` | nothing to call after loading or `place` |
+| `vrm.springBoneManager.reset()` | nothing to call after loading or `place`, or `avatar.settleSwing()` to let everything hang still at once |
+| `new VRMSpringBoneCollider(...)`, added to `joint.colliderGroups` | `avatar.setObstacles([{ point, normal }])`, or balls and capsules, for all of them, in the world |
+| code of your own that keeps hair calm while the avatar walks | `avatar.setSwingMotion({ travel: 0.25 })` |
 | `gravityDir` changed for wind | `avatar.setWind(x, y, z)` |
 | `VRMSpringBoneLoaderPlugin` with `jointHelperRoot` | `avatar.showPhysics(true)` |
 

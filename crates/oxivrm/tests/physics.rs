@@ -554,3 +554,63 @@ fn the_view_draws_limits_where_bones_stop() {
         }
     }
 }
+
+#[test]
+fn settling_hangs_still_in_the_next_update() {
+    for name in [SAMPLE_B, SAMPLE_C, SAMPLE_A] {
+        let Some(vrm) = load(name) else { return };
+        let after = |settle: bool| {
+            let mut vrm = vrm.clone();
+            // The gaze turns the head after the pose, and must be part of it.
+            if let Some(look_at) = &mut vrm.look_at {
+                look_at.follow = Some(Follow { head_seconds: 0.0, ..Follow::default() });
+                look_at.gaze = Gaze::Angles { yaw: 50.0, pitch: 0.0 };
+            }
+            vrm.humanoid.set_rotation(Bone::Spine, Quat::from_rotation_x(0.6));
+            vrm.nodes.placement.translation = Vec3::new(0.4, 0.0, 0.0);
+            if settle {
+                vrm.springs.settle();
+            }
+            vrm.update(FRAME);
+            let first = bends(&vrm);
+            let mut worst = 0.0f32;
+            for _ in 0..60 {
+                vrm.update(FRAME);
+                worst = worst.max(mean_difference(&bends(&vrm), &first));
+            }
+            worst
+        };
+        let (still, moving) = (after(true), after(false));
+        println!("{name}: {still:.2} and {moving:.2} degrees");
+        assert!(still < 0.5 && moving > still * 4.0, "{name}: {still} {moving}");
+    }
+}
+
+/// Walking through a room feels the same whether the app moves the avatar or an
+/// animation moves its hips, and both can be calmed.
+#[test]
+fn walking_can_be_calmed() {
+    for name in [SAMPLE_B, SAMPLE_C, SAMPLE_A] {
+        let Some(vrm) = load(name) else { return };
+        let calm = bends(&vrm);
+        let walk = |influence: f32, max_body_speed: f32, moves_hips: bool| {
+            let mut vrm = vrm.clone();
+            (vrm.springs.influence, vrm.springs.max_body_speed) = (influence, max_body_speed);
+            let hips = vrm.humanoid.hips_position();
+            for i in 1..=60 {
+                let place = Vec3::Z * (i as f32 * 0.02);
+                match moves_hips {
+                    true => vrm.humanoid.set_hips_position(hips + place),
+                    false => vrm.nodes.placement.translation = place,
+                }
+                vrm.update(FRAME);
+            }
+            difference(&bends(&vrm), &calm)
+        };
+        let (moved, animated) = (walk(1.0, f32::INFINITY, false), walk(1.0, f32::INFINITY, true));
+        let (calmer, also_calmer) = (walk(0.25, f32::INFINITY, false), walk(1.0, 0.3, true));
+        println!("{name}: {moved:.1} {animated:.1}, calmer {calmer:.1} {also_calmer:.1} degrees");
+        assert!((moved - animated).abs() < 0.5 && (calmer - also_calmer).abs() < 0.5, "{name}");
+        assert!(moved > 5.0 && calmer < moved * 0.4, "{name}");
+    }
+}

@@ -345,6 +345,41 @@ export interface Swing {
   /** How much of the swinging shows, from 0 to 1. */
   weight?: number;
 }
+
+/** How much hair and clothes feel when the avatar moves. Speeds are in meters per second, for an avatar at its normal size. */
+export interface SwingMotion {
+  /**
+   * How much they feel of what `place` does, from 0 to 1. 1 by default. With 0.25, hair hardly
+   * streams out behind an avatar that walks through a room.
+   */
+  travel?: number;
+  /** What `place` does faster than this is not felt. `Infinity` by default. About 1.5 is good for dragging an avatar around. */
+  travelSpeed?: number;
+  /** If `place` moves it further than this many meters at once, nothing is felt. 1 by default. */
+  jump?: number;
+  /**
+   * The same as `travelSpeed` for its own bones. `Infinity` by default. For animations that walk
+   * by moving the hips, or that are too wild.
+   */
+  bodySpeed?: number;
+  /** The same while one animation fades into another. 0.5 by default. */
+  fadeSpeed?: number;
+  /**
+   * Whether bones bump into things with their whole length, and not only with their end. For long
+   * bones and thin obstacles. Off by default, as avatars are made without it.
+   */
+  wholeBones?: boolean;
+}
+
+/**
+ * Something in the world that hair and clothes bump into: a ball, a capsule between two points, or
+ * a floor without end, whose `normal` points to the free side. Balls and capsules with `inside`
+ * keep them in instead of out.
+ */
+export type Obstacle =
+  | { center: Point; radius: number; inside?: boolean }
+  | { from: Point; to: Point; radius: number; inside?: boolean }
+  | { point: Point; normal: Point };
 // #endif
 // #if touch
 
@@ -492,6 +527,14 @@ declare module "./oxivrm_core.js" {
      */
     setSwing(settings: Swing, bone?: string): boolean;
     getSwing(bone: string): Required<Swing> | undefined;
+    /** Changes how much hair and clothes feel when the avatar moves. What is left out stays. */
+    setSwingMotion(settings: SwingMotion): void;
+    /**
+     * Lets hair and clothes rest on things, such as a bed, a floor or a hand that pats. These replace
+     * those from before, so [] takes them away. To move one, call it again with the same order.
+     * What the file has for the avatar's own body stays.
+     */
+    setObstacles(obstacles: Obstacle[]): void;
     /**
      * The strand of hair or clothes that ends closest to a point in the world, for `holdStrand`,
      * and how many meters away that is.

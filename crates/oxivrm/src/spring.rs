@@ -662,6 +662,8 @@ pub struct SpringBones {
     pushes: Vec<Push>,
     grabs: Vec<Grab>,
     paused: bool,
+    /// Whether the next update starts at rest.
+    settling: bool,
     still: f32,
     asleep: Option<Box<Asleep>>,
     placed: Vec<Placed>,
@@ -752,6 +754,7 @@ impl SpringBones {
             pushes: Vec::new(),
             grabs: Vec::new(),
             paused: false,
+            settling: false,
             still: 0.0,
             asleep: None,
             placed: Vec::new(),
@@ -812,6 +815,13 @@ impl SpringBones {
     pub fn release(&mut self, joint: usize) {
         self.grabs.retain(|g| g.joint != joint);
         self.wake();
+    }
+
+    /// Lets hair and clothes hang still in the next [`crate::Vrm::update`], as if
+    /// the avatar had been in its new pose and place for a while. For an avatar that
+    /// was moved or posed while nobody saw it. It takes the time of up to 180 updates.
+    pub fn settle(&mut self) {
+        self.settling = true;
     }
 
     fn wake(&mut self) {
@@ -898,7 +908,21 @@ impl SpringBones {
             self.paused = true;
             return;
         }
-        if self.joints.is_empty() || !dt.is_finite() || dt <= 0.0 {
+        if self.joints.is_empty() {
+            return;
+        }
+        if std::mem::take(&mut self.settling) {
+            self.reset(nodes, constraints);
+            (self.paused, self.fading) = (false, false);
+            for _ in 0..180 {
+                self.update(nodes, constraints, REFERENCE_STEP);
+                if self.is_asleep() {
+                    break;
+                }
+            }
+            return;
+        }
+        if !dt.is_finite() || dt <= 0.0 {
             return;
         }
         if std::mem::take(&mut self.paused) {

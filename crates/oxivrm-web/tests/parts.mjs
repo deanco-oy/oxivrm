@@ -559,6 +559,58 @@ await test(
 );
 
 await test(
+  "hair and clothes rest on things, follow a walk calmly, and hang still at once",
+  () => {
+    const found = {};
+    const at = avatar.bonePosition("head");
+    /** How far points that move with the avatar are from the closest strands. */
+    const spots = [-0.3, 0, 0.3].flatMap((side) => [0.3, 0.6, 0.9, 1.2, 1.5].map((up) => [side, up, -0.3]));
+    const measure = (x = 0) => spots.map(([side, up, front]) => avatar.nearestStrand(side + x, up, front).distance);
+    const start = measure();
+    const away = (x) => Math.max(...measure(x).map((distance, i) => Math.abs(distance - start[i])));
+    /** How far strands trail after a second at walking speed. */
+    const walk = (settings) => {
+      avatar.setSwingMotion(settings);
+      for (let i = 1; i <= 60; i++) {
+        avatar.place(i * 0.02, 0, 0);
+        run(1);
+      }
+      const trail = away(1.2);
+      avatar.place(0, 0, 0);
+      avatar.settleSwing();
+      run(1);
+      return trail;
+    };
+    [found.walk, found.calm] = [walk({ travel: 1 }), walk({ travel: 0.25 })];
+    avatar.setSwingMotion({ travel: 1 });
+    found.back = away();
+
+    // Unlike a point of its own, a ball pushes the strand away.
+    const center = [at[0], at[1], at[2] - 0.2];
+    const radius = avatar.nearestStrand(...center).distance + 0.03;
+    avatar.setObstacles([{ center, radius }, { point: [0, -1, 0], normal: [0, 1, 0] }]);
+    run(60);
+    found.pushed = avatar.nearestStrand(...center).distance > radius - 0.005;
+    avatar.setObstacles([]);
+    avatar.settleSwing();
+    run(1);
+    found.free = away();
+    const still = look();
+    run(60);
+    found.still = changes(still, look());
+    found.messages = [{ radius: 1 }, { point: [0, 0, 0], normal: [0, 0, 0] }, { center: [0, NaN, 0], radius: 1 }].map((wrong) => {
+      try { avatar.setObstacles([wrong]); } catch (error) { return error.message; }
+    });
+    return found;
+  },
+  (found) => {
+    assert.ok(found.walk > 0.002 && found.calm < found.walk / 2, "walking");
+    assert.ok(found.back < 0.002 && found.pushed && found.free < 0.002 && found.still < 10);
+    assert.deepEqual(found.messages.map((text) => /needs center|no direction|not finite/.test(text)), [true, true, true]);
+  },
+);
+
+await test(
   "the style changes in parts",
   () => {
     const before = look();

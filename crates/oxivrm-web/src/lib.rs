@@ -17,6 +17,8 @@ mod prop;
 mod share;
 #[cfg(feature = "lipsync")]
 mod speech;
+#[cfg(feature = "swing")]
+mod swing;
 mod values;
 mod viewer;
 
