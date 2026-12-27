@@ -408,9 +408,10 @@ fn has_rim(scene: &Scene) -> bool {
 }
 
 /// Which pixels of a cut-out part to draw.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Part {
     All,
+    /// What it covers fully. Its depth is there already.
     Inside,
     SoftEdge,
 }
@@ -451,8 +452,11 @@ impl AvatarPipelines {
         let position_buffer = [from_buffer(&position[..])];
         let target =
             |blend, write_mask| Some(wgpu::ColorTargetState { format: self.color, blend, write_mask });
+        let inside = kind.part == Part::Inside;
         let target = match kind.blending {
             None => kind.unseen.then(|| target(None, wgpu::ColorWrites::empty())),
+            // Mixing would change nothing inside, and only take time.
+            Some(_) if inside => Some(target(None, wgpu::ColorWrites::ALL)),
             Some(Blending::Solid) => Some(target(None, wgpu::ColorWrites::ALL)),
             Some(_) => {
                 Some(target(Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), wgpu::ColorWrites::ALL))
@@ -478,8 +482,9 @@ impl AvatarPipelines {
             },
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: kind.depth,
-                depth_write_enabled: Some(kind.blending != Some(Blending::SeeThrough)),
-                depth_compare: Some(kind.compare),
+                // GPUs can only skip hidden pixels of something that discards some if it writes no depth.
+                depth_write_enabled: Some(kind.blending != Some(Blending::SeeThrough) && !inside),
+                depth_compare: Some(if inside { CompareFunction::Equal } else { kind.compare }),
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
@@ -1366,9 +1371,11 @@ impl Renderer {
     }
 
     /// Whether to find out what is visible before shading it. One more pass over
-    /// all triangles costs time too, and saves more only if shading is expensive.
+    /// all triangles costs time too, and saves more only if shading is expensive, as with body
+    /// shadows, or with the many lookups that shadows need without the crisp edges of the extras.
     fn visible_first(&self, style: &crate::Style) -> bool {
-        self.quality != Quality::Low && style.shadows && style.body_shadow.is_some_and(|s| s.softness > 0.0)
+        let body_shadow = style.body_shadow.is_some_and(|s| s.softness > 0.0);
+        self.quality != Quality::Low && style.shadows && (body_shadow || !style.extras)
     }
 
     #[allow(clippy::too_many_arguments)]

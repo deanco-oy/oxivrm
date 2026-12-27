@@ -382,6 +382,25 @@ fn transparency_and_cutouts() {
     assert_color(at(&s.draw(&front(), &[&opaque]), 100, 100), [0.9; 3], 1.0);
 }
 
+#[test]
+fn what_is_cut_out_shows_what_it_touches() {
+    let Some(mut s) = setup(Quality::Medium) else { return };
+    let solid = toon([0.6, 0.0, 0.0, 1.0], json!({"shadeColorFactor": [0.6, 0.0, 0.0]}));
+    let mut file = box_file(solid, 1.0);
+    // The same box again, all of it cut out, at exactly the same place.
+    let mut other = toon([0.0, 0.0, 0.6, 0.1], json!({"shadeColorFactor": [0.0, 0.0, 0.6]}));
+    other["alphaMode"] = "MASK".into();
+    file["materials"].as_array_mut().unwrap().push(other);
+    let parts = file["meshes"][0]["primitives"].as_array_mut().unwrap();
+    parts.push(parts[0].clone());
+    parts[1]["material"] = 1.into();
+    let (_, avatar) = s.avatar(&Gltf::from_slice(file.to_string().as_bytes()).unwrap());
+    // With shadows, depth is drawn first.
+    let style = Style { shadows: true, ..Style::PLAIN };
+    let pixel = at(&s.draw(&Scene { style, ..front() }, &[&avatar]), 100, 100);
+    assert!(pixel[0] > 100 && pixel[2] < 5, "{pixel:?}");
+}
+
 /// Pixels to the right of the box in the middle row that are the outline's red.
 fn outline_pixels(picture: &[[u8; 4]]) -> f32 {
     (100..200).map(|x| at(picture, x, 100)).filter(|p| p[2] < 128).map(|p| p[3] as f32 / 255.0).sum()
