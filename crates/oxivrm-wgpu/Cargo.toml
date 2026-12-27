@@ -43,6 +43,9 @@ oxivrm = { version = "0.1.0", path = "../oxivrm", default-features = false }
 thiserror = "2"
 wgpu = { version = "31", default-features = false, features = ["std", "wgsl"] }
 
+[target.'cfg(target_family = "wasm")'.dependencies]
+js-sys = "0.3"
+
 [dev-dependencies]
 base64 = "0.22"
 bcdec_rs = "0.2"

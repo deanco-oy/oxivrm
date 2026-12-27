@@ -1417,6 +1417,7 @@ dependencies = [
  "bytemuck",
  "glam",
  "image",
+ "js-sys",
  "oxivrm",
  "pollster",
  "serde_json",

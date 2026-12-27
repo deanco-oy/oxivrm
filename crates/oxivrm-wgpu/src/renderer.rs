@@ -187,6 +187,8 @@ struct Targets {
     whole: (u32, u32),
     /// Which optional textures it has: for rim light and for glow.
     has: (bool, bool),
+    /// Whether passes of the app can draw into it too.
+    layered: bool,
     multisampled: Option<TextureView>,
     color: TextureView,
     depth: TextureView,
@@ -290,6 +292,21 @@ pub(crate) fn texture(
         texture_binding_view_dimension: None,
     });
     texture.create_view(&Default::default())
+}
+
+/// Whether textures can be made that never leave the GPU's own tiles. Browsers refuse what they do
+/// not know.
+fn has_transient() -> bool {
+    #[cfg(target_family = "wasm")]
+    {
+        let known = |name: &str, from: &js_sys::Object| js_sys::Reflect::get(from, &name.into()).ok();
+        known("GPUTextureUsage", &js_sys::global())
+            .and_then(|usage| known("TRANSIENT_ATTACHMENT", &usage.into()))
+            .and_then(|bit| bit.as_f64())
+            .is_some_and(|bit| bit == f64::from(TextureUsages::TRANSIENT_ATTACHMENT.bits()))
+    }
+    #[cfg(not(target_family = "wasm"))]
+    true
 }
 
 /// A white pixel, for materials that lack a texture.
@@ -929,8 +946,14 @@ impl Renderer {
         size: (u32, u32),
         whole: (u32, u32),
         has: (bool, bool),
+        layered: bool,
     ) -> Targets {
         let usage = TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING;
+        // What only one pass needs takes no memory on GPUs that draw in tiles.
+        let in_pass = match !layered && has_transient() {
+            true => TextureUsages::RENDER_ATTACHMENT | TextureUsages::TRANSIENT_ATTACHMENT,
+            false => TextureUsages::RENDER_ATTACHMENT,
+        };
         let samples = self.quality.samples();
         let color = texture(device, size, COLOR, 1, usage);
         let scene_depth = has.0.then(|| texture(device, size, DEPTH, 1, usage));
@@ -966,12 +989,12 @@ impl Renderer {
             size,
             whole,
             has,
+            layered,
             frame_group: group(device, &self.frame_layout, &frame[..self.posing.frame_bindings()]),
             post_groups: std::iter::once(&color).chain(&glow).map(|v| post(v, &self.white)).collect(),
             finish_group: post(&color, glow.first().unwrap_or(&self.white)),
-            multisampled: (samples > 1)
-                .then(|| texture(device, size, COLOR, samples, TextureUsages::RENDER_ATTACHMENT)),
-            depth: texture(device, size, DEPTH, samples, TextureUsages::RENDER_ATTACHMENT),
+            multisampled: (samples > 1).then(|| texture(device, size, COLOR, samples, in_pass)),
+            depth: texture(device, size, DEPTH, samples, in_pass),
             color,
             scene_depth,
             glow,
@@ -1076,11 +1099,12 @@ impl Renderer {
             room.bind(device, self.props(device), self.maps());
             self.room = Some(room);
         }
-        let fits = |t: &Targets| (t.size, t.whole, t.has) == (size, whole, has);
+        let layered = layers.is_some();
+        let fits = |t: &Targets| (t.size, t.whole, t.has, t.layered) == (size, whole, has, layered);
         if !self.targets.as_ref().is_some_and(fits) {
             // Free the old ones first, so that a change does not need both at once.
             self.targets = None;
-            self.targets = Some(self.make_targets(device, size, whole, has));
+            self.targets = Some(self.make_targets(device, size, whole, has, layered));
         }
         let Some(targets) = &self.targets else { return cut };
         let mut room = self.room.take();

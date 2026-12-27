@@ -3645,6 +3645,7 @@ dependencies = [
  "bytemuck",
  "glam 0.34.4",
  "image",
+ "js-sys",
  "oxivrm",
  "pollster",
  "texture2ddecoder",
