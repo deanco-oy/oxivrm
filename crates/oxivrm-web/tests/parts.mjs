@@ -940,6 +940,82 @@ await test(
 );
 
 await test(
+  "a freed canvas can be used again, and gets empty otherwise",
+  async () => {
+    const canvas = document.createElement("canvas");
+    document.body.append(canvas);
+    const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+    const drawn = () => {
+      const small = new OffscreenCanvas(1, 1).getContext("2d");
+      small.drawImage(canvas, 0, 0, 1, 1);
+      return small.getImageData(0, 0, 1, 1).data[3];
+    };
+    const draw = (viewer) => {
+      viewer.setBackground("#ff0000");
+      viewer.frame(0);
+      return drawn();
+    };
+    const first = await oxivrm.createViewer(canvas);
+    const found = { first: draw(first) };
+    first.free();
+    const second = await oxivrm.createViewer(canvas);
+    found.second = draw(second);
+    const { clear } = WebGL2RenderingContext.prototype;
+    let clears = 0;
+    WebGL2RenderingContext.prototype.clear = function (...all) {
+      if (this.canvas === canvas) clears++;
+      return clear.apply(this, all);
+    };
+    await wait(500);
+    found.disturbed = clears;
+    second.free();
+    for (let i = 0; i < 100 && clears < 20; i++) await wait(50);
+    await wait(200);
+    found.clears = clears;
+    WebGL2RenderingContext.prototype.clear = clear;
+    canvas.remove();
+    return found;
+  },
+  (found) => assert.deepEqual(found, { first: 255, second: 255, disturbed: 0, clears: webgl ? 20 : 0 }),
+);
+
+await test(
+  "WebGL 2 steps in if WebGPU does not start",
+  async () => {
+    /** Another page, whose graphics card gives no device. */
+    const open = async (options) => {
+      const frame = document.createElement("iframe");
+      frame.srcdoc = "<canvas></canvas>";
+      const loaded = new Promise((resolve) => (frame.onload = resolve));
+      document.body.append(frame);
+      await loaded;
+      const inside = frame.contentWindow;
+      if (inside.GPUAdapter) inside.GPUAdapter.prototype.requestDevice = async () => {
+        throw new inside.Error("no device");
+      };
+      inside.options = options;
+      const address = new URL("/dist/index.js", location.href);
+      const done = new Promise((resolve) => (inside.done = resolve));
+      const script = inside.document.createElement("script");
+      script.type = "module";
+      script.textContent = `import { createViewer } from "${address}";
+        createViewer(document.querySelector("canvas"), options).then(
+          (viewer) => { viewer.frame(0); done(viewer.graphics); viewer.free(); },
+          (error) => done([error.code, error.message]));`;
+      inside.document.body.append(script);
+      const result = await done;
+      frame.remove();
+      return typeof result === "string" ? result : [...result];
+    };
+    return [await open(), await open({ graphics: "webgpu" }), !!navigator.gpu];
+  },
+  ([usual, forced, known]) => {
+    assert.deepEqual([usual, forced[0]], ["webgl", "no-gpu"]);
+    if (known) assert.equal(forced[1], "this browser or computer cannot start WebGPU: Error: no device");
+  },
+);
+
+await test(
   "what the graphics card refuses becomes an error, or is done in another way",
   async () => {
     // Some browsers have WebGL only.

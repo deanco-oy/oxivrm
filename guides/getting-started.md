@@ -12,7 +12,7 @@ For apps in Rust, start with the [main readme] instead.
 - **oxivrm for the web**: `npm install oxivrm`. If npm does not have it yet, [build it] and use the folder `dist`: in the
   code below, write `./dist/index.js` in place of `oxivrm`.
 - **A web server**, also on your own computer, because browsers do not let pages from the disk load modules. With a
-  bundler, you have one. Without, `npx serve` or `python3 -m http.server` will do.
+  bundler, you have one. Without, `npx serve` will do, or `python3 -m http.server`, which is `python -m http.server` on Windows.
 
 ## The short way
 

@@ -71,6 +71,19 @@ function wanted({ graphics, share }) {
 }
 // #endif
 
+// #if webgl
+/** Whether WebGPU really starts. Some browsers find a graphics card, and only then fail. */
+async function works() {
+  try {
+    const adapter = await navigator.gpu.requestAdapter();
+    (await adapter.requestDevice()).destroy();
+    return true;
+  } catch {
+    return false;
+  }
+}
+// #endif
+
 /** Compiles the core that fits the browser. All of a page uses the same. */
 function choose(options) {
   if (options.worker) workerUrl = options.worker;
@@ -87,11 +100,10 @@ function choose(options) {
   };
   if (graphics === "webgl" || (!navigator.gpu && !graphics)) return instead();
   if (!graphics) {
-    // Some browsers know WebGPU but have no graphics card for it. Do not wait for the answer.
+    // Some browsers know WebGPU but cannot draw with it. Do not wait for the answer.
     const compiled = usual();
     compiled.catch(() => {});
-    const adapter = navigator.gpu.requestAdapter().catch(() => null);
-    return adapter.then((adapter) => (adapter ? compiled : instead()));
+    return works().then((works) => (works ? compiled : instead()));
   }
   // #endif
   return usual();
@@ -251,6 +263,27 @@ Viewer.prototype.on = function (event, listener) {
   return () => all.delete(listener);
 };
 
+/** The canvases that viewers draw to. */
+const taken = new WeakSet();
+// #if webgl
+
+/** With WebGL, browsers give back what was deleted only while the canvas gets some more pictures. */
+function wipe(canvas) {
+  const gl = canvas.getContext("webgl2");
+  let left = 20;
+  const next = () => {
+    if (taken.has(canvas) || gl.isContextLost()) return;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.colorMask(true, true, true, true);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    if (--left) requestAnimationFrame(next);
+  };
+  requestAnimationFrame(next);
+}
+// #endif
+
 /** Lets what still loads or draws notice that a viewer is gone. */
 function watchFree({ prototype }) {
   const { free } = prototype;
@@ -259,6 +292,10 @@ function watchFree({ prototype }) {
     if (known.isFreed) return;
     known.isFreed = true;
     within(known, () => free.call(this));
+    taken.delete(known.canvas);
+    // #if webgl
+    if (isWebgl && !known.share) wipe(known.canvas);
+    // #endif
   };
 }
 watchFree(Viewer);
@@ -290,9 +327,11 @@ export async function createViewer(canvas, options = {}) {
   known.share = share;
   // #endif
   let gpu;
+  if (canvas) taken.add(canvas);
   try {
     gpu = await open(known);
   } catch (error) {
+    taken.delete(canvas);
     throw failure("no-gpu", error.message, error);
   }
   const viewer = within(known, () => new Viewer(canvas, gpu));

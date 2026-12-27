@@ -4,7 +4,7 @@ Shows VRM avatars in a canvas, with [oxivrm] and [oxivrm-wgpu] compiled to
 WebAssembly. Everything happens in the browser: files that people open are not uploaded.
 
 New to this? The [beginner guide] goes step by step, and the [examples] are complete pages. After building, open them
-through a web server in this folder, such as `python3 -m http.server`, at `/examples/`. For pages that show avatars in
+through a web server in this folder, such as `npx serve`, at `/examples/`. For pages that show avatars in
 another way today, there is a [guide for moving].
 
 ```sh
@@ -228,9 +228,10 @@ build stops if a library has a license that is not known to fit.
 
 ## Good to know
 
-- It draws with WebGPU. Browsers without it get another file, which draws with WebGL 2. The other browsers never
-  download it. `viewer.graphics` tells which one it is. If a browser has neither, `createViewer` fails, so show a
-  message.
+- It draws with WebGPU. Browsers without it, or where it does not start, get another file, which draws with WebGL 2.
+  The others never download it. Browsers that have WebGPU but no graphics card for it begin with the usual file and stop
+  that download, because waiting for their answer would delay everyone else. `viewer.graphics` tells which one it is. If a
+  browser can do neither, `createViewer` fails, so show a message.
 - With WebGL 2 the picture is nearly the same. Cut-out parts of props have harder edges, and avatars far from the others
   miss the shadows of furniture. `setLayers` fails, and web workers prepare the images, so avatars appear later. The
   browser compiles the shaders while an avatar loads, if it has `KHR_parallel_shader_compile`. Still, the page pauses
@@ -258,7 +259,9 @@ build stops if a library has a license that is not known to fit.
   held on to about 30 MB more of graphics memory at medium quality, and 14 MB at high. If that memory matters more to
   you, use `createViewer(canvas, { images: "workers" })`.
 - Errors have a `code` that a page can react to: `no-gpu`, `not-found`, `bad-file`, `out-of-memory` and `gpu-lost`.
-- `viewer.free()` gives all memory of the graphics card back within a moment. Call it when the canvas leaves the page.
+- `viewer.free()` gives the memory of the graphics card back within a moment. Call it when the canvas leaves the page. With
+  WebGL 2 the canvas gets empty and is drawn for 20 more frames, because browsers let go of the memory only then. In a test
+  in Edge, about 10 to 35 MB were still there some seconds later.
 - Browsers take the graphics card away at times, such as when its driver is updated or a phone runs out of memory. When
   people see the page again, the viewer loads all files again by itself, and avatars go on where they were. So keep
   files reachable at their addresses, or give their content to `load`, which remembers it. `viewer.on("lost", ...)`,

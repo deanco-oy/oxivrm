@@ -169,7 +169,13 @@ impl Gpu {
         let adapter = instance.request_adapter(&options).await;
         let adapter = adapter.map_err(|_| error(format!("this browser or computer has no {NAME}")))?;
         let device = oxivrm_wgpu::device_descriptor(&adapter);
-        let (device, queue) = adapter.request_device(&device).await.map_err(error)?;
+        let (device, queue) = adapter.request_device(&device).await.map_err(|reason| {
+            // It contains what the browser says, with its place in the code.
+            let reason = reason.to_string();
+            let reason = reason.lines().next().unwrap_or_default();
+            let reason = reason.split_once("JsValue(").map_or(reason, |(_, reason)| reason);
+            error(format!("this browser or computer cannot start {NAME}: {}", reason.trim_end_matches(')')))
+        })?;
         // WebGL has no compute shaders, which work on images.
         let is_real = !IS_WEBGL && adapter.get_info().device_type != wgpu::DeviceType::Cpu;
         let lost = Arc::new(AtomicBool::new(false));

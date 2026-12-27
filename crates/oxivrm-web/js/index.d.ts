@@ -58,7 +58,7 @@ export interface Options {
   maxPixelRatio?: number;
   // #if webgl
   /**
-   * WebGPU, or WebGL 2 where that is missing. All viewers of a page use the same, and the first
+   * WebGPU, or WebGL 2 where that is missing or does not start. All viewers of a page use the same, and the first
    * call decides, also one of `loadMotion`. "webgl" is for trying out how it looks.
    */
   graphics?: "webgpu" | "webgl";
@@ -389,7 +389,7 @@ declare module "./oxivrm_core.js" {
     /** Calls `listener` when that happened too often. Nothing is drawn anymore: make a new viewer. */
     on(event: "gaveUp", listener: (error: CodedError) => void): () => void;
     /**
-     * Gives all its memory back. That of the graphics card follows after the last picture was shown.
+     * Gives all its memory back. That of the graphics card follows after the last picture was shown, and with WebGL 2 the canvas gets empty.
      * `run` stops, and what still loads fails with an "AbortError".
      */
     free(): void;
