@@ -415,19 +415,21 @@ async function read(source, { progress, signal, early } = {}) {
     const response = source instanceof Response ? source : await request(source, signal);
     // The length is that of the compressed file, if there is one.
     if (!response.headers.get("content-encoding")) size = Number(response.headers.get("content-length"));
-    if (!early && !(progress && size)) {
+    if (!response.body || (!early && !(progress && size))) {
       const whole = new Uint8Array(await response.arrayBuffer());
       progress?.(1);
       return whole;
     }
     stream = response.body;
   }
+  // Who made a response may still need what it is made of.
+  const isOurs = !(source instanceof Response);
   // The size is only a guess: pages are not told that a file from another site was compressed.
   const most = 2 ** 26;
   let bytes = new Uint8Array(Math.min(size || 2 ** 16, most));
   let length = 0;
-  const reader = stream.getReader();
   try {
+    const reader = stream.getReader();
     for (let part = await reader.read(); !part.done; part = await reader.read()) {
       if (signal?.aborted) {
         reader.cancel();
@@ -442,7 +444,7 @@ async function read(source, { progress, signal, early } = {}) {
         bytes = larger;
       }
       bytes.set(part.value, length);
-      forget(part.value);
+      if (isOurs) forget(part.value);
       length = needed;
       if (early && sizesOf(bytes, length)[1] <= length) {
         early(bytes.subarray(0, length));
@@ -761,6 +763,9 @@ async function prepareAll(viewer, loading, images, signal) {
 async function readAll(viewer, source, begin, options = {}) {
   const { signal } = options;
   const known = viewers.get(viewer);
+  const { resets } = known;
+  // Programs are gone after a reset, even if the graphics card is back.
+  const isSameCard = () => resets === known.resets;
   // The graphics card can prepare for the materials while the rest of the file arrives.
   let started;
   const early = (part) => {
@@ -773,7 +778,7 @@ async function readAll(viewer, source, begin, options = {}) {
     loading = within(known, () => begin(bytes));
   } catch (error) {
     // #if webgl
-    if (isWebgl) started?.then((programs) => dropPrograms(viewer, programs));
+    if (isWebgl) started?.then((programs) => isSameCard() && dropPrograms(viewer, programs));
     // #endif
     throw error;
   }
@@ -795,7 +800,7 @@ async function readAll(viewer, source, begin, options = {}) {
     let programs = await started;
     if (!programs?.length) programs = await makeAtOnce(viewer, () => viewer.rehearse(loading));
     // #if webgl
-    if (!isWebgl || !programs) return;
+    if (!isWebgl || !programs || !isSameCard()) return;
     try {
       if (!stop.aborted) handOver(viewer, loading, programs);
     } finally {

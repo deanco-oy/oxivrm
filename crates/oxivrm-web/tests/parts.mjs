@@ -883,6 +883,30 @@ await test(
 );
 
 await test(
+  "a page can give its own response, and keeps what it is made of",
+  async () => {
+    const data = new Uint8Array(await (await fetch("/avatar.vrm")).arrayBuffer());
+    const size = data.length;
+    let at = 0;
+    const stream = new ReadableStream({
+      pull(controller) {
+        if (at >= size) return controller.close();
+        controller.enqueue(data.subarray(at, (at += 1_000_000)));
+      },
+    });
+    const other = await viewer.load(new Response(stream));
+    viewer.remove(other);
+    other.free();
+    const refused = [];
+    for (const response of [new Response(), new Response(null, { status: 404 })]) {
+      await viewer.load(response).catch((error) => refused.push(error.code));
+    }
+    return { kept: data.length === size, refused };
+  },
+  (found) => assert.deepEqual(found, { kept: true, refused: ["bad-file", "not-found"] }),
+);
+
+await test(
   "the graphics card or web workers prepare images",
   async () => {
     let sent = 0;
@@ -1484,6 +1508,41 @@ await test(
     assert.deepEqual([found.events, found.stopped], [["lost", "restored"], 0]);
     assert.ok(found.back && found.devices === (webgl ? 0 : 2) && found.same < 30 && found.loaded && found.two > 200 && found.removed < 30);
   },
+);
+
+await test(
+  "the graphics card can be reset while a file arrives",
+  async () => {
+    const wait = (time) => new Promise((resolve) => setTimeout(resolve, time));
+    viewer.remove(avatar);
+    avatar.free();
+    window.avatar = await viewer.load("/avatar.vrm");
+    const before = look();
+    viewer.remove(avatar);
+    avatar.free();
+    let restored = false;
+    viewer.on("restored", () => (restored = true));
+    const data = new Uint8Array(await (await fetch("/avatar.vrm")).arrayBuffer());
+    const most = Math.floor(data.length * 0.9);
+    const stream = new ReadableStream({
+      async start(controller) {
+        controller.enqueue(data.subarray(0, most));
+        // Until the programs for its beginning are ready.
+        await wait(2000);
+        reset();
+        for (let i = 0; i < 600 && !restored; i++) {
+          await wait(50);
+          run(1);
+        }
+        controller.enqueue(data.subarray(most));
+        controller.close();
+      },
+    });
+    window.avatar = await viewer.load(new Response(stream));
+    run(1);
+    return { restored, same: changes(before, look()), kept: data.length > 0 };
+  },
+  (found) => assert.ok(found.restored && found.same < 30 && found.kept),
 );
 
 // Last, because it makes viewers of its own, with other devices than the tests above use.
