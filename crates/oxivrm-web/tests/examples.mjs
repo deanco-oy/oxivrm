@@ -50,7 +50,12 @@ async function example(name, use) {
       const headers = { "access-control-allow-origin": "*" };
       return route.fulfill({ headers, body: readFileSync(join(avatars, "sample-a.vrm")) });
     }
-    const { pathname } = new URL(url);
+    const { pathname, hostname } = new URL(url);
+    if (hostname === "cdn.jsdelivr.net") {
+      const [, name, file] = /^\/npm\/([a-z]+)@[\d.]+\/(.+)$/.exec(pathname);
+      const headers = { "access-control-allow-origin": "*" };
+      return route.fulfill({ headers, contentType: types.js, body: readFileSync(join(root, "node_modules", name, file)) });
+    }
     if (pathname === "/favicon.ico") return route.fulfill({ status: 204 });
     route.fulfill({ contentType: types[pathname.split(".").pop()], body: readFileSync(join(root, pathname)) });
   });
@@ -104,6 +109,11 @@ await example("animation", async (page) => {
   const saved = readFileSync(await (await saving).path());
   assert.equal(saved.toString("latin1", 0, 4), "glTF");
   await page.waitForTimeout(500);
+});
+
+await example("three", async (page) => {
+  await page.waitForTimeout(1500);
+  assert.match(await message(page), /License/);
 });
 
 await browser.close();
