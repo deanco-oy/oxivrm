@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>An avatar on a page</title>
+<link rel="stylesheet" href="style.css">
+<canvas></canvas>
+<aside>
+  <p id="message" role="status">Loading…</p>
+  <p>Drop a .vrm file on the page to see another avatar, and a .vrma file to make it move.</p>
+</aside>
+<script type="module">
+  import { createViewer, loadMotion } from "../dist/index.js";
+  import { SAMPLE, SAMPLE_CREDIT } from "./sample.js";
+
+  const canvas = document.querySelector("canvas");
+  const message = document.querySelector("#message");
+
+  // 1. A viewer draws into a canvas.
+  const viewer = await createViewer(canvas).catch((error) => {
+    message.textContent = error.code === "no-gpu" ? "This browser cannot show 3D pictures." : error.message;
+    throw error;
+  });
+  viewer.setLighting("studio");
+  viewer.setBackground("#565b69", "#8d92a0");
+
+  // 2. It loads avatars, from an address or from a file.
+  let avatar;
+  async function show(source, credit = "") {
+    try {
+      const next = await viewer.load(source, {
+        progress: (share) => (message.textContent = `Loading… ${Math.round(share * 100)}%`),
+      });
+      if (avatar) {
+        viewer.remove(avatar);
+        avatar.free();
+      }
+      avatar = next;
+      avatar.setAlive(true); // breathing, blinking and small glances
+      // Avatars start with their arms stretched out. This lets them hang, until an animation plays.
+      const half = (72 * Math.PI) / 360;
+      avatar.setBone("leftUpperArm", 0, 0, -Math.sin(half), Math.cos(half));
+      avatar.setBone("rightUpperArm", 0, 0, Math.sin(half), Math.cos(half));
+      message.textContent = credit || avatar.name;
+    } catch (error) {
+      message.textContent = error.message;
+    }
+  }
+
+  // 3. It draws every frame. What the page changes in a frame goes into this function.
+  let turn = 0;
+  viewer.run(canvas, () => {
+    if (!avatar) return;
+    const middle = avatar.height / 2;
+    const [x, z] = [Math.sin(turn) * 4, Math.cos(turn) * 4];
+    viewer.setCamera(x, middle, z, 0, middle, 0);
+    avatar.lookAt(x, middle, z);
+  });
+  canvas.onpointermove = (event) => {
+    if (event.buttons) turn -= event.movementX * 0.01;
+  };
+
+  document.ondragover = (event) => event.preventDefault();
+  document.ondrop = async (event) => {
+    event.preventDefault();
+    const file = event.dataTransfer.files[0];
+    if (!file) return;
+    if (/\.vrm$/i.test(file.name)) return show(file);
+    try {
+      avatar?.play(await loadMotion(file));
+    } catch (error) {
+      message.textContent = error.message;
+    }
+  };
+
+  await show(SAMPLE, SAMPLE_CREDIT);
+</script>
+</html>

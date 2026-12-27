@@ -3,12 +3,13 @@
 # The sample avatars have licenses of their own. They are downloaded for each run, and never stored, cached or uploaded.
 name: Tests
 
-# For now, only by hand: "Actions", "Tests", "Run workflow". To run it for every change, use these lines instead:
-# on:
-#   push:
-#     branches: [main]
-#   pull_request:
-on: workflow_dispatch
+# By hand at any time: "Actions", "Tests", "Run workflow". For every change only while the repository is public, as minutes
+# cost money in a private one.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -24,6 +25,7 @@ env:
 
 jobs:
   tests:
+    if: ${{ !github.event.repository.private || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -45,6 +47,7 @@ jobs:
           LIKE_WEBGL: 1
 
   bevy:
+    if: ${{ !github.event.repository.private || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -57,6 +60,7 @@ jobs:
       - run: scripts/check-bevy.sh
 
   web:
+    if: ${{ !github.event.repository.private || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -76,6 +80,7 @@ jobs:
 
   # The oldest versions of Rust that the crates promise to work with.
   oldest-rust:
+    if: ${{ !github.event.repository.private || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -87,6 +92,7 @@ jobs:
         working-directory: crates/oxivrm-bevy
 
   packages:
+    if: ${{ !github.event.repository.private || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:

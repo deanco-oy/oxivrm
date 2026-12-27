@@ -3,6 +3,10 @@
 Shows VRM avatars in a canvas, with [oxivrm] and [oxivrm-wgpu] compiled to
 WebAssembly. Everything happens in the browser: files that people open are not uploaded.
 
+New to this? The [beginner guide] goes step by step, and the [examples] are complete pages. After building, open them
+through a web server in this folder, such as `python3 -m http.server`, at `/examples/`. For pages that show avatars in
+another way today, there is a [guide for moving].
+
 ```js
 import { createViewer, loadMotion } from "./dist/index.js";
 
@@ -168,3 +172,6 @@ build stops if a library has a license that is not known to fit.
 
 [oxivrm]: https://github.com/deanco-oy/oxivrm/blob/main/README.md
 [oxivrm-wgpu]: https://github.com/deanco-oy/oxivrm/blob/main/crates/oxivrm-wgpu/README.md
+[beginner guide]: https://github.com/deanco-oy/oxivrm/blob/main/guides/getting-started.md
+[examples]: https://github.com/deanco-oy/oxivrm/tree/main/crates/oxivrm-web/examples
+[guide for moving]: https://github.com/deanco-oy/oxivrm/blob/main/guides/from-three-vrm.md

@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>An animation of your own</title>
+<link rel="stylesheet" href="style.css">
+<canvas></canvas>
+<aside>
+  <p id="message" role="status">Loading…</p>
+  <p><button id="wave" disabled>Wave</button> <button id="save" disabled>Save it as a .vrma file</button></p>
+</aside>
+<script type="module">
+  import { createViewer, Motion } from "../dist/index.js";
+  import { SAMPLE, SAMPLE_CREDIT } from "./sample.js";
+
+  const canvas = document.querySelector("canvas");
+  const message = document.querySelector("#message");
+  const wave = document.querySelector("#wave");
+  const save = document.querySelector("#save");
+
+  const viewer = await createViewer(canvas).catch((error) => {
+    message.textContent = error.message;
+    throw error;
+  });
+  viewer.setBackground("#8bb0e0", "#e2eef6");
+  viewer.setLighting("day");
+  const avatar = await viewer.load(SAMPLE).catch((error) => {
+    message.textContent = error.message;
+    throw error;
+  });
+  avatar.setAlive(true);
+  message.textContent = SAMPLE_CREDIT;
+
+  // Bones turn from the T-pose, where the arms point to the sides. Avatars face +Z, their left is +X,
+  // and up is +Y. So turning around Z moves the arms up and down.
+  const aroundZ = (degrees) => {
+    const half = (degrees * Math.PI) / 360;
+    return [0, 0, Math.sin(half), Math.cos(half)];
+  };
+
+  // Standing: one moment is enough.
+  const standing = Motion.empty();
+  standing.setBone("leftUpperArm", [0], aroundZ(-72));
+  standing.setBone("rightUpperArm", [0], aroundZ(72));
+  avatar.play(standing);
+
+  // Waving: times in seconds, and a rotation for each of them.
+  const waving = Motion.empty();
+  waving.setBone("rightUpperArm", [0, 2], [...aroundZ(20), ...aroundZ(20)]);
+  waving.setBone("rightLowerArm", [0, 0.5, 1, 1.5, 2], [-100, -60, -100, -60, -100].flatMap(aroundZ));
+  waving.setExpression("happy", [0, 0.3, 1.7, 2], [0, 0.8, 0.8, 0]);
+
+  // It plays on a layer above, so the rest of the body keeps standing.
+  wave.onclick = () => avatar.play(waving, { layer: 1, repeat: "once" });
+
+  save.onclick = () => {
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([waving.toVrma()]));
+    link.download = "wave.vrma";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  };
+
+  const middle = avatar.height / 2;
+  viewer.run(canvas, () => {
+    viewer.setCamera(0, middle, 4, 0, middle, 0);
+    avatar.lookAt(0, middle, 4);
+  });
+  wave.disabled = save.disabled = false;
+  wave.click();
+</script>
+</html>

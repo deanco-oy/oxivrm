@@ -27,6 +27,9 @@ cd oxivrm
 cargo run --release -p oxivrm-wgpu --example viewer -- avatar.vrm dance.vrma    # the animation is optional
 ```
 
+For web pages, follow the [beginner guide], or copy one of the [examples for pages]. The rest of this page is
+about apps in Rust.
+
 In an app of your own, add what you need to `Cargo.toml`:
 
 ```toml
@@ -298,3 +301,5 @@ defined in the Apache-2.0 license, shall be dual licensed as above, without any 
 [MIT license]: https://github.com/deanco-oy/oxivrm/blob/main/LICENSE-MIT
 [oxivrm]: https://github.com/deanco-oy/oxivrm/blob/main/crates/oxivrm/THIRD-PARTY-NOTICES.md
 [oxivrm-wgpu notices]: https://github.com/deanco-oy/oxivrm/blob/main/crates/oxivrm-wgpu/THIRD-PARTY-NOTICES.md
+[beginner guide]: https://github.com/deanco-oy/oxivrm/blob/main/guides/getting-started.md
+[examples for pages]: https://github.com/deanco-oy/oxivrm/tree/main/crates/oxivrm-web/examples

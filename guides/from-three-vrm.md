@@ -1,0 +1,150 @@
+# Moving from three-vrm
+
+For pages that show avatars with three.js and [`@pixiv/three-vrm`][three-vrm], and want to try oxivrm. The calls on the
+left are those of three-vrm 3.7.0 and three-vrm-animation 3.7.0, read in their source in December 2026.
+
+oxivrm is an independent project, not connected to three.js, three-vrm or their makers.
+
+## Should you?
+
+three-vrm is part of a three.js scene: its avatars are ordinary objects there. oxivrm draws by itself, with WebGPU, or
+with WebGL 2 where that is missing.
+
+Stay with three-vrm if you
+
+- change the materials of avatars with three.js, or use its effects on them,
+- need the smallest download: oxivrm takes 550 KB with Brotli, or 360 KB with only the basics, or
+- depend on it in Firefox, Safari or on phones today. oxivrm [has not been tested there yet](../README.md).
+
+## The same avatar in both
+
+With three-vrm:
+
+```js
+const loader = new GLTFLoader();
+loader.register((parser) => new VRMLoaderPlugin(parser));
+const gltf = await loader.loadAsync("avatar.vrm");
+const vrm = gltf.userData.vrm;
+VRMUtils.removeUnnecessaryVertices(gltf.scene);
+VRMUtils.combineSkeletons(gltf.scene);
+VRMUtils.combineMorphs(vrm);
+VRMUtils.rotateVRM0(vrm);
+scene.add(vrm.scene);
+
+function animate() {
+  requestAnimationFrame(animate);
+  timer.update();
+  vrm.update(timer.getDelta());
+  renderer.render(scene, camera);
+}
+animate();
+```
+
+With oxivrm:
+
+```js
+const viewer = await createViewer(canvas);
+const avatar = await viewer.load("avatar.vrm");
+viewer.run(canvas, () => viewer.setCamera(0, 1, 5, 0, 1, 0, 30));
+```
+
+If your page has a loop of its own, call `viewer.frame(seconds)` in it in place of `run`.
+
+## Call by call
+
+### Loading and drawing
+
+| three-vrm | oxivrm |
+| --- | --- |
+| `GLTFLoader` with `VRMLoaderPlugin` | `viewer.load(source, { progress, signal })` |
+| `gltf.userData.vrm` | what `load` returns |
+| `scene.add(vrm.scene)` | done by `load` |
+| `scene.remove(vrm.scene)`, `VRMUtils.deepDispose(vrm.scene)` | `viewer.remove(avatar)`, `avatar.free()` |
+| `vrm.update(delta)`, `renderer.render(scene, camera)` | `viewer.run(canvas, beforeFrame)` or `viewer.frame(seconds)` |
+| `VRMUtils.removeUnnecessaryVertices`, `combineSkeletons`, `combineMorphs`, `removeUnnecessaryJoints` | nothing to call |
+| `VRMUtils.rotateVRM0(vrm)` | nothing to call: all avatars face +Z |
+| `vrm.scene.position`, `rotation.y`, `scale` | `avatar.place(x, y, z, turn, scale)` |
+| `vrm.meta.metaVersion`, `"0"` or `"1"` | `avatar.vrmVersion`, `"0.x"` or `"1.0"` |
+| `vrm.meta` | `avatar.name`, `avatar.authors`, and `JSON.parse(avatar.metaJson)` as the file has it |
+| `DirectionalLight`, `AmbientLight` | `viewer.setLighting(...)`: a mood, or lights of your own |
+| `PerspectiveCamera` | `viewer.setCamera(x, y, z, toX, toY, toZ, fov)` |
+
+### Bones
+
+| three-vrm | oxivrm |
+| --- | --- |
+| `vrm.humanoid.getNormalizedBoneNode(name).quaternion.set(x, y, z, w)` | `avatar.setBone(name, x, y, z, w)` |
+| the same, after `mixer.update` | `avatar.adjustBone(name, x, y, z, w)` in `afterAnimations` of `run` |
+| `getNormalizedBoneNode(name).quaternion` | `avatar.boneRotation(name)` |
+| `getRawBoneNode(name).getWorldPosition(...)` | `avatar.bonePosition(name)` |
+| `getNormalizedBoneNode(name).getWorldQuaternion(...)` | `avatar.worldRotation(name)` |
+| `getNormalizedBoneNode("hips").position` | `avatar.adjustHips(x, y, z)`, which moves them from where they are |
+| `vrm.humanoid.setNormalizedPose(pose)` | `avatar.setBone` for each bone |
+| `vrm.humanoid.autoUpdateHumanBones` | nothing: there are no second bones to update |
+
+Names and rotations are those of the normalized bones, so numbers can be kept. The exception are avatars of VRM 0.x: in
+three-vrm they face −Z, so many pages turn the x and z of their rotations around for them. Leave that out.
+
+### Expressions
+
+| three-vrm | oxivrm |
+| --- | --- |
+| `vrm.expressionManager.setValue("happy", 0.7)` | `avatar.setExpression("happy", 0.7)`, or with seconds to get there |
+| `vrm.expressionManager.resetValues()` | `avatar.releaseExpression(name)` for each |
+| `vrm.expressionManager.expressions` | `avatar.expressions`, the names |
+| `new VRMExpression(name)`, `registerExpression(...)` | `avatar.addExpression(name, { smile: 1 })` |
+| `mesh.morphTargetInfluences[i] = 0.4` | `avatar.setMorph("smile", 0.4)` |
+| timers that blink | `avatar.setAlive(true)` |
+
+### Gaze
+
+| three-vrm | oxivrm |
+| --- | --- |
+| `vrm.lookAt.target = object` | `avatar.lookAt(x, y, z)` in every frame |
+| `vrm.lookAt.yaw`, `vrm.lookAt.pitch` | `avatar.lookToward(left, down)`, in degrees too |
+| `vrm.lookAt.target = null` | `avatar.lookFreely()` |
+
+In three-vrm only the eyes move. Here the head follows them. `avatar.setFollow(false)` leaves it still.
+
+### Animations
+
+| three-vrm | oxivrm |
+| --- | --- |
+| `VRMAnimationLoaderPlugin`, `gltf.userData.vrmAnimations[0]` | `await loadMotion("dance.vrma")` |
+| `createVRMAnimationClip(vrmAnimation, vrm)` | nothing: a motion fits every avatar |
+| `new AnimationMixer(vrm.scene).clipAction(clip).play()` | `avatar.play(motion)` |
+| `VRMLookAtQuaternionProxy` | nothing |
+| `action.crossFadeTo(next, 0.4)` | `avatar.play(next, { fade: 0.4 })` |
+| `action.setLoop(LoopOnce)` | `{ repeat: "once" }`, or `"hold"` for `clampWhenFinished` |
+| `action.timeScale`, `action.time` | `avatar.setSpeed(speed, layer)`, `avatar.seek(seconds, layer)` |
+| `mixer.addEventListener("finished", ...)` | `avatar.events` after a frame |
+| code of your own that reads FBX for avatars | `loadMotion("walk.fbx")` |
+
+### Hair and clothes
+
+| three-vrm | oxivrm |
+| --- | --- |
+| `vrm.springBoneManager.joints` | `avatar.swingingBones`, the names |
+| `joint.settings.stiffness`, `gravityPower`, `gravityDir`, `dragForce`, `hitRadius` | `avatar.setSwing({ stiffness, gravity, gravityDirection, drag, radius }, bone)` |
+| `vrm.springBoneManager.reset()` | nothing to call after loading or `place` |
+| `gravityDir` changed for wind | `avatar.setWind(x, y, z)` |
+| `VRMSpringBoneLoaderPlugin` with `jointHelperRoot` | `avatar.showPhysics(true)` |
+
+### First person
+
+| three-vrm | oxivrm |
+| --- | --- |
+| `vrm.firstPerson.setup()`, `camera.layers.enable(vrm.firstPerson.firstPersonOnlyLayer)`, … | `viewer.setFirstPerson(avatar)` |
+
+## What looks different
+
+- **Light.** oxivrm adds light and rims in the colors of the scene, soft shadows, and outlines without gaps. To start
+  with the look you know, call `viewer.setStyle({ from: "web" })`: then the same light values give the same brightness.
+  `{ from: "plain" }` leaves the additions out, with light values where 1 is white.
+- **Hair and clothes** keep their length and swing alike at any frame rate, so they can move a little differently.
+- **Avatars of VRM 0.x** show the colors of expressions as their makers saw them.
+
+If an avatar looks wrong here and right there, please [report it], with the file if its license allows.
+
+[three-vrm]: https://github.com/pixiv/three-vrm
+[report it]: https://github.com/deanco-oy/oxivrm/issues

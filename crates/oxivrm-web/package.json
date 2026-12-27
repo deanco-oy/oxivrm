@@ -12,7 +12,7 @@
   ],
   "scripts": {
     "build": "node build.mjs",
-    "test": "node --test tests/choose.mjs && node tests/browser.mjs && node tests/parts.mjs && node tests/browser.mjs --webgl && node tests/parts.mjs --webgl"
+    "test": "node --test tests/choose.mjs && node tests/browser.mjs && node tests/parts.mjs && node tests/browser.mjs --webgl && node tests/parts.mjs --webgl && node tests/examples.mjs"
   },
   "devDependencies": {
     "binaryen": "^134.0.0",

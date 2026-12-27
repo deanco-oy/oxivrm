@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>A talking avatar</title>
+<link rel="stylesheet" href="style.css">
+<canvas></canvas>
+<aside>
+  <p id="message" role="status">Loading…</p>
+  <p><label>A recording of a voice: <input id="file" type="file" accept="audio/*" disabled></label></p>
+  <p><button id="microphone" disabled>Use my microphone</button></p>
+  <p>The sound stays on your computer.</p>
+</aside>
+<script type="module">
+  import { createViewer, loadSpeech } from "../dist/index.js";
+  import { SAMPLE, SAMPLE_CREDIT } from "./sample.js";
+
+  const canvas = document.querySelector("canvas");
+  const message = document.querySelector("#message");
+  const file = document.querySelector("#file");
+  const microphone = document.querySelector("#microphone");
+  const say = (error) => {
+    // Pausing a sound that is about to start is no problem.
+    if (error.name !== "AbortError") message.textContent = error.message;
+  };
+
+  const viewer = await createViewer(canvas).catch((error) => {
+    say(error);
+    throw error;
+  });
+  viewer.setBackground("#565b69", "#8d92a0");
+  const avatar = await viewer.load(SAMPLE).catch((error) => {
+    say(error);
+    throw error;
+  });
+  avatar.setAlive(true);
+  message.textContent = SAMPLE_CREDIT;
+  file.disabled = microphone.disabled = false;
+
+  const player = new Audio();
+  let speech;
+  let stopListening;
+  const [, eyes] = avatar.bonePosition("head");
+  viewer.run(canvas, () => {
+    viewer.setCamera(0, eyes, 1.6, 0, eyes, 0);
+    avatar.lookAt(0, eyes, 1.6);
+    // A recording is known from start to end, so the mouth can move exactly in time with it.
+    if (speech && !player.paused) avatar.speakAlong(speech, player.currentTime);
+  });
+
+  file.onchange = async () => {
+    if (!file.files[0]) return;
+    stopListening?.();
+    stopListening = undefined;
+    player.pause();
+    try {
+      speech?.free();
+      speech = undefined;
+      speech = await loadSpeech(file.files[0]);
+      URL.revokeObjectURL(player.src);
+      player.src = URL.createObjectURL(file.files[0]);
+      avatar.setExpression("happy", 0.3, 0.5);
+      await player.play();
+    } catch (error) {
+      say(error);
+    }
+  };
+
+  // A live voice comes in as it is spoken, so the mouth follows it a moment later.
+  microphone.onclick = async () => {
+    if (stopListening) return;
+    player.pause();
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const context = new AudioContext();
+      const stop = avatar.listen(context.createMediaStreamSource(stream));
+      stopListening = () => {
+        stop();
+        for (const track of stream.getTracks()) track.stop();
+        context.close();
+      };
+    } catch (error) {
+      say(error);
+    }
+  };
+</script>
+</html>
