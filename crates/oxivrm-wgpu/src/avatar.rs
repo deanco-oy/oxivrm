@@ -1746,6 +1746,18 @@ impl Avatar {
         self.reach = (reach_low - outline, reach_high + outline);
     }
 
+    /// How far outlines go beyond [`Avatar::reach`] in a picture of this height, in pixels.
+    pub(crate) fn outline_pixels(&self, style: &crate::Style, height: u32) -> f32 {
+        let (least, most) = style.outline_pixels;
+        let outlined = self.materials.iter().filter(|m| m.traits.outline);
+        let width = outlined.map(|m| {
+            let on_screen = m.uniform.flags[0] & OUTLINE_SCREEN != 0;
+            let width = if on_screen { m.uniform.surface[3] * height as f32 } else { 0.0 };
+            if style.extras { width.max(least).min(most.max(least)) } else { width }
+        });
+        width.fold(0.0, f32::max)
+    }
+
     /// Spares the processor: tells whether to move this avatar in this frame, and by how many
     /// seconds. Avatars in the picture take fewer and longer steps if they are small there and
     /// move slowly, and those outside it about ten per second. Avatars that look large move in

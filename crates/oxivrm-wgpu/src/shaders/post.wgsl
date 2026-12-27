@@ -5,6 +5,7 @@ struct Params {
   top: vec4f, // rgb, alpha of the background
   bottom: vec4f,
   picture: vec4f, // share of its width and height that is shown, 1 if there is one, exposure of the film curve or 0
+  part: vec4f, // from the picture to the part of it that was drawn: scale, offset
 };
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var linear_s: sampler;
@@ -19,10 +20,13 @@ struct Corner { @builtin(position) clip: vec4f, @location(0) uv: vec2f };
   return Corner(vec4f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0), uv);
 }
 
+// Avatars never touch the sides of the part that lie inside the picture, so around it there is nothing.
+fn in_part(uv: vec2f) -> vec2f { return uv * params.part.xy + params.part.zw; }
+
 fn brightest(c: vec3f) -> f32 { return max(c.r, max(c.g, c.b)); }
 
 @fragment fn bright(in: Corner) -> @location(0) vec4f {
-  let c = textureSample(source, linear_s, in.uv).rgb;
+  let c = textureSample(source, linear_s, in_part(in.uv)).rgb;
   let kept = c * smoothstep(params.glow.y, params.glow.y + 0.5, brightest(c));
   return vec4f(min(kept, vec3f(12.0)), 0.0);
 }
@@ -82,7 +86,7 @@ fn film(c: vec3f) -> vec3f {
 }
 
 @fragment fn finish(in: Corner) -> @location(0) vec4f {
-  let drawn = textureSample(source, linear_s, in.uv);
+  let drawn = textureSample(source, linear_s, in_part(in.uv));
   var color = vec3f(0.0);
   if (drawn.a > 0.0) {
     color = drawn.rgb / drawn.a;

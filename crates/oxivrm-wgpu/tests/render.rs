@@ -9,7 +9,7 @@ mod samples;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use oxivrm::{
     Body, Bone, Gltf, Line, Vrm,
-    glam::{Quat, Vec2, Vec3},
+    glam::{Mat4, Quat, Vec2, Vec3},
 };
 use oxivrm_wgpu::{
     Avatar, Background, BodyShadow, Camera, Error, Glow, Layer, Light, Lighting, Meshes, Model, Place,
@@ -611,6 +611,44 @@ fn apps_draw_behind_and_in_front() {
         careful.style = Style { body_shadow: careful.style.body_shadow, ..Style::default() };
         let layered = [&scene, &careful].map(|scene| draw(scene, None, None));
         assert_eq!(layered, [&scene, &careful].map(|scene| s.draw(scene, &[&avatar])));
+    }
+}
+
+#[test]
+fn empty_parts_of_a_picture_take_no_memory() {
+    for quality in [Quality::Low, Quality::Medium] {
+        let Some(mut s) = setup(quality) else { return };
+        let (_, avatar) = s.avatar(&box_with(toon([0.9, 0.0, 0.0, 1.0], json!({}))));
+        let size = (640, 640);
+        let mut draw = |scene: &Scene, whole: bool| {
+            let gpu = s.gpu.clone();
+            if !whole {
+                s.renderer = Renderer::new(&gpu.0, &gpu.1, common::FORMAT, quality);
+            }
+            let renderer = &mut s.renderer;
+            let pixels = common::picture_of(&gpu, size, |view| {
+                if whole {
+                    // Layers can be anywhere.
+                    let layers = &mut |_: &mut Layer| {};
+                    renderer.render_with_layers(&gpu.0, &gpu.1, view, size, scene, &[&avatar], &[], layers);
+                } else {
+                    renderer.render(&gpu.0, &gpu.1, view, size, scene, &[&avatar]);
+                }
+            });
+            (pixels, renderer.gpu_bytes())
+        };
+        let mut scene =
+            Scene { background: Background::Gradient([0.1, 0.2, 0.3], [0.5, 0.4, 0.3]), ..front() };
+        scene.glow = Glow { strength: 0.5, threshold: 0.2 };
+        // In the middle, then partly outside, then nowhere.
+        for (place, share) in [(0.0, 0.5), (3.0, 0.5), (50.0, 0.2)] {
+            scene.camera.view = Mat4::from_translation(Vec3::new(place, 0.0, -30.0));
+            let (part, bytes) = draw(&scene, false);
+            let (whole, most) = draw(&scene, true);
+            let far = whole.iter().zip(&part).filter(|(a, b)| a.abs_diff(**b) > 2).count();
+            assert!(far < 40, "{far} values differ at {place}");
+            assert!((bytes as f32) < most as f32 * share, "{bytes} of {most} at {place}");
+        }
     }
 }
 

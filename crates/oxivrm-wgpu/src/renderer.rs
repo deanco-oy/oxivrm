@@ -182,7 +182,9 @@ struct PoseParams {
 
 /// Textures that depend on the size of the picture.
 struct Targets {
+    /// Of all but the glow, which has parts of the size of the whole picture.
     size: (u32, u32),
+    whole: (u32, u32),
     /// Which optional textures it has: for rim light and for glow.
     has: (bool, bool),
     multisampled: Option<TextureView>,
@@ -749,7 +751,7 @@ impl Renderer {
             shrink: post("shrink", COLOR, None),
             grow: post("grow", COLOR, Some(wgpu::BlendState { color: sum, alpha: sum })),
             finish: post("finish", format, None),
-            post_buffer: buffer(64),
+            post_buffer: buffer(80),
             shadow_map: texture(device, (shadow_size, shadow_size), SHADOW, 1, usage),
             linear_sampler,
             shadow_sampler,
@@ -921,13 +923,19 @@ impl Renderer {
         maps * shadow * shadow * 2 + lamps + self.targets.as_ref().map_or(0, |t| t.bytes)
     }
 
-    fn make_targets(&self, device: &wgpu::Device, size: (u32, u32), has: (bool, bool)) -> Targets {
+    fn make_targets(
+        &self,
+        device: &wgpu::Device,
+        size: (u32, u32),
+        whole: (u32, u32),
+        has: (bool, bool),
+    ) -> Targets {
         let usage = TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING;
         let samples = self.quality.samples();
         let color = texture(device, size, COLOR, 1, usage);
         let scene_depth = has.0.then(|| texture(device, size, DEPTH, 1, usage));
         let levels = if has.1 { GLOW_LEVELS } else { 0 };
-        let glow_size = |k: u32| ((size.0 >> k).max(1), (size.1 >> k).max(1));
+        let glow_size = |k: u32| ((whole.0 >> k).max(1), (whole.1 >> k).max(1));
         let glow: Vec<_> = (1..=levels).map(|k| texture(device, glow_size(k), COLOR, 1, usage)).collect();
         let post = |source: &TextureView, glow: &TextureView| {
             let resources = [
@@ -956,6 +964,7 @@ impl Renderer {
         let own = if samples > 1 { pixels * samples as u64 * 12 } else { pixels * 4 };
         Targets {
             size,
+            whole,
             has,
             frame_group: group(device, &self.frame_layout, &frame[..self.posing.frame_bindings()]),
             post_groups: std::iter::once(&color).chain(&glow).map(|v| post(v, &self.white)).collect(),
@@ -1032,18 +1041,22 @@ impl Renderer {
         let crowd = Crowd::new(avatars, &scene.camera, whole, light, floor, scene.first_person);
         self.shown_nobody = crowd.seen.is_empty();
         let mut view_proj = scene.camera.view_projection(whole);
-        let cut = view.is_none().then(|| {
+        let whole_part = apart::Cut { origin: (0, 0), size: whole };
+        // Nothing but avatars leaves the rest of the picture empty, which then needs no memory. Props
+        // and layers can be anywhere.
+        let part = if props.is_empty() && layers.is_none() {
             let seen: Vec<Bounds> = crowd.seen.iter().map(|s| s.avatar.reach).collect();
-            // Props can be anywhere.
-            match props {
-                [] => apart::Cut::around(&seen, view_proj, whole, self.targets.as_ref().map(|t| t.size)),
-                _ => apart::Cut { origin: (0, 0), size: whole },
-            }
-        });
-        let size = cut.map_or(whole, |cut| cut.size);
-        if let Some(cut) = cut {
-            view_proj = cut.matrix(whole) * view_proj;
+            let outline = crowd.seen.iter().map(|s| s.avatar.outline_pixels(style, whole.1));
+            let now = self.targets.as_ref().filter(|t| t.whole == whole).map(|t| t.size);
+            apart::Cut::around(&seen, view_proj, whole, now, outline.fold(0.0, f32::max), view.is_some())
+        } else {
+            whole_part
+        };
+        let size = part.size;
+        if part != whole_part {
+            view_proj = part.matrix(whole) * view_proj;
         }
+        let cut = view.is_none().then_some(part);
         let closest = light.and_then(|light| crowd.closest(&bounds, &scene.camera, light));
         let mut rebind = std::mem::take(&mut self.new_surroundings);
         if closest.is_some() && self.far_map.is_none() {
@@ -1063,10 +1076,11 @@ impl Renderer {
             room.bind(device, self.props(device), self.maps());
             self.room = Some(room);
         }
-        if self.targets.as_ref().is_none_or(|t| (t.size, t.has) != (size, has)) {
+        let fits = |t: &Targets| (t.size, t.whole, t.has) == (size, whole, has);
+        if !self.targets.as_ref().is_some_and(fits) {
             // Free the old ones first, so that a change does not need both at once.
             self.targets = None;
-            self.targets = Some(self.make_targets(device, size, has));
+            self.targets = Some(self.make_targets(device, size, whole, has));
         }
         let Some(targets) = &self.targets else { return cut };
         let mut room = self.room.take();
@@ -1134,7 +1148,7 @@ impl Renderer {
         let picture = self.picture.as_ref().filter(|_| scene.background == Background::Picture);
         let mut picture = picture.map_or(Vec4::ZERO, |picture| {
             let (width, height) = (picture.texture().width() as f32, picture.texture().height() as f32);
-            let wider = (size.0 as f32 / size.1 as f32) / (width / height);
+            let wider = (whole.0 as f32 / whole.1 as f32) / (width / height);
             Vec4::new(wider.min(1.0), (1.0 / wider).min(1.0), 1.0, 0.0)
         });
         picture.w = style.film.map_or(0.0, |exposure| exposure.max(1e-4));
@@ -1145,6 +1159,7 @@ impl Renderer {
             top,
             bottom,
             picture,
+            part.place(whole),
         ];
         queue.write_buffer(&self.post_buffer, 0, cast_slice(&post));
         let mut encoder = device.create_command_encoder(&Default::default());

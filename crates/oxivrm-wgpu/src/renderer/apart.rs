@@ -1,12 +1,16 @@
 //! Avatars alone in textures, for a picture that another engine makes on the same device.
 
+use glam::UVec2;
+
 use super::*;
 
 /// The textures keep a size as long as they are at most this many times larger than needed.
 const ROOMY: u32 = 2;
+/// A side that has become too short gets this part of its length on top.
+const GROWTH: u32 = 4;
 /// Their sides are a multiple of this, so that they rarely change when somebody moves.
 const STEP: u32 = 64;
-/// Room for soft edges and outlines, in pixels.
+/// Room for soft edges, in pixels.
 const MARGIN: f32 = 4.0;
 
 /// The part of a picture that avatars cover, from [`Renderer::render_apart`]. The textures belong
@@ -62,8 +66,17 @@ pub(super) struct Cut {
 }
 
 impl Cut {
-    /// The part that boxes cover. `now` is the size of the textures that there already are.
-    pub fn around(boxes: &[Bounds], view_proj: Mat4, whole: (u32, u32), now: Option<(u32, u32)>) -> Self {
+    /// The part that boxes cover, and `outline` pixels around them. `now` is the size of the
+    /// textures that there already are. With `like_whole`, pixels are the same as in the whole
+    /// picture, but the part is a little larger.
+    pub fn around(
+        boxes: &[Bounds],
+        view_proj: Mat4,
+        whole: (u32, u32),
+        now: Option<(u32, u32)>,
+        outline: f32,
+        like_whole: bool,
+    ) -> Self {
         let points = boxes.iter().flat_map(|b| corners(*b)).map(|c| view_proj * c.extend(1.0));
         let (mut low, mut high) = (Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY));
         let all = Vec2::new(whole.0 as f32, whole.1 as f32);
@@ -75,22 +88,47 @@ impl Cut {
             let place = (point.truncate().truncate() / point.w * Vec2::new(0.5, -0.5) + 0.5) * all;
             (low, high) = (low.min(place), high.max(place));
         }
-        let (low, high) = ((low - MARGIN).max(Vec2::ZERO), (high + MARGIN).min(all));
+        let margin = MARGIN + outline;
+        let (low, high) = ((low - margin).max(Vec2::ZERO), (high + margin).min(all));
         let is_there = low.cmplt(high).all();
-        let (low, high) = if is_there { (low.floor(), high.ceil()) } else { (Vec2::ZERO, Vec2::ONE) };
-        let needed = (high.x - low.x, high.y - low.y);
-        let fits = |now: u32, needed: f32, whole: u32| {
-            now <= whole && now as f32 >= needed && now <= (needed as u32).next_multiple_of(STEP) * ROOMY
+        let (low, high) =
+            if is_there { (low.as_uvec2(), high.ceil().as_uvec2()) } else { (UVec2::ZERO, UVec2::ONE) };
+        let fits = |now: u32, needed: u32, whole: u32| {
+            now <= whole && (needed..=needed.next_multiple_of(STEP) * ROOMY).contains(&now)
         };
-        let size = match now {
-            Some(now) if fits(now.0, needed.0, whole.0) && fits(now.1, needed.1, whole.1) => now,
-            _ => (
-                (needed.0 as u32).next_multiple_of(STEP).min(whole.0),
-                (needed.1 as u32).next_multiple_of(STEP).min(whole.1),
-            ),
+        if !like_whole {
+            let needed = high - low;
+            let tight = |needed: u32, whole: u32| needed.next_multiple_of(STEP).min(whole);
+            let now = now.filter(|now| fits(now.0, needed.x, whole.0) && fits(now.1, needed.y, whole.1));
+            let size = now.unwrap_or((tight(needed.x, whole.0), tight(needed.y, whole.1)));
+            return Self { origin: (low.x.min(whole.0 - size.0), low.y.min(whole.1 - size.1)), size };
+        }
+        // One side after the other: where it begins, and its size.
+        let side = |low: u32, high: u32, whole: u32, now: Option<u32>| {
+            // GPUs draw in blocks. Parts that begin with one get the same pixels as the whole picture
+            // even where surfaces touch.
+            let from = low / STEP * STEP;
+            let needed = high - from;
+            if let Some(now) = now.filter(|now| fits(*now, needed, whole)) {
+                return (from.min(whole - now), now);
+            }
+            // Whoever comes closer soon needs more, and new textures take time.
+            let grows = now.is_some_and(|now| now < needed);
+            let roomy = if grows { needed + needed / GROWTH } else { needed };
+            (from, roomy.next_multiple_of(STEP).min(whole - from))
         };
-        let origin = ((low.x as u32).min(whole.0 - size.0), (low.y as u32).min(whole.1 - size.1));
-        Self { origin, size }
+        let (x, width) = side(low.x, high.x, whole.0, now.map(|now| now.0));
+        let (y, height) = side(low.y, high.y, whole.1, now.map(|now| now.1));
+        Self { origin: (x, y), size: (width, height) }
+    }
+
+    /// Turns places in the whole picture into places in this part: scale and offset, where 1 is the
+    /// size of either.
+    pub fn place(&self, whole: (u32, u32)) -> Vec4 {
+        let scale = Vec2::new(whole.0 as f32 / self.size.0 as f32, whole.1 as f32 / self.size.1 as f32);
+        let offset =
+            Vec2::new(self.origin.0 as f32 / self.size.0 as f32, self.origin.1 as f32 / self.size.1 as f32);
+        Vec4::new(scale.x, scale.y, -offset.x, -offset.y)
     }
 
     /// From the clip space of the whole picture to that of this part.
@@ -158,8 +196,11 @@ mod tests {
         let whole = (1280, 720);
         let view_proj = camera.view_projection(whole);
         let body = (Vec3::new(-0.3, 0.0, -0.2), Vec3::new(0.3, 1.6, 0.2));
-        let cut = Cut::around(&[body], view_proj, whole, None);
+        let cut = Cut::around(&[body], view_proj, whole, None, 0.0, true);
         assert!(cut.size.0 < whole.0 / 2, "{cut:?}");
+        // An engine gets the smallest part, wherever it begins.
+        let least = Cut::around(&[body], view_proj, whole, None, 0.0, false);
+        assert!(least.size.0 <= cut.size.0 && least.origin.0 >= cut.origin.0, "{least:?}");
         assert_eq!(cut.size.0 % STEP, 0);
         let pixel = |matrix: Mat4, size: (u32, u32), point: Vec3| {
             let clip = matrix.project_point3(point);
@@ -176,12 +217,13 @@ mod tests {
         }
         // Small movements keep the textures, large ones don't.
         let moved = (body.0 + 0.005, body.1 - 0.02);
-        assert_eq!(Cut::around(&[moved], view_proj, whole, Some(cut.size)).size, cut.size);
-        let closer = Cut::around(&[(body.0 * 3.0, body.1 * 1.5)], view_proj, whole, Some(cut.size));
+        assert_eq!(Cut::around(&[moved], view_proj, whole, Some(cut.size), 0.0, true).size, cut.size);
+        let closer =
+            Cut::around(&[(body.0 * 3.0, body.1 * 1.5)], view_proj, whole, Some(cut.size), 0.0, true);
         assert!(closer.size.0 > cut.size.0);
         // Whoever stands around the camera needs all of the picture.
         let around = (Vec3::splat(-5.0), Vec3::splat(5.0));
-        assert_eq!(Cut::around(&[around], view_proj, whole, None).size, whole);
+        assert_eq!(Cut::around(&[around], view_proj, whole, None, 0.0, true).size, whole);
         // From the side, only the middle of a map for something larger is used.
         let light = Mat4::from_scale(Vec3::new(0.5, 0.5, -0.1));
         let (low, high) = lit_part([body].into_iter(), light, 2048);
@@ -189,6 +231,6 @@ mod tests {
         assert!((high - Vec2::new(0.575, 0.5)).abs().max_element() < 0.003, "{high}");
         assert_eq!(lit_part([].into_iter(), light, 2048), (Vec2::ZERO, Vec2::ZERO));
         // Nobody needs next to nothing.
-        assert_eq!(Cut::around(&[], view_proj, whole, None).size, (STEP, STEP));
+        assert_eq!(Cut::around(&[], view_proj, whole, None, 0.0, true).size, (STEP, STEP));
     }
 }
