@@ -24,8 +24,13 @@ pub(crate) struct Character {
     adjusted_hips: Option<Vec3>,
     /// `None` after the graphics card was reset, until the file is read again.
     pub model: Option<oxivrm_wgpu::Avatar>,
+    /// In the T-pose.
     height: f32,
+    /// How high it goes with hanging arms, for the camera.
+    peak: f32,
     warnings: Vec<String>,
+    #[cfg(feature = "nodes")]
+    pub posed: crate::nodes::Posed,
     #[cfg(feature = "props")]
     pub top: Option<oxivrm::Mount>,
     #[cfg(feature = "touch")]
@@ -46,6 +51,8 @@ impl Character {
             self.vrm.humanoid.set_hips_position(hips);
         }
         self.animator.update(seconds, &mut self.vrm);
+        #[cfg(feature = "nodes")]
+        self.posed.apply(&mut self.vrm);
     }
 }
 
@@ -66,6 +73,8 @@ pub struct Avatar(pub(crate) Rc<RefCell<Character>>);
 impl Avatar {
     pub(crate) fn new(key: u32, mut vrm: Vrm, model: oxivrm_wgpu::Avatar, extras: Extras) -> Self {
         let height = model.bounds(&vrm).map_or(0.0, |(_, high)| high.y);
+        #[cfg(feature = "nodes")]
+        let posed = crate::nodes::Posed::new(&vrm);
         let mut animator = Animator::new();
         // Arms hang down while nothing plays.
         for (bone, angle) in [(Bone::LeftUpperArm, -1.25), (Bone::RightUpperArm, 1.25)] {
@@ -78,6 +87,7 @@ impl Avatar {
         }
         vrm.update(0.0);
         vrm.settle_springs();
+        let peak = model.bounds(&vrm).map_or(height, |(_, high)| high.y.min(height));
         let warnings = vrm.warnings.iter().chain(&model.warnings).cloned().collect();
         let _ = &extras;
         Self(Rc::new(RefCell::new(Character {
@@ -88,7 +98,10 @@ impl Avatar {
             adjusted_hips: None,
             model: Some(model),
             height,
+            peak,
             warnings,
+            #[cfg(feature = "nodes")]
+            posed,
             #[cfg(feature = "props")]
             top: extras.top,
             #[cfg(feature = "touch")]
@@ -437,6 +450,28 @@ impl Avatar {
             object([("layer", layer.into()), ("kind", kind.into())])
         };
         self.0.borrow().animator.events().iter().map(describe).collect()
+    }
+
+    /// For camera.js: the middle of a part of the avatar in the world, how far the avatar is turned, and the
+    /// height and width of the part in meters.
+    #[wasm_bindgen(skip_typescript)]
+    pub fn outline(&self, part: &str) -> Result<Vec<f32>, JsError> {
+        let Character { vrm, peak: height, .. } = &*self.0.borrow();
+        let head = vrm.humanoid.rest_position(Bone::Head).map_or(height * 0.87, |head| head.y);
+        // The neck starts at the head bone, so this is about the size of the head.
+        let above = (height - head).max(height * 0.05);
+        let (bone, middle, tall, wide) = match part {
+            "full" => (Bone::Hips, height * 0.5, *height, height * 0.5),
+            "portrait" => (Bone::Head, head, above * 2.0, above * 1.5),
+            other => return Err(error(format!("{other} is not a part to show: full or portrait"))),
+        };
+        let placement = &vrm.nodes.placement;
+        let mut at = vrm.humanoid.world(&vrm.nodes, bone).map_or(placement.translation, |(at, _)| at);
+        if part == "full" {
+            at.y = placement.translation.y + middle * placement.scale;
+        }
+        let turn = 2.0 * placement.rotation.y.atan2(placement.rotation.w);
+        Ok(vec![at.x, at.y, at.z, turn, tall * placement.scale, wide * placement.scale])
     }
 
     /// Puts the avatar somewhere, in meters, turned by `turn` radians. At 0 it faces +Z.

@@ -14,9 +14,10 @@ The first version.
   lamps, reflections, rooms, crowds, see-through windows, first person, and an app's own drawing in the same picture.
   Compressed textures for desktops (BC7) and phones (ASTC). WebGL 2 with the feature `webgl`.
 - **oxivrm-bevy**, with **oxivrm-wgpu30**: avatars in Bevy 0.20.
-- **oxivrm-web**: a JavaScript interface for pages. It draws with WebGPU, or with WebGL 2 in browsers without it.
-  Avatars can stand in the scene of another 3D library, which shares its graphics connection.
-  Errors have codes. With a beginner guide, live examples, and a guide for moving an existing page.
+- **oxivrm-web**, on npm as `oxivrm`: a JavaScript interface for pages, with types. It draws with WebGPU, or with WebGL 2
+  in browsers without it. Optional helpers aim and turn the camera, and an element `<vrm-avatar>` needs no code.
+  Avatars can stand in the scene of another 3D library, which shares its graphics connection. Errors have codes.
+  With a beginner guide, live examples, and a guide for moving an existing page.
 - **oxivrm-convert**: turns FBX, BVH, glTF and VMD animations into `.vrma`.
 - **oxivrm-lipsync**: mouth shapes from speech, live or recorded.
 - **oxivrm-doctor**: checks, repairs and losslessly shrinks avatar files.

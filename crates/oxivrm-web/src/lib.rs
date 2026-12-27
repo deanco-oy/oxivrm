@@ -6,7 +6,11 @@ mod avatar;
 mod layers;
 mod lighting;
 mod loading;
+#[cfg(feature = "materials")]
+mod materials;
 mod motion;
+#[cfg(feature = "nodes")]
+mod nodes;
 #[cfg(feature = "props")]
 mod prop;
 #[cfg(feature = "share")]

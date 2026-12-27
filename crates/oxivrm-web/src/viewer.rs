@@ -78,10 +78,34 @@ impl Drop for Gpu {
     /// Otherwise the browser gives the memory back when it happens to clean up, which can take minutes.
     /// But others may go on with a device that they share.
     fn drop(&mut self) {
-        if self.window.is_some() {
-            self.device.destroy();
+        // The device of another library goes on.
+        if self.window.is_none() {
+            return;
         }
+        let device = self.device.clone();
+        if IS_WEBGL {
+            return device.destroy();
+        }
+        // Firefox stops drawing the page if the last picture loses its graphics card before it is shown.
+        wasm_bindgen_futures::spawn_local(async move {
+            let _ = wasm_bindgen_futures::JsFuture::from(next_picture()).await;
+            device.destroy();
+        });
     }
+}
+
+/// Is ready when the page has shown what was drawn.
+fn next_picture() -> js_sys::Promise {
+    js_sys::Promise::new(&mut |ready, _| {
+        let Some(window) = web_sys::window() else { return };
+        let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(&ready, 1000);
+        let later = window.clone();
+        let shown = Closure::once_into_js(move || {
+            let _ = later.set_timeout_with_callback_and_timeout_and_arguments_0(&ready, 100);
+        });
+        // The browser shows it after these calls. In the background there are none.
+        let _ = window.request_animation_frame(shown.unchecked_ref());
+    })
 }
 
 /// If both are built in, WebGL is there to be tried.
@@ -291,8 +315,8 @@ impl Viewer {
     }
 
     /// The longest side that a picture can have, in pixels.
-    #[wasm_bindgen(getter, skip_typescript)]
-    pub fn longest(&self) -> u32 {
+    #[wasm_bindgen(getter, js_name = largestSide, skip_typescript)]
+    pub fn largest_side(&self) -> u32 {
         self.gpu.device.limits().max_texture_dimension_2d
     }
 

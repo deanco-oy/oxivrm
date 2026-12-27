@@ -2,6 +2,7 @@
 // animations, recording, feet and hands, clicks, lip sync, light, first person, and what happens when
 // the graphics card is reset. `node tests/parts.mjs [--pictures folder] [--webgl]`. Needs a build with
 // every feature. With --webgl, there is no graphics card for WebGPU. CHROME is the path of the browser.
+// For other browsers see driver.mjs; one that does not know WebGPU needs --webgl.
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -9,6 +10,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import { chromium } from "playwright-core";
+import { open } from "./driver.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const at = process.argv.indexOf("--pictures");
@@ -115,81 +117,99 @@ await new Promise((resolve) => elsewhere.listen(0, resolve));
 const { port } = elsewhere.address();
 const kinds = { js: "text/javascript", wasm: "application/wasm" };
 
-const args = ["--enable-unsafe-webgpu", "--use-webgpu-adapter=swiftshader", "--enable-features=Vulkan"];
-args.push("--use-angle=swiftshader", "--use-vulkan=swiftshader", "--autoplay-policy=no-user-gesture-required");
-// The page itself comes from this test and not from the network, so the browser would ask first.
-args.push("--disable-features=LocalNetworkAccessChecks");
-const browser = await chromium.launch({ executablePath: process.env.CHROME ?? "/usr/bin/google-chrome", args });
-const page = await browser.newPage();
-if (webgl) await page.addInitScript({ path: join(here, "slow-programs.js") });
+/** The type and the content of a file of the page. */
+function answer(path) {
+  if (served[path]) return served[path];
+  if (path.startsWith("/dist/")) return [kinds[path.split(".").pop()], readFileSync(join(here, "..", path))];
+}
 const problems = [];
 /** What the browser may say without anything being wrong. */
 let harmless = /GPU stall due to ReadPixels/;
-page.on("console", (m) => ["error", "warning"].includes(m.type()) && !harmless.test(m.text()) && problems.push(m.text()));
-page.on("pageerror", (e) => problems.push(e.message));
-await page.route("**", (route) => {
-  const { pathname, port: asked } = new URL(route.request().url());
-  if (asked === `${port}`) return route.continue();
-  if (served[pathname]) return route.fulfill({ contentType: served[pathname][0], body: served[pathname][1] });
-  if (!pathname.startsWith("/dist/")) return route.fulfill({ status: 404 });
-  route.fulfill({ contentType: kinds[pathname.split(".").pop()], body: readFileSync(join(here, "..", pathname)) });
-});
-await page.goto("http://localhost/");
-await page.evaluate(async (webgl) => {
-  window.webgl = webgl;
-  const { requestDevice } = GPUAdapter.prototype;
-  GPUAdapter.prototype.requestDevice = async function (...args) {
-    return (window.device = await requestDevice.apply(this, args));
-  };
-  if (webgl) GPU.prototype.requestAdapter = async () => null;
-  /** Takes the graphics card away, as browsers do. */
-  window.reset = () => {
-    if (!webgl) return device.destroy();
-    const context = canvas.getContext("webgl2").getExtension("WEBGL_lose_context");
-    context.loseContext();
-    setTimeout(() => context.restoreContext(), 200);
-  };
-  window.oxivrm = await import("/dist/index.js");
-  window.canvas = document.getElementById("canvas");
-  window.viewer = await oxivrm.createViewer(canvas);
-  viewer.setBackground("#8d92a0");
-  viewer.setCamera(0, 0.9, 4, 0, 0.8, 0);
-  /** Moves on without a picture to look at, so it can be tiny, which is faster. */
-  window.run = (frames) => {
-    [canvas.width, canvas.height] = [18, 24];
-    for (let i = 0; i < frames; i++) viewer.frame(1 / 60);
-    [canvas.width, canvas.height] = [360, 480];
-  };
-  /** The canvas can only be read right after it was drawn. */
-  window.look = (name) => {
-    viewer.frame(1 / 60);
-    const small = new OffscreenCanvas(90, 120).getContext("2d", { willReadFrequently: true });
-    small.drawImage(canvas, 0, 0, 90, 120);
-    if (name) (window.pictures ??= {})[name] = canvas.toDataURL("image/png");
-    return small.getImageData(0, 0, 90, 120).data;
-  };
-  /** How many of the 10,800 points of two pictures differ. */
-  window.changes = (a, b) => {
-    let count = 0;
-    for (let i = 0; i < a.length; i += 4) {
-      count += Math.max(...[0, 1, 2].map((c) => Math.abs(a[i + c] - b[i + c]))) > 12;
+
+async function chrome() {
+  const args = ["--enable-unsafe-webgpu", "--use-webgpu-adapter=swiftshader", "--enable-features=Vulkan"];
+  args.push("--use-angle=swiftshader", "--use-vulkan=swiftshader", "--autoplay-policy=no-user-gesture-required");
+  // The page itself comes from this test and not from the network, so the browser would ask first.
+  args.push("--disable-features=LocalNetworkAccessChecks");
+  const browser = await chromium.launch({ executablePath: process.env.CHROME ?? "/usr/bin/google-chrome", args });
+  const page = await browser.newPage();
+  if (webgl) await page.addInitScript({ path: join(here, "slow-programs.js") });
+  page.on("console", (m) => ["error", "warning"].includes(m.type()) && problems.push(m.text()));
+  page.on("pageerror", (e) => problems.push(e.message));
+  await page.route("**", (route) => {
+    const { pathname, port: asked } = new URL(route.request().url());
+    if (asked === `${port}`) return route.continue();
+    const [contentType, body] = answer(pathname) ?? [];
+    route.fulfill(body ? { contentType, body } : { status: 404 });
+  });
+  return { name: "Chrome", goto: () => page.goto("http://localhost/"), evaluate: (...all) => page.evaluate(...all), close: () => browser.close() };
+}
+const page = await (process.env.DRIVER ? open(answer, problems) : chrome());
+console.log(`in ${page.name}`);
+const pictureSets = [];
+/** Opens the page anew, with a viewer. */
+const start = async () => {
+  await page.goto();
+  await page.evaluate(async (webgl) => {
+    window.webgl = webgl;
+    if (navigator.gpu) {
+      const { requestDevice } = GPUAdapter.prototype;
+      GPUAdapter.prototype.requestDevice = async function (...args) {
+        return (window.device = await requestDevice.apply(this, args));
+      };
+      if (webgl) GPU.prototype.requestAdapter = async () => null;
     }
-    return count;
-  };
-}, webgl);
+    /** Takes the graphics card away, as browsers do. */
+    window.reset = () => {
+      if (!webgl) return device.destroy();
+      const context = canvas.getContext("webgl2").getExtension("WEBGL_lose_context");
+      context.loseContext();
+      setTimeout(() => context.restoreContext(), 200);
+    };
+    window.oxivrm = await import("/dist/index.js");
+    window.canvas = document.getElementById("canvas");
+    window.viewer = await oxivrm.createViewer(canvas);
+    viewer.setBackground("#8d92a0");
+    viewer.setCamera(0, 0.9, 4, 0, 0.8, 0);
+    /** Moves on without a picture to look at, so it can be tiny, which is faster. */
+    window.run = (frames) => {
+      [canvas.width, canvas.height] = [18, 24];
+      for (let i = 0; i < frames; i++) viewer.frame(1 / 60);
+      [canvas.width, canvas.height] = [360, 480];
+    };
+    /** The canvas can only be read right after it was drawn. */
+    window.look = (name) => {
+      viewer.frame(1 / 60);
+      const small = new OffscreenCanvas(90, 120).getContext("2d", { willReadFrequently: true });
+      small.drawImage(canvas, 0, 0, 90, 120);
+      if (name) (window.pictures ??= {})[name] = canvas.toDataURL("image/png");
+      return small.getImageData(0, 0, 90, 120).data;
+    };
+    /** How many of the 10,800 points of two pictures differ. */
+    window.changes = (a, b) => {
+      let count = 0;
+      for (let i = 0; i < a.length; i += 4) {
+        count += Math.max(...[0, 1, 2].map((c) => Math.abs(a[i + c] - b[i + c]))) > 12;
+      }
+      return count;
+    };
+  }, webgl);
+};
+const keepPictures = async () => pictureSets.push(await page.evaluate(() => window.pictures ?? {}));
+await start();
 
 let failed = 0;
-/** `inPage` returns what to compare with `expected`, or what `check` looks at. */
-async function test(name, inPage, check, argument) {
+/** `check` looks at what `inPage` returns. The browser may only complain about what is `expected`. */
+async function test(name, inPage, check, argument, expected) {
   let found;
   try {
     found = await page.evaluate(inPage, argument);
     check(found);
-    assert.deepEqual(problems, []);
+    assert.deepEqual(problems.filter((text) => !harmless.test(text) && !expected?.test(text)), []);
     console.log(`ok     ${name}: ${JSON.stringify(found)}`);
   } catch (error) {
     failed++;
-    console.log(`FAILED ${name}: ${error.message.split("\n").slice(0, 4).join(" ")} ${JSON.stringify(found) ?? ""}`);
+    console.log(`FAILED ${name}: ${error.message.split("\n").slice(0, 40).join(" ")} ${JSON.stringify(found) ?? ""}`);
   }
   problems.length = 0;
 }
@@ -808,69 +828,26 @@ await test(
   port,
 );
 
-// With WebGL, what was on the graphics card before a reset is still freed and filled for a moment.
-if (webgl) harmless = /object does not belong to this context|no texture bound to target|GPU stall due to ReadPixels/;
-await test(
-  "everything comes back after the graphics card was reset",
-  async () => {
-    const recovered = async (test) => {
-      const start = performance.now();
-      while (!test() && performance.now() - start < 20000) {
-        await new Promise((resolve) => setTimeout(resolve, 30));
-        run(1);
-      }
-      return test();
-    };
-    const visible = () => avatar.gpuBytes > 0 && room.gpuBytes > 0 && stick.gpuBytes > 0;
-    avatar.setExpression("happy", 1, 0);
-    run(30);
-    const before = look();
-    const devices = new Set();
-    if (!webgl) viewer.setLayers({ front: (layer) => devices.add(layer.device) });
-    look();
-    reset();
-    await recovered(() => !visible());
-    const back = await recovered(visible);
-    const same = changes(before, look("reset"));
-    viewer.setLayers();
-    const events = [];
-    for (const event of ["lost", "restored", "gaveUp"]) viewer.on(event, () => events.push(event));
-    const stopped = [];
-    viewer.on("lost", () => stopped.push("lost"))();
-    // Also in the middle of loading.
-    const loading = viewer.load("/avatar.vrm");
-    await new Promise((resolve) => setTimeout(resolve, 60));
-    reset();
-    let other;
-    loading.then((loaded) => (other = loaded));
-    const loaded = (await recovered(() => other && visible())) !== false;
-    other.place(0.8, 0, 0);
-    const two = changes(before, look("reset-two"));
-    viewer.remove(other);
-    other.free();
-    await recovered(() => events.length > 1);
-    return { back, events, stopped: stopped.length, devices: devices.size, same, loaded, two, removed: changes(before, look()) };
-  },
-  (found) => {
-    assert.deepEqual([found.events, found.stopped], [["lost", "restored"], 0]);
-    assert.ok(found.back && found.devices === (webgl ? 0 : 2) && found.same < 30 && found.loaded && found.two > 200 && found.removed < 30);
-  },
-);
-
-// Last, because it makes viewers of its own, with other devices than the tests above use.
 await test(
   "the graphics card or web workers prepare images",
   async () => {
-    const { copyExternalImageToTexture } = GPUQueue.prototype;
     let sent = 0;
-    GPUQueue.prototype.copyExternalImageToTexture = function (...settings) {
-      sent++;
-      return copyExternalImageToTexture.apply(this, settings);
-    };
-    // The software renderer claims to be a graphics card meanwhile.
-    const info = GPUAdapterInfo.prototype;
-    const honest = Object.getOwnPropertyDescriptor(info, "isFallbackAdapter");
-    Object.defineProperty(info, "isFallbackAdapter", { get: () => false, configurable: true });
+    let undo;
+    if (navigator.gpu) {
+      const { copyExternalImageToTexture } = GPUQueue.prototype;
+      GPUQueue.prototype.copyExternalImageToTexture = function (...settings) {
+        sent++;
+        return copyExternalImageToTexture.apply(this, settings);
+      };
+      // The software renderer claims to be a graphics card meanwhile.
+      const info = GPUAdapterInfo.prototype;
+      const honest = Object.getOwnPropertyDescriptor(info, "isFallbackAdapter");
+      Object.defineProperty(info, "isFallbackAdapter", { get: () => false, configurable: true });
+      undo = () => {
+        GPUQueue.prototype.copyExternalImageToTexture = copyExternalImageToTexture;
+        Object.defineProperty(info, "isFallbackAdapter", honest);
+      };
+    }
     const found = {};
     for (const images of ["gpu", "workers", "mine"]) {
       sent = 0;
@@ -883,8 +860,7 @@ await test(
         found[images] = error.message;
       }
     }
-    GPUQueue.prototype.copyExternalImageToTexture = copyExternalImageToTexture;
-    Object.defineProperty(info, "isFallbackAdapter", honest);
+    undo?.();
     return found;
   },
   (found) => {
@@ -945,7 +921,7 @@ await test(
       const avatar = await other.load("/avatar.vrm");
       let frames = 0;
       other.run(canvas, () => frames++);
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      while (!frames) await new Promise((resolve) => setTimeout(resolve, 100));
       const loading = other.load(fetch("/avatar.vrm")).catch((error) => error.name);
       await new Promise((resolve) => setTimeout(resolve, round * 15));
       other.free();
@@ -1016,6 +992,219 @@ await test(
 );
 
 await test(
+  "the camera aims at an avatar, and the mouse turns it",
+  async () => {
+    // The tests before may have moved everything.
+    const viewer = await oxivrm.createViewer(canvas);
+    const avatar = await viewer.load("/avatar.vrm");
+    const { frameAvatar, orbit } = await import("/dist/camera.js");
+    /** The first and the last row of 120 with a part of the avatar. */
+    const rows = () => {
+      viewer.frame(1 / 60);
+      const small = new OffscreenCanvas(90, 120).getContext("2d", { willReadFrequently: true });
+      small.drawImage(canvas, 0, 0, 90, 120);
+      const { data } = small.getImageData(0, 0, 90, 120);
+      const isSeen = (y) => data.slice(y * 360, y * 360 + 360).some((c, i) => i % 4 === 3 && c > 128);
+      const seen = [...Array(120).keys()].filter(isSeen);
+      return [seen[0], seen.at(-1)];
+    };
+    const found = { full: frameAvatar(viewer, avatar), all: rows() };
+    Object.assign(found, { near: frameAvatar(viewer, avatar, "portrait"), head: rows() });
+    viewer.frame(1 / 60);
+    window.pictures = { ...window.pictures, portrait: canvas.toDataURL() };
+    avatar.place(1, 0, 0, Math.PI / 2, 2);
+    viewer.frame(1 / 60);
+    Object.assign(found, { placed: frameAvatar(viewer, avatar), again: rows() });
+
+    const view = orbit(viewer);
+    const start = view.frame(avatar);
+    const mouse = (type, clientX) =>
+      canvas.dispatchEvent(new PointerEvent(type, { pointerId: 1, clientX, clientY: 200, buttons: 1 }));
+    // There is no real pointer to capture.
+    canvas.setPointerCapture = () => {};
+    mouse("pointerdown", 100);
+    mouse("pointermove", 200);
+    mouse("pointerup", 200);
+    mouse("pointermove", 300);
+    const turned = view.eye;
+    const wheel = () => canvas.dispatchEvent(new WheelEvent("wheel", { deltaY: -500, clientX: 188, clientY: 248, cancelable: true }));
+    wheel();
+    const zoomed = view.eye;
+    found.touch = [canvas.style.touchAction];
+    view.stop();
+    wheel();
+    found.touch.push(canvas.style.touchAction);
+    found.stopped = view.eye === zoomed;
+    const { x, y, z } = Object.fromEntries(["x", "y", "z"].map((axis, i) => [axis, start[i] - [1, start[1], 0][i]]));
+    const far = ([a, , b]) => Math.hypot(a - 1, b);
+    found.closer = Math.round((far(zoomed) / Math.hypot(x, y, z)) * 10) / 10;
+    found.turned = Math.round((Math.atan2(turned[0] - 1, turned[2]) - Math.atan2(x, z)) * 10) / 10;
+    try {
+      frameAvatar(viewer, avatar, "feet");
+    } catch (error) {
+      found.message = error.message;
+    }
+    avatar.free();
+    viewer.free();
+    return found;
+  },
+  (found) => {
+    // The avatar is 1.7 meters tall and faces +Z, or +X where it was placed.
+    assert.ok(Math.abs(found.full[0]) < 0.1 && found.full[2] > 3 && found.near[2] < 2.5);
+    assert.ok(found.placed[0] > 7 && Math.abs(found.placed[2]) < 0.2);
+    for (const [first, last] of [found.all, found.again]) assert.ok(first > 4 && first < 20 && last > 100 && last < 117);
+    assert.ok(found.head[0] > 3 && found.head[0] < 35 && found.head[1] === 119);
+    assert.deepEqual([found.turned, found.closer, found.touch, found.stopped], [-0.8, 0.5, ["none", ""], true]);
+    assert.match(found.message, /feet is not a part/);
+  },
+);
+
+await test(
+  "the element shows an avatar, changes it, and gives everything back",
+  async () => {
+    await import("/dist/element.js");
+    const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+    const next = (element, name) =>
+      new Promise((resolve) => element.addEventListener(name, ({ detail }) => resolve(detail), { once: true }));
+    const found = {};
+    const place = document.createElement("div");
+    place.style.cssText = "position:fixed;left:0;top:0;width:180px";
+    document.body.append(place);
+    place.innerHTML = `<vrm-avatar src="/avatar.vrm" motion="/dance.vrma" frame="portrait" orbit="turn"
+      lighting="sunset" background="#102030"></vrm-avatar>`;
+    const element = place.firstChild;
+    element.addEventListener("progress", ({ detail }) => (found.share = detail));
+    found.same = (await next(element, "load")) === element.avatar;
+    const drawn = element.shadowRoot.querySelector("canvas");
+    // It draws by itself, in its own size, and plays.
+    while (drawn.width !== 180) await wait(50);
+    found.size = [element.clientWidth, element.clientHeight];
+    while (!(element.avatar.playTime() > 0)) await wait(50);
+    element.viewer.frame(1 / 60);
+    window.pictures = { ...window.pictures, element: drawn.toDataURL() };
+    // Inside of the page it can move without starting again.
+    const { viewer } = element;
+    document.body.append(element);
+    await wait(50);
+    found.kept = element.viewer === viewer;
+    const failed = next(element, "error");
+    element.setAttribute("src", "/missing.vrm");
+    found.missing = (await failed).code;
+    found.stays = element.avatar !== undefined;
+    element.remove();
+    await wait(50);
+    found.gone = [element.viewer, element.avatar, viewer.__wbg_ptr];
+    element.setAttribute("src", "/avatar.vrm");
+    place.append(element);
+    await next(element, "load");
+    found.back = element.viewer !== viewer && element.avatar !== undefined;
+    place.remove();
+    await wait(50);
+    return found;
+  },
+  (found) => {
+    const gone = [undefined, undefined, 0];
+    const expected = { share: 1, same: true, size: [180, 240], kept: true, missing: "not-found", stays: true, gone, back: true };
+    assert.deepEqual(found, expected);
+  },
+  undefined,
+  /vrm-avatar: |404/,
+);
+
+await test(
+  "a canvas can be larger than the graphics card allows, and sharper than people see",
+  async () => {
+    const viewer = await oxivrm.createViewer(canvas);
+    const most = viewer.largestSide;
+    [canvas.width, canvas.height] = [most + 100, 2];
+    viewer.frame(1 / 60);
+    const found = { over: canvas.width - most };
+    /** The size after one picture. */
+    const sizeOf = async (viewer, style) => {
+      canvas.style.cssText = style;
+      await new Promise((resolve) => {
+        const stop = viewer.run(canvas, () => {
+          stop();
+          setTimeout(resolve, 20);
+        });
+      });
+      return [canvas.width, canvas.height];
+    };
+    Object.defineProperty(window, "devicePixelRatio", { value: 3, configurable: true });
+    found.usual = await sizeOf(viewer, "width:100px;height:50px");
+    const [width, height] = await sizeOf(viewer, `width:${most}px;height:4px`);
+    found.wide = [width - most, height];
+    viewer.free();
+    const sharper = await oxivrm.createViewer(canvas, { maxPixelRatio: 3 });
+    found.sharper = await sizeOf(sharper, "width:100px;height:50px");
+    sharper.free();
+    delete window.devicePixelRatio;
+    canvas.style.cssText = "width:360px;height:480px";
+    [canvas.width, canvas.height] = [360, 480];
+    return found;
+  },
+  (found) => assert.deepEqual(found, { over: 0, usual: [200, 100], wide: [0, 4], sharper: [300, 150] }),
+);
+
+await test(
+  "a page moves the whole skeleton, and parts that are no bones",
+  async () => {
+    const viewer = await oxivrm.createViewer(canvas);
+    viewer.setCamera(0, 0.9, 4, 0, 0.8, 0);
+    const avatar = await viewer.load("/avatar.vrm");
+    // The same for the nodes, read from the file.
+    const file = await (await fetch("/avatar.vrm")).arrayBuffer();
+    const { nodes, extensions } = JSON.parse(new TextDecoder().decode(new Uint8Array(file, 20, new DataView(file).getUint32(12, true))));
+    const bones = extensions.VRMC_vrm.humanoid.humanBones;
+    const values = nodes.flatMap(({ translation = [0, 0, 0], rotation = [0, 0, 0, 1], scale = [1, 1, 1] }) => [...translation, ...rotation, ...scale]);
+    const hand = () => avatar.bonePosition("leftHand").map((c) => Math.round(c * 100) / 100);
+    const step = () => viewer.frame(1 / 60);
+    const refused = (work) => {
+      try {
+        work();
+      } catch (error) {
+        return error.message;
+      }
+    };
+    step();
+    const found = { names: avatar.nodeNames.length === nodes.length, hanging: hand() };
+    avatar.poseNodes(values);
+    for (let i = 0; i < 3; i++) step();
+    found.spread = hand();
+    const moved = [...values];
+    moved[bones.hips.node * 10 + 1] += 0.5;
+    avatar.poseNodes(moved);
+    avatar.setBone("leftUpperArm", 0, 0, 0, 1);
+    step();
+    found.lifted = hand();
+    avatar.setBone("leftUpperArm", 0, 0, -0.585, 0.811);
+    avatar.poseNodes();
+    step();
+    found.back = hand();
+    const strand = avatar.swingingBones[0];
+    const at = nodes.findIndex(({ name }) => name === strand);
+    found.known = [avatar.turnNode(strand, 0, 0, 0.7, 0.7), avatar.turnNode("nothing", 0, 0, 0, 1), at >= 0];
+    found.messages = [
+      refused(() => avatar.turnNode(nodes[bones.head.node].name, 0, 0, 0, 1)),
+      refused(() => avatar.poseNodes([1, 2, 3])),
+      refused(() => avatar.poseNodes(values.map(() => NaN))),
+    ];
+    avatar.free();
+    viewer.free();
+    return found;
+  },
+  (found) => {
+    assert.ok(found.names);
+    // From hanging arms to a T-pose, half a meter up, and back.
+    assert.ok(found.hanging[0] < 0.4 && found.spread[0] > 0.5 && found.spread[1] - found.hanging[1] > 0.3);
+    assert.ok(Math.abs(found.lifted[1] - found.spread[1] - 0.5) < 0.02 && found.lifted[0] === found.spread[0]);
+    assert.ok(found.back.every((c, i) => Math.abs(c - found.hanging[i]) < 0.02));
+    assert.deepEqual(found.known, [true, false, true]);
+    assert.match(found.messages.join(), /is the bone head, so use setBone,\d+ nodes need \d+ numbers and not 3,.*not finite/);
+  },
+);
+
+await test(
   "a page can change avatars while it draws, and the canvas can be too large",
   async () => {
     const canvas = document.createElement("canvas");
@@ -1051,11 +1240,111 @@ await test(
   },
 );
 
+await test(
+  "materials change, and change back",
+  async () => {
+    const viewer = await oxivrm.createViewer(canvas);
+    viewer.setCamera(0, 0.9, 4, 0, 0.8, 0);
+    viewer.setBackground("#8d92a0");
+    const avatar = await viewer.load("/avatar.vrm");
+    const look = () => {
+      viewer.frame(1 / 60);
+      const small = new OffscreenCanvas(90, 120).getContext("2d", { willReadFrequently: true });
+      small.drawImage(canvas, 0, 0, 90, 120);
+      return small.getImageData(0, 0, 90, 120).data;
+    };
+    const before = look();
+    const names = avatar.materialNames;
+    const all = names.map((name) => avatar.getMaterial(name));
+    const found = { names: names.length > 1, known: avatar.setMaterial({ color: "#ff0000" }, "nothing") };
+    found.red = avatar.setMaterial({ color: "#ff0000", shadeColor: "#400000" });
+    found.changed = changes(before, look());
+    window.pictures = { ...window.pictures, red: canvas.toDataURL() };
+    try {
+      avatar.setMaterial({ color: "#000000", shadeColor: "blue" });
+    } catch (error) {
+      found.message = error.message;
+    }
+    found.kept = avatar.getMaterial(names[0]).color;
+    names.forEach((name, i) => avatar.setMaterial(all[i], name));
+    found.back = changes(before, look());
+    avatar.setMaterial({ emission: [0, 2, 0] });
+    found.glows = changes(before, look());
+    avatar.free();
+    viewer.free();
+    return found;
+  },
+  (found) => {
+    assert.ok(found.changed > 800 && found.back < 30 && found.glows > 800);
+    assert.deepEqual([found.names, found.known, found.red, found.kept], [true, false, true, [1, 0, 0]]);
+    assert.match(found.message, /blue is not a color/);
+  },
+);
+
+await keepPictures();
+await start();
+
+// This comes last, because Firefox 162 on Linux shows no more pictures of a page that drew with a graphics
+// card that was gone. That happens without this library too.
+// With WebGL, what was on the graphics card before a reset is still freed and filled for a moment.
+if (webgl) harmless = /object does not belong to this context|no texture bound to target|GPU stall due to ReadPixels/;
+await test(
+  "everything comes back after the graphics card was reset",
+  async () => {
+    window.avatar = await viewer.load("/avatar.vrm");
+    window.room = await viewer.loadProp("/room.glb");
+    window.stick = await viewer.loadProp("/stick.glb");
+    const recovered = async (test) => {
+      const start = performance.now();
+      while (!test() && performance.now() - start < 20000) {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        run(1);
+      }
+      return test();
+    };
+    const visible = () => avatar.gpuBytes > 0 && room.gpuBytes > 0 && stick.gpuBytes > 0;
+    avatar.setExpression("happy", 1, 0);
+    run(30);
+    const before = look();
+    const devices = new Set();
+    if (!webgl) viewer.setLayers({ front: (layer) => devices.add(layer.device) });
+    look();
+    reset();
+    await recovered(() => !visible());
+    const back = await recovered(visible);
+    const same = changes(before, look("reset"));
+    viewer.setLayers();
+    const events = [];
+    for (const event of ["lost", "restored", "gaveUp"]) viewer.on(event, () => events.push(event));
+    const stopped = [];
+    viewer.on("lost", () => stopped.push("lost"))();
+    // Also in the middle of loading.
+    const loading = viewer.load("/avatar.vrm");
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    reset();
+    let other;
+    loading.then((loaded) => (other = loaded));
+    const loaded = (await recovered(() => other && visible())) !== false;
+    other.place(0.8, 0, 0);
+    const two = changes(before, look("reset-two"));
+    viewer.remove(other);
+    other.free();
+    await recovered(() => events.length > 1);
+    return { back, events, stopped: stopped.length, devices: devices.size, same, loaded, two, removed: changes(before, look()) };
+  },
+  (found) => {
+    assert.deepEqual([found.events, found.stopped], [["lost", "restored"], 0]);
+    assert.ok(found.back && found.devices === (webgl ? 0 : 2) && found.same < 30 && found.loaded && found.two > 200 && found.removed < 30);
+  },
+);
+
+// Last, because it makes viewers of its own, with other devices than the tests above use.
 if (pictures) {
-  for (const [name, url] of Object.entries(await page.evaluate(() => window.pictures ?? {}))) {
+  await keepPictures();
+  for (const [name, url] of pictureSets.flatMap(Object.entries)) {
     writeFileSync(join(pictures, `${name}.png`), Buffer.from(url.split(",")[1], "base64"));
   }
 }
-await browser.close();
+await page.close();
 elsewhere.close();
 process.exitCode = failed ? 1 : 0;

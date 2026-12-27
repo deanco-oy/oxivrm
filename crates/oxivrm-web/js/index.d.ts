@@ -51,6 +51,11 @@ export interface Options {
    * Web workers do without that, and take one to two seconds longer for such an avatar.
    */
   images?: "gpu" | "workers";
+  /**
+   * How many pixels `run` draws in the width of a CSS pixel at most. 2 by default. Phones have
+   * up to 4, where more than 2 costs a lot of memory and battery, and hardly shows.
+   */
+  maxPixelRatio?: number;
   // #if webgl
   /**
    * WebGPU, or WebGL 2 where that is missing. All viewers of a page use the same, and the first
@@ -279,6 +284,51 @@ export interface Layers {
   front?(layer: Layer): void;
 }
 // #endif
+// #if materials
+
+/** Colors are "#rrggbb", or red, green and blue light, where 1 is not the limit. */
+export interface MaterialSettings {
+  /** Multiplies the image. */
+  color?: string | Point;
+  /** From 0 to 1. Only shows where the file has a transparent material. */
+  opacity?: number;
+  /** Light that it gives off itself. */
+  emission?: string | Point;
+  /** From 0 to 1. Not for toon materials, like `roughness`. */
+  metallic?: number;
+  roughness?: number;
+  /** How strong the normal map is. 1 is as it was drawn. */
+  bumps?: number;
+  /** How much creases darken, from 0 to 1. */
+  occlusion?: number;
+
+  // The rest is for toon materials, and does nothing for others.
+
+  /** The color in the shade. */
+  shadeColor?: string | Point;
+  /** Where the shade begins, from -1 to 1. More makes it smaller. */
+  shadeShift?: number;
+  /** From 0, a soft change between light and shade, to 1, a hard edge. */
+  shadeHardness?: number;
+  /** How evenly light from all around reaches it, from 0 to 1. */
+  ambient?: number;
+  /** The glow along the edges. */
+  rimColor?: string | Point;
+  /** How narrow it is. */
+  rimPower?: number;
+  rimLift?: number;
+  /** How much of the light in the scene the rim takes on, from 0 to 1. */
+  rimLit?: number;
+  /** In meters, or as a share of the picture's height, as in the file. Needs a material with an outline. */
+  outlineWidth?: number;
+  outlineColor?: string | Point;
+  outlineLit?: number;
+  /** Multiplies the image that looks like a reflection, if there is one. */
+  sphereColor?: string | Point;
+  /** How fast its images turn, in radians per second. */
+  turning?: number;
+}
+// #endif
 // #if swing
 
 /** How a bone of hair or clothes swings, in the units of VRM files. */
@@ -330,6 +380,7 @@ declare module "./oxivrm_core.js" {
     // #endif
     /** What it draws with. */
     readonly graphics: "webgpu" | "webgl";
+    readonly canvas: HTMLCanvasElement;
     /**
      * Calls `listener` when the browser took the graphics card away, which `frame` notices, and when
      * everything is back. Returns a function that stops it.
@@ -338,8 +389,8 @@ declare module "./oxivrm_core.js" {
     /** Calls `listener` when that happened too often. Nothing is drawn anymore: make a new viewer. */
     on(event: "gaveUp", listener: (error: CodedError) => void): () => void;
     /**
-     * Gives all its memory back at once, also that of the graphics card. `run` stops, and what still
-     * loads fails with an "AbortError".
+     * Gives all its memory back. That of the graphics card follows after the last picture was shown.
+     * `run` stops, and what still loads fails with an "AbortError".
      */
     free(): void;
     /** Changes the light to a mood, or to one of your own, over `seconds`. */
@@ -425,6 +476,15 @@ declare module "./oxivrm_core.js" {
      * its usual value. With `false`, only the eyes move, at once.
      */
     setFollow(follow: Follow | false): void;
+    // #if materials
+    /**
+     * Changes a material from `materialNames`, or all without `name`. What `settings` leaves out stays.
+     * Expressions that change colors go on top. Returns false if there is no such material.
+     */
+    setMaterial(settings: MaterialSettings, name?: string): boolean;
+    /** The settings of a material as they are now, with colors as numbers. */
+    getMaterial(name: string): MaterialSettings | undefined;
+    // #endif
     // #if swing
     /**
      * Changes how a bone from `swingingBones` and everything below it swings, or all bones without

@@ -7,8 +7,21 @@ New to this? The [beginner guide] goes step by step, and the [examples] are comp
 through a web server in this folder, such as `python3 -m http.server`, at `/examples/`. For pages that show avatars in
 another way today, there is a [guide for moving].
 
+```sh
+npm install oxivrm
+```
+
+An avatar on a page needs a single line of code, `import "oxivrm/element"`, or without a bundler:
+
+```html
+<script type="module" src="dist/element.js"></script>
+<vrm-avatar src="avatar.vrm" frame="portrait" orbit></vrm-avatar>
+```
+
+For everything else there is a viewer:
+
 ```js
-import { createViewer, loadMotion } from "./dist/index.js";
+import { createViewer, loadMotion } from "oxivrm";
 
 const file = fetch("avatar.vrm");                          // arrives while the graphics card starts
 const viewer = await createViewer(canvas, { quality: "medium" });
@@ -19,16 +32,32 @@ avatar.play(await loadMotion("dance.vrma"));               // also FBX, BVH, glT
 viewer.setLighting("sunset", 1);
 viewer.setBackground("#5a4b89", "#f99c61");                // without colors, the page shows through
 
-const middle = avatar.height / 2;
+viewer.setCamera(0, 1, 4, 0, 1, 0);                        // from where, to where
 const stop = viewer.run(canvas, (seconds) => {             // draws every animation frame
-  viewer.setCamera(0, middle, 4, 0, middle, 0);
-  avatar.lookAt(0, middle, 4);
+  avatar.lookAt(0, 1, 4);
 });
 
 stop();
 viewer.remove(avatar);
 avatar.free();                                             // JavaScript does not do this by itself in time
+viewer.free();                                             // when the canvas leaves the page
 ```
+
+Two more files are only downloaded by pages that import them. `oxivrm/camera` aims at an avatar of any size, and lets
+people turn and zoom:
+
+```js
+import { frameAvatar, orbit } from "oxivrm/camera";
+
+frameAvatar(viewer, avatar, "portrait");                   // or "full"
+const view = orbit(viewer);                                // the mouse and fingers
+view.frame(avatar, "full");
+avatar.lookAt(...view.eye);
+```
+
+`oxivrm/element` is the element from above. Its attributes `src`, `motion`, `frame`, `orbit`, `lighting`, `background` and
+`alive` can change at any time. It draws only while it can be seen, sends the events `load`, `progress` and `error`, and has
+`viewer` and `avatar` for all the rest.
 
 More of what it can do:
 
@@ -64,6 +93,10 @@ avatar.holdStrand(strand, x, y, z);
 
 walk.extras = { steps: [0.2, 0.7] };                       // your notes, saved in the file by toVrma
 if (avatar.events.some(({ kind }) => kind === "ended")) next();
+
+avatar.setMaterial({ color: "#ffc0d0", rimPower: 3 }, "Hair"); // a name from avatar.materialNames
+avatar.turnNode("tail", x, y, z, w);                       // parts that are no VRM bones
+avatar.poseNodes(numbers);                                 // or the whole skeleton, if your page animates it
 
 viewer.setStyle({ bodyShadow: true, film: 1 });            // or headShadows: false, for faces without shadows of hair
 viewer.setStyle({ from: "web" });                          // the look of the usual web libraries, with their light values
@@ -114,6 +147,44 @@ If a page already has a 3D scene, avatars can stand in it, with its camera, ligh
 graphics connection of the other library, so no picture has to be copied. [THREE.md](THREE.md) has a ready adapter, and says how
 to connect others.
 
+### With bundlers, frameworks and other sites
+
+Nothing has to be set up. The library finds its own files with `new URL(..., import.meta.url)`, which bundlers copy.
+This was tried with Vite 8, webpack 5 and Next.js 16, and all of them pack the part for WebGL 2 too, which only browsers
+without WebGPU download.
+
+- **Frameworks that prepare pages on a server:** importing the files there does no harm, but `createViewer` needs a
+  browser. In React, call it in an effect, and give everything back when the component goes:
+
+  ```jsx
+  function Avatar({ src }) {
+    const canvas = useRef(null);
+    useEffect(() => {
+      let gone = false;
+      const starting = createViewer(canvas.current);
+      starting
+        .then(async (viewer) => {
+          if (gone) return;
+          frameAvatar(viewer, await viewer.load(src));
+          viewer.run(canvas.current);
+        })
+        .catch((error) => gone || console.error(error));
+      return () => {
+        gone = true;
+        starting.then((viewer) => viewer.free(), () => {});
+      };
+    }, [src]);
+    return <canvas ref={canvas} style={{ width: 300, height: 400 }} />;
+  }
+  ```
+
+- **Without a bundler:** put the folder `dist` on your server and import `./dist/index.js`. It also works from another
+  site, if that one allows it with the header `access-control-allow-origin`, as sites for sharing packages do.
+- **Pages with a content security policy** need `script-src 'wasm-unsafe-eval'`, and `worker-src blob:` if the files
+  come from another site.
+- **If a bundler moves the files somewhere else**, say where they are:
+  `createViewer(canvas, { wasm, worker, webgl: { wasm, worker } })`.
+
 ## Build it
 
 ```sh
@@ -122,6 +193,9 @@ cargo install wasm-bindgen-cli --version 0.2.131           # the version of wasm
 npm install
 npm run build                                              # writes dist/ and prints the sizes
 npm test                                                   # opens the sample avatars in Chrome and tries all parts, twice
+# In other browsers, with their WebDriver. WebKit needs --webgl.
+DRIVER=geckodriver BROWSER=firefox xvfb-run node tests/parts.mjs
+DRIVER=WebKitWebDriver BROWSER=MiniBrowser xvfb-run node tests/parts.mjs --webgl
 ```
 
 `dist/demo.html` is a viewer in a single file. Open it with a double click and drop an avatar on it.
@@ -140,6 +214,8 @@ that needs less can leave parts out: `node build.mjs --features=limbs,props` bui
 | `touch` | `pick`, which finds what is under the mouse | 10 KB |
 | `record` | making, recording and saving animations | 8 KB |
 | `lines` | `showPhysics`, which draws how hair and clothes swing | 5 KB |
+| `materials` | `setMaterial`, for colors, outlines and more | 1 KB |
+| `nodes` | `poseNodes` and `turnNode`, for a skeleton that the page moves | 1 KB |
 | `swing` | settings for hair and clothes, `holdStrand` and `push` | 2 KB |
 | `share` | `frameApart`, and the adapter in [THREE.md](THREE.md), which only pages that import it load | 3 KB |
 | `webgl` | the folder `webgl`, for browsers without WebGPU | nothing for the others |
@@ -161,9 +237,19 @@ build stops if a library has a license that is not known to fit.
   for a moment when the first avatar appears, 0.17 seconds in a test on a first visit. In a test at high quality, Edge
   held on to about 270 MB more of shared graphics memory than with WebGPU, but no more at medium.
   `createViewer(canvas, { graphics: "webgl" })` shows how a page looks there.
-- **Tested** in Chrome and Edge on Windows 11 with one graphics card, an NVIDIA GeForce RTX 2080, and in Chrome on Linux
-  with a software renderer. On the graphics card, WebGL 2 was tried by asking for it and by leaving WebGPU out.
-  **Not tested:** AMD, Intel and all other graphics cards, Firefox, Safari, macOS, phones and tablets.
+- **Tested** in Chrome and Edge on Windows 11 with one graphics card, an NVIDIA GeForce RTX 2080. On this card, WebGL 2
+  was tried by asking for it and by leaving WebGPU out. Without a graphics card, on Linux: in Chrome 159 and Firefox
+  162 with WebGPU and WebGL 2, and in WebKitGTK 2.52 with WebGL 2, as it has no WebGPU. That one shares its engine with
+  Safari, but it is not Safari.
+- **Not tested:** Safari itself, macOS, iPhones, Android phones and tablets, and AMD, Intel and all other graphics
+  cards. For phones the library follows what the makers of the browsers write, but nobody has looked at one yet.
+- It needs at least Chrome or Edge 94, Firefox 105 or Safari 16.4, also on iOS: older ones lack the fast calculations in
+  WebAssembly (SIMD) or `OffscreenCanvas`. According to their makers, these draw with WebGPU: Chrome and Edge 113 on
+  Windows and macOS, Chrome 121 on most phones with Android 12, Safari 26, and Firefox 141 on Windows and 147 on macOS.
+  All others get WebGL 2.
+- **On phones**, use `quality: "low"`. The canvas gets at most 2 pixels in the width of a CSS pixel, or what you set as
+  `maxPixelRatio`. iPhones close pages that use much memory, without an error, so prefer avatars with images of 2048
+  pixels or less.
 - Serve the files with gzip or Brotli. The core shrinks to a third.
 - The browser reads the images and the graphics card compresses them. On phones, web workers do it, so that the page
   keeps moving. Pages that forbid workers still load avatars, but stutter meanwhile on phones. The policy of a page
@@ -172,11 +258,12 @@ build stops if a library has a license that is not known to fit.
   held on to about 30 MB more of graphics memory at medium quality, and 14 MB at high. If that memory matters more to
   you, use `createViewer(canvas, { images: "workers" })`.
 - Errors have a `code` that a page can react to: `no-gpu`, `not-found`, `bad-file`, `out-of-memory` and `gpu-lost`.
-- `viewer.free()` gives all memory of the graphics card back at once. Call it when the canvas leaves the page.
-- Browsers take the graphics card away at times, such as when its driver is updated or a phone runs out of memory.
-  The viewer then loads all files again by itself, and avatars go on where they were. So keep files reachable at
-  their addresses, or give their content to `load`, which remembers it. `viewer.on("lost", ...)`, `"restored"` and
-  `"gaveUp"` tell the page.
+- `viewer.free()` gives all memory of the graphics card back within a moment. Call it when the canvas leaves the page.
+- Browsers take the graphics card away at times, such as when its driver is updated or a phone runs out of memory. When
+  people see the page again, the viewer loads all files again by itself, and avatars go on where they were. So keep
+  files reachable at their addresses, or give their content to `load`, which remembers it. `viewer.on("lost", ...)`,
+  `"restored"` and `"gaveUp"` tell the page. In a test with Firefox 162 on Linux, the browser itself then stopped
+  showing the page's pictures even after a reload, also with a page that does not use this library.
 
 [oxivrm]: https://github.com/deanco-oy/oxivrm/blob/main/README.md
 [oxivrm-wgpu]: https://github.com/deanco-oy/oxivrm/blob/main/crates/oxivrm-wgpu/README.md

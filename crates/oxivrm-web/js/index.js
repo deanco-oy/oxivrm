@@ -139,10 +139,9 @@ async function start(options) {
 }
 
 /**
- * What index.js knows about each viewer: its canvas, quality and images, `share` from the options,
- * `sources` with the file of each avatar and prop by key, `resets`, which counts how often the graphics card
- * was reset, `loading`, which counts what is loading, and `shortages`, which counts those of the graphics
- * card's memory that were told.
+ * What index.js knows about each viewer: its canvas and options, `sources` with the file of each avatar
+ * and prop by key, `resets`, which counts how often the graphics card was reset, `loading`, which counts
+ * what is loading, and `shortages`, which counts those of the graphics card's memory that were told.
  */
 const viewers = new WeakMap();
 // #if share
@@ -234,6 +233,12 @@ async function open(known) {
   return Gpu.open(known.canvas, known.quality, false);
 }
 
+Object.defineProperty(Viewer.prototype, "canvas", {
+  get() {
+    return viewers.get(this).canvas;
+  },
+});
+
 /** Tells the page. What goes wrong there must not disturb the viewer. */
 function tell(viewer, event, ...details) {
   for (const listener of viewers.get(viewer).listeners[event]) queueMicrotask(() => listener(...details));
@@ -259,7 +264,7 @@ function watchFree({ prototype }) {
 watchFree(Viewer);
 
 export async function createViewer(canvas, options = {}) {
-  const { images = "gpu", quality = "medium" } = options;
+  const { images = "gpu", quality = "medium", maxPixelRatio = 2 } = options;
   if (!["low", "medium", "high"].includes(quality)) throw new Error(`${quality} is not a quality`);
   // #if share
   // The page may change its own object, and `open` changes this one.
@@ -279,7 +284,8 @@ export async function createViewer(canvas, options = {}) {
   await start(options);
   // #endif
   const listeners = { lost: new Set(), restored: new Set(), gaveUp: new Set() };
-  const known = { canvas, quality, images, listeners, sources: new Map(), resets: 0, loading: 0, shortages: 0 };
+  const counts = { resets: 0, loading: 0, shortages: 0 };
+  const known = { canvas, quality, images, maxPixelRatio, listeners, sources: new Map(), ...counts };
   // #if share
   known.share = share;
   // #endif
@@ -323,7 +329,11 @@ async function read(source, { progress, signal } = {}) {
     const response = await request(source, signal);
     // The length is that of the compressed file, if there is one.
     if (!response.headers.get("content-encoding")) size = Number(response.headers.get("content-length"));
-    if (!progress || !size) return new Uint8Array(await response.arrayBuffer());
+    if (!progress || !size) {
+      const whole = new Uint8Array(await response.arrayBuffer());
+      progress?.(1);
+      return whole;
+    }
     stream = response.body;
   }
   // The size is only a guess: pages are not told that a file from another site was compressed.
@@ -485,6 +495,19 @@ async function sendBitmaps(viewer, loading, signal) {
   return rest;
 }
 
+/** Starts a web worker. Browsers refuse files from other sites, but one from here may load them. */
+function startWorker() {
+  const url = new URL(workerUrl, location.href);
+  if (url.origin === location.origin || !url.protocol.startsWith("http")) return new Worker(url);
+  const loader = URL.createObjectURL(new Blob([`importScripts(${JSON.stringify(url.href)})`], { type: "text/javascript" }));
+  const worker = new Worker(loader);
+  // The browser has read it by the first message, or failed to.
+  const revoke = () => URL.revokeObjectURL(loader);
+  worker.addEventListener("message", revoke, { once: true });
+  worker.addEventListener("error", revoke, { once: true });
+  return worker;
+}
+
 /** Prepares other images in web workers, so that the page keeps moving. */
 async function prepareAll(viewer, loading, images, signal) {
   const total = images.length;
@@ -495,6 +518,7 @@ async function prepareAll(viewer, loading, images, signal) {
   images.sort((a, b) => loading.size(b) - loading.size(a));
   const module = await core;
   let next = 0;
+  let warned = false;
   const work = () =>
     new Promise((resolve, reject) => {
       let index;
@@ -506,7 +530,8 @@ async function prepareAll(viewer, loading, images, signal) {
       };
       // Some pages do not allow workers. Then the page has to do it, and stutters.
       const alone = async () => {
-        console.warn("oxivrm: web workers do not start here, so the page stutters while something loads");
+        if (!warned) console.warn("oxivrm: web workers do not start here, so the page stutters while something loads");
+        warned = true;
         worker?.terminate();
         worker = undefined;
         for (; index !== undefined; index = images[next++]) {
@@ -535,7 +560,7 @@ async function prepareAll(viewer, loading, images, signal) {
         }
       };
       try {
-        worker = new Worker(workerUrl);
+        worker = startWorker();
       } catch {
         index = images[next++];
         return alone();
@@ -713,6 +738,13 @@ async function contextIsBack(canvas) {
 }
 // #endif
 
+/** Phones may refuse the graphics card to pages in the background, and nobody sees those. */
+async function pageIsVisible() {
+  while (document.hidden) {
+    await new Promise((resolve) => document.addEventListener("visibilitychange", resolve, { once: true }));
+  }
+}
+
 /** Connects to the graphics card again, and sends it every avatar and prop again. */
 function recover(viewer) {
   const known = viewers.get(viewer);
@@ -721,6 +753,7 @@ function recover(viewer) {
     // Seconds. The browser may need a while until it has a graphics card again.
     for (const wait of [0, 1, 3, 10, 30]) {
       await new Promise((resolve) => setTimeout(resolve, wait * 1000));
+      await pageIsVisible();
       try {
         // #if webgl
         await contextIsBack(known.canvas);
@@ -821,9 +854,10 @@ Viewer.prototype.run = function (canvas, beforeFrame, afterAnimations) {
     // A tab in the background gets no frames. Do not make up for minutes at once.
     const seconds = Math.min((now - (last ?? now)) / 1000, 0.1);
     last = now;
-    const longest = Math.max(canvas.clientWidth, canvas.clientHeight, 1);
-    const scale = Math.min(window.devicePixelRatio || 1, this.longest / longest);
-    const [width, height] = [canvas.clientWidth * scale, canvas.clientHeight * scale].map(Math.round);
+    const { clientWidth, clientHeight } = canvas;
+    const fitting = this.largestSide / Math.max(clientWidth, clientHeight, 1);
+    const scale = Math.min(window.devicePixelRatio || 1, viewers.get(this).maxPixelRatio, fitting);
+    const [width, height] = [clientWidth * scale, clientHeight * scale].map(Math.round);
     if (width > 0 && height > 0 && (canvas.width !== width || canvas.height !== height)) {
       canvas.width = width;
       canvas.height = height;

@@ -23,7 +23,7 @@ pub(crate) fn object<const N: usize>(parts: [(&str, JsValue); N]) -> JsValue {
     made.into()
 }
 
-#[cfg(any(feature = "share", feature = "swing", feature = "touch"))]
+#[cfg(any(feature = "materials", feature = "share", feature = "swing", feature = "touch"))]
 pub(crate) fn list(numbers: impl IntoIterator<Item = f32>) -> JsValue {
     numbers.into_iter().map(JsValue::from).collect::<js_sys::Array>().into()
 }

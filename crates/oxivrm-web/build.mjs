@@ -3,7 +3,7 @@
 // Cargo.lock, and `npm install`. `--features=props,limbs` builds only those features of Cargo.toml,
 // and `--features=` none of them.
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -53,13 +53,17 @@ if (included.includes("webgl")) {
 }
 
 const adapter = included.includes("share") ? ["three.js", "three-nodes.js"] : [];
-if (adapter.length) cpSync(join(here, "js/three-nodes.js"), join(dist, "three-nodes.js"));
+if (adapter.length) copyFileSync(join(here, "js/three-nodes.js"), join(dist, "three-nodes.js"));
 for (const file of ["index.js", "index.d.ts", ...(adapter.length ? ["three.js", "three.d.ts"] : [])]) {
   writeFileSync(join(dist, file), choose(readFileSync(join(here, "js", file), "utf8"), included, everything));
 }
+// Pages load these only if they import them.
+const extras = ["camera", "element"];
+for (const file of extras.flatMap((name) => [`${name}.js`, `${name}.d.ts`])) copyFileSync(join(here, "js", file), join(dist, file));
 for (const folder of folders) writeFileSync(join(folder, "image.js"), readFileSync(join(here, "js/image.js")));
 const legal = notices(root, only([...included, "webgpu"]));
 writeFileSync(join(dist, "THIRD-PARTY-NOTICES.md"), legal);
+for (const file of ["LICENSE-APACHE", "LICENSE-MIT"]) copyFileSync(join(root, file), join(dist, file));
 
 const bundle = async (contents, settings, resolveDir = dist) => {
   const stdin = { contents, resolveDir };
@@ -88,13 +92,14 @@ writeFileSync(join(dist, "demo.html"), page.replace(/<!--([A-Z_]+)-->/g, (_, nam
 
 // The comments are in the .d.ts files too.
 const own = ["oxivrm_core.js", "image.js"];
-for (const file of ["index.js", ...adapter, ...own, ...(folders[1] ? own.map((file) => `webgl/${file}`) : [])]) {
+const scripts = ["index.js", ...adapter, ...extras.map((name) => `${name}.js`)];
+for (const file of [...scripts, ...own, ...(folders[1] ? own.map((file) => `webgl/${file}`) : [])]) {
   const { code } = transformSync(readFileSync(join(dist, file), "utf8"), { minify: true, format: "esm" });
   writeFileSync(join(dist, file), code);
 }
 
 const files = ["oxivrm_core_bg.wasm", ...own, "worker.js"];
-for (const file of ["index.js", ...adapter, ...files, ...(folders[1] ? files.map((file) => `webgl/${file}`) : [])]) {
+for (const file of [...scripts, ...files, ...(folders[1] ? files.map((file) => `webgl/${file}`) : [])]) {
   const bytes = readFileSync(join(dist, file));
   const kb = (size) => `${(size / 1000).toFixed(0)} KB`;
   console.log(`${file}: ${kb(bytes.length)}, gzip ${kb(gzipSync(bytes).length)}, brotli ${kb(brotliCompressSync(bytes).length)}`);

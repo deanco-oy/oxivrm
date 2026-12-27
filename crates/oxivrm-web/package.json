@@ -5,6 +5,21 @@
   "description": "Shows VRM avatars on web pages, with Rust, WebGPU and WebGL 2",
   "license": "MIT OR Apache-2.0",
   "type": "module",
+  "keywords": [
+    "vrm",
+    "avatar",
+    "vtuber",
+    "webgpu",
+    "webgl",
+    "mtoon"
+  ],
+  "homepage": "https://github.com/deanco-oy/oxivrm/tree/main/crates/oxivrm-web",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/deanco-oy/oxivrm.git",
+    "directory": "crates/oxivrm-web"
+  },
+  "bugs": "https://github.com/deanco-oy/oxivrm/issues",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "exports": {
@@ -16,13 +31,31 @@
       "types": "./dist/three.d.ts",
       "default": "./dist/three.js"
     },
-    "./dist/*": "./dist/*"
+    "./camera": {
+      "types": "./dist/camera.d.ts",
+      "default": "./dist/camera.js"
+    },
+    "./element": {
+      "types": "./dist/element.d.ts",
+      "default": "./dist/element.js"
+    },
+    "./dist/*": "./dist/*",
+    "./package.json": "./package.json"
   },
+  "sideEffects": [
+    "./dist/element.js"
+  ],
   "files": [
     "dist",
-    "THREE.md"
+    "THREE.md",
+    "!dist/demo.html",
+    "!dist/**/*.wasm.d.ts"
   ],
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
+    "prepack": "node build.mjs",
     "build": "node build.mjs",
     "test": "node --test tests/choose.mjs && node tests/browser.mjs && node tests/parts.mjs && node tests/browser.mjs --webgl && node tests/parts.mjs --webgl && node tests/examples.mjs && node tests/three.mjs"
   },
