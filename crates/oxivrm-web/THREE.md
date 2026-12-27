@@ -10,10 +10,11 @@ import { createAvatars } from "oxivrm/three";            // or dist/three.js
 import { loadMotion } from "oxivrm";
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });   // or a WebGPURenderer
+const file = fetch("avatar.vrm");                          // arrives while the graphics card starts
 const avatars = await createAvatars(renderer, { quality: "medium" });
 scene.add(avatars);
 
-const avatar = await avatars.load("avatar.vrm", { touch: true });
+const avatar = await avatars.load(file, { touch: true }); // or an address, File, Blob or ArrayBuffer
 avatar.scene.position.set(1, 0, 0);                       // a THREE.Group: move, turn and scale it
 avatar.setAlive(true);
 avatar.play(await loadMotion("dance.vrma"));              // everything in the readme of oxivrm works

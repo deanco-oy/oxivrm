@@ -95,7 +95,7 @@ const near = (one, other, by) => assert.ok(one.every((value, i) => Math.abs(valu
 const tests = [
   ["shows an avatar with a shadow", async () => {
     window.empty = look();
-    window.avatar = await avatars.load("/avatars/sample-a.vrm", { touch: true });
+    window.avatar = await avatars.load(fetch("/avatars/sample-a.vrm"), { touch: true });
     for (let i = 0; i < 3; i++) look(undefined, 1 / 60);
     const lit = look("avatar");
     sun.castShadow = false;
