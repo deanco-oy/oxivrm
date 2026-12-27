@@ -154,6 +154,9 @@ pub struct Vrm {
     /// Materials, in glTF order. You can change them at any time, and
     /// expressions work on top of what you set.
     pub materials: Vec<Material>,
+    /// Data that an app stored in the file as glTF `extras`: those of the scene, or
+    /// else of the file. Null if there are none.
+    pub extras: serde_json::Value,
     /// Problems in the file that were worked around.
     pub warnings: Vec<String>,
 }

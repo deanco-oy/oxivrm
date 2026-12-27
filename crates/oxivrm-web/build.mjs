@@ -52,15 +52,21 @@ if (included.includes("webgl")) {
   compile(folders[1], [...parts.filter((name) => name !== "layers"), "webgl"]);
 }
 
-const adapter = included.includes("share") ? ["three.js", "three-nodes.js"] : [];
-if (adapter.length) copyFileSync(join(here, "js/three-nodes.js"), join(dist, "three-nodes.js"));
-for (const file of ["index.js", "index.d.ts", ...(adapter.length ? ["three.js", "three.d.ts"] : [])]) {
-  writeFileSync(join(dist, file), choose(readFileSync(join(here, "js", file), "utf8"), included, everything));
+// Pages load three.js and what follows only if they import it.
+const scripts = ["index.js", ...(included.includes("share") ? ["three.js"] : []), "camera.js", "element.js"];
+for (const folder of folders) {
+  // The folder webgl is complete, for pages that only want WebGL.
+  const own = folder === dist ? [...included, "webgpu"] : included.filter((name) => name !== "layers");
+  for (const file of scripts.flatMap((name) => [name, name.replace(".js", ".d.ts")])) {
+    const text = readFileSync(join(here, "js", file), "utf8");
+    // The other files have no such parts.
+    const hasParts = file.startsWith("index") || file.startsWith("three");
+    writeFileSync(join(folder, file), hasParts ? choose(text, own, [...everything, "webgpu"]) : text);
+  }
+  copyFileSync(join(here, "js/image.js"), join(folder, "image.js"));
 }
-// Pages load these only if they import them.
-const extras = ["camera", "element"];
-for (const file of extras.flatMap((name) => [`${name}.js`, `${name}.d.ts`])) copyFileSync(join(here, "js", file), join(dist, file));
-for (const folder of folders) writeFileSync(join(folder, "image.js"), readFileSync(join(here, "js/image.js")));
+const nodes = scripts.includes("three.js") ? ["three-nodes.js"] : [];
+if (nodes.length) copyFileSync(join(here, "js/three-nodes.js"), join(dist, "three-nodes.js"));
 const legal = notices(root, only([...included, "webgpu"]));
 writeFileSync(join(dist, "THIRD-PARTY-NOTICES.md"), legal);
 for (const file of ["LICENSE-APACHE", "LICENSE-MIT"]) copyFileSync(join(root, file), join(dist, file));
@@ -91,15 +97,15 @@ const page = readFileSync(join(here, "demo/demo.html"), "utf8");
 writeFileSync(join(dist, "demo.html"), page.replace(/<!--([A-Z_]+)-->/g, (_, name) => inserted[name]));
 
 // The comments are in the .d.ts files too.
-const own = ["oxivrm_core.js", "image.js"];
-const scripts = ["index.js", ...adapter, ...extras.map((name) => `${name}.js`)];
-for (const file of [...scripts, ...own, ...(folders[1] ? own.map((file) => `webgl/${file}`) : [])]) {
+const written = [...scripts, "oxivrm_core.js", "image.js"];
+const all = [...written, ...nodes, ...(folders[1] ? written.map((file) => `webgl/${file}`) : [])];
+for (const file of all) {
   const { code } = transformSync(readFileSync(join(dist, file), "utf8"), { minify: true, format: "esm" });
   writeFileSync(join(dist, file), code);
 }
 
-const files = ["oxivrm_core_bg.wasm", ...own, "worker.js"];
-for (const file of [...scripts, ...files, ...(folders[1] ? files.map((file) => `webgl/${file}`) : [])]) {
+const others = ["oxivrm_core_bg.wasm", "worker.js"];
+for (const file of [...all, ...others, ...(folders[1] ? others.map((file) => `webgl/${file}`) : [])]) {
   const bytes = readFileSync(join(dist, file));
   const kb = (size) => `${(size / 1000).toFixed(0)} KB`;
   console.log(`${file}: ${kb(bytes.length)}, gzip ${kb(gzipSync(bytes).length)}, brotli ${kb(brotliCompressSync(bytes).length)}`);

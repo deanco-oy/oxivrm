@@ -19,6 +19,8 @@ const share = (color, brightness) => {
   return [color.r * k, color.g * k, color.b * k];
 };
 const brightest = (color) => Math.max(...color);
+/** The objects that `boneObject` made, by avatar and bone. */
+const attached = new WeakMap();
 
 const [a, b, c] = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
 const turn = new THREE.Quaternion();
@@ -222,6 +224,14 @@ function webglPicture() {
   };
 }
 
+/** Puts an object where a bone was in the last picture. */
+function follow(avatar, bone, object) {
+  const { scene } = avatar;
+  scene.worldToLocal(object.position.fromArray(avatar.bonePosition(bone)));
+  scene.getWorldQuaternion(turn).invert();
+  object.quaternion.fromArray(avatar.worldRotation(bone)).premultiply(turn);
+}
+
 export class Avatars extends THREE.Group {
   /** Use `createAvatars`. */
   constructor(renderer, viewer, picture) {
@@ -250,6 +260,20 @@ export class Avatars extends THREE.Group {
     const scene = new THREE.Group();
     scene.name = avatar.name;
     avatar.scene = scene;
+    const objects = new Map();
+    attached.set(avatar, objects);
+    avatar.boneObject = (bone) => {
+      if (!objects.has(bone)) {
+        // An avatar may lack the bone, and a name may be no bone at all.
+        if (!avatar.worldRotation(bone)) return undefined;
+        const object = new THREE.Group();
+        object.name = bone;
+        objects.set(bone, object);
+        scene.add(object);
+        follow(avatar, bone, object);
+      }
+      return objects.get(bone);
+    };
     this.shown.set(avatar, options?.touch === true);
     this.add(scene);
     return avatar;
@@ -344,6 +368,9 @@ export class Avatars extends THREE.Group {
     const view = camera.matrixWorldInverse.elements;
     const near = camera.near;
     const seen = this.viewer.frameApart(seconds, { width, height, view, projection, near }, afterAnimations);
+    for (const avatar of this.shown.keys()) {
+      for (const [bone, object] of attached.get(avatar)) follow(avatar, bone, object);
+    }
     if (!seen || count === 0) return hide();
 
     const parallel = projection[11] === 0;
@@ -412,12 +439,16 @@ export async function createAvatars(renderer, options = {}) {
     if (target) renderer.setRenderTarget(target, face, level);
   };
   if (renderer.isWebGPURenderer) {
+    // #if webgpu
     await renderer.init();
     const { backend } = renderer;
     shared = backend.isWebGPUBackend
       ? { get device() { return backend.device; } }
       : { context: backend.gl, restore };
     picture = (await import("./three-nodes.js")).nodePicture(renderer, plane());
+    // #else
+    throw new Error("this part of oxivrm only draws with a WebGLRenderer");
+    // #endif
   } else {
     shared = { context: renderer.getContext(), restore };
     picture = webglPicture();

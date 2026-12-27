@@ -1,8 +1,8 @@
 use std::{cell::RefCell, rc::Rc};
 
 use oxivrm::{
-    Animator, Blend, Blinking, Bone, Event, Expression, Follow, Gaze, Mask, MorphBind, Override, Play,
-    Repeat, SpecVersion, Vrm,
+    Animator, Blend, Blinking, Bone, Event, Expression, Follow, Gaze, Humanoid, Mask, MorphBind, Override,
+    Play, Repeat, SpecVersion, Vrm,
     glam::{Quat, Vec3},
 };
 use wasm_bindgen::prelude::*;
@@ -157,6 +157,12 @@ impl Avatar {
         self.0.borrow().vrm.meta.source.to_string()
     }
 
+    /// `Avatar.extras` in index.js calls this.
+    #[wasm_bindgen(getter, js_name = extrasJson, skip_typescript)]
+    pub fn extras_json(&self) -> String {
+        self.0.borrow().vrm.extras.to_string()
+    }
+
     /// Problems in the file that were worked around.
     #[wasm_bindgen(getter)]
     pub fn warnings(&self) -> Vec<String> {
@@ -188,21 +194,49 @@ impl Avatar {
         self.0.borrow_mut().vrm.expressions.release(name, seconds.unwrap_or(0.0));
     }
 
-    /// How much of "blink", "mouth" or "gaze" an expression takes away while it shows, from 0 to 1,
-    /// in place of what the file says. With 0.3, eyes still close by 70% in a blink. Returns
-    /// whether the avatar has that expression.
-    #[wasm_bindgen(js_name = setOverride)]
-    pub fn set_override(&self, expression: &str, what: &str, part: f32) -> Result<bool, JsError> {
+    /// How far an expression is moved now, from 0 to 1, by `setExpression`, animations, blinking,
+    /// speech and gaze together. As of the last frame. `undefined` if the avatar lacks it.
+    #[wasm_bindgen(js_name = getExpression)]
+    pub fn get_expression(&self, name: &str) -> Option<f32> {
+        self.0.borrow().vrm.expressions.weight(name)
+    }
+
+    /// How much of an expression the last picture shows, from 0 to 1. This is less than
+    /// `getExpression` if another expression takes some of it away: see `setOverride`.
+    #[wasm_bindgen(js_name = shownExpression)]
+    pub fn shown_expression(&self, name: &str) -> Option<f32> {
+        let expressions = &self.0.borrow().vrm.expressions;
+        let at = expressions.list().iter().position(|expression| expression.name == name)?;
+        expressions.effective_weights().get(at).copied()
+    }
+
+    /// `Avatar.setOverride` in index.d.ts.
+    #[wasm_bindgen(js_name = setOverride, skip_typescript)]
+    pub fn set_override(&self, expression: &str, what: &str, part: &JsValue) -> Result<bool, JsError> {
+        let mode = match (part.as_f64(), part.as_string().as_deref()) {
+            (Some(part), _) if part.is_finite() => Override::Partly(part as f32),
+            (_, Some("block")) => Override::Block,
+            _ => return Err(error("an override is a number from 0 to 1, or \"block\"")),
+        };
         let mut character = self.0.borrow_mut();
         let Some(found) = character.vrm.expressions.get_mut(expression) else { return Ok(false) };
-        let mode = match what {
-            "blink" => &mut found.override_blink,
-            "mouth" => &mut found.override_mouth,
-            "gaze" => &mut found.override_look_at,
-            _ => return Err(error(format!("{what} is not blink, mouth or gaze"))),
-        };
-        *mode = Override::Partly(part);
+        *override_of(found, what)? = mode;
         Ok(true)
+    }
+
+    /// `Avatar.getOverride` in index.d.ts.
+    #[wasm_bindgen(js_name = getOverride, skip_typescript)]
+    pub fn get_override(&self, expression: &str, what: &str) -> Result<JsValue, JsError> {
+        let mut character = self.0.borrow_mut();
+        let Some(found) = character.vrm.expressions.get_mut(expression) else {
+            return Ok(JsValue::UNDEFINED);
+        };
+        Ok(match *override_of(found, what)? {
+            Override::None => 0.0.into(),
+            Override::Block => "block".into(),
+            Override::Blend => 1.0.into(),
+            Override::Partly(part) => part.clamp(0.0, 1.0).into(),
+        })
     }
 
     /// The names of all shapes that its meshes can take on, also those that no expression uses.
@@ -378,6 +412,29 @@ impl Avatar {
         Some(position.to_array().to_vec())
     }
 
+    /// The VRM names of the bones that it has, such as "leftHand".
+    #[wasm_bindgen(getter)]
+    pub fn bones(&self) -> Vec<String> {
+        let humanoid = &self.0.borrow().vrm.humanoid;
+        own_bones(humanoid).map(|bone| bone.name().to_string()).collect()
+    }
+
+    /// `Avatar.readBones` in index.d.ts.
+    #[wasm_bindgen(js_name = readBones, skip_typescript)]
+    pub fn read_bones(&self, into: Option<js_sys::Float32Array>) -> Result<js_sys::Float32Array, JsError> {
+        let vrm = &self.0.borrow().vrm;
+        let found = own_bones(&vrm.humanoid).filter_map(|bone| vrm.humanoid.world(&vrm.nodes, bone));
+        let numbers: Vec<f32> =
+            found.flat_map(|(at, rotation)| at.to_array().into_iter().chain(rotation.to_array())).collect();
+        let count = numbers.len() as u32;
+        let into = into.unwrap_or_else(|| js_sys::Float32Array::new_with_length(count));
+        if into.length() < count {
+            return Err(error(format!("readBones needs room for {count} numbers and not {}", into.length())));
+        }
+        into.subarray(0, count).copy_from(&numbers);
+        Ok(into)
+    }
+
     /// `Avatar.play` in index.js calls this.
     #[wasm_bindgen(js_name = playOn, skip_typescript)]
     #[allow(clippy::too_many_arguments)]
@@ -499,6 +556,19 @@ impl Avatar {
             vrm.life = alive.then(|| oxivrm::Life::new(seed));
         }
         vrm.expressions.blinking = alive.then(|| Blinking::new(seed));
+    }
+}
+
+fn own_bones(humanoid: &Humanoid) -> impl Iterator<Item = Bone> {
+    Bone::ALL.into_iter().filter(|bone| humanoid.node(*bone).is_some())
+}
+
+fn override_of<'a>(expression: &'a mut Expression, what: &str) -> Result<&'a mut Override, JsError> {
+    match what {
+        "blink" => Ok(&mut expression.override_blink),
+        "mouth" => Ok(&mut expression.override_mouth),
+        "gaze" => Ok(&mut expression.override_look_at),
+        _ => Err(error(format!("{what} is not blink, mouth or gaze"))),
     }
 }
 

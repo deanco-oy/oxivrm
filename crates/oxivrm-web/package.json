@@ -39,12 +39,29 @@
       "types": "./dist/element.d.ts",
       "default": "./dist/element.js"
     },
+    "./webgl": {
+      "types": "./dist/webgl/index.d.ts",
+      "default": "./dist/webgl/index.js"
+    },
+    "./webgl/three": {
+      "types": "./dist/webgl/three.d.ts",
+      "default": "./dist/webgl/three.js"
+    },
+    "./webgl/camera": {
+      "types": "./dist/webgl/camera.d.ts",
+      "default": "./dist/webgl/camera.js"
+    },
+    "./webgl/element": {
+      "types": "./dist/webgl/element.d.ts",
+      "default": "./dist/webgl/element.js"
+    },
     "./dist/*": "./dist/*",
     "./package.json": "./package.json"
   },
   "sideEffects": [
     "./demo/demo.js",
-    "./dist/element.js"
+    "./dist/element.js",
+    "./dist/webgl/element.js"
   ],
   "files": [
     "dist",

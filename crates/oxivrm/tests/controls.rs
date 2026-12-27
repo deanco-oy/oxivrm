@@ -3,7 +3,11 @@
 mod common;
 
 use common::*;
-use oxivrm::{glam::*, *};
+use oxivrm::{
+    glam::*,
+    serde_json::{self, json},
+    *,
+};
 
 const DT: f32 = 1.0 / 60.0;
 const AVATARS: [&str; 3] = [SAMPLE_B, SAMPLE_C, SAMPLE_A];
@@ -381,7 +385,6 @@ fn setting_a_weight_that_is_already_there_is_harmless() {
 
 #[test]
 fn an_app_finds_its_own_data_in_an_animation() {
-    use oxivrm::serde_json::json;
     let load = |extras| Motion { gaze: vec![0.0; 2], seconds: 1.0, extras, ..Motion::default() }.load();
     let events = json!({ "pour": [0.4, 1.25], "note": null });
     assert_eq!(load([events.clone(), json!(1)]).extras["pour"][1], 1.25);
@@ -522,4 +525,19 @@ fn added_expressions_work_like_those_from_the_file() {
     assert_eq!((blink.preset, blink.group), (Some(Preset::Blink), Some(Group::Blink)));
     vrm.update(DT);
     assert_eq!(shown(&vrm, &second), 0.5);
+}
+
+#[test]
+fn avatars_keep_the_notes_of_an_app() {
+    let load = |scene: serde_json::Value, file: serde_json::Value| {
+        let json = json!({ "asset": { "version": "2.0" }, "nodes": [{}], "extras": file, "scene": 1,
+            "scenes": [{ "extras": "of another scene" }, { "nodes": [0], "extras": scene }],
+            "extensions": { "VRMC_vrm": { "specVersion": "1.0",
+                "humanoid": { "humanBones": { "hips": { "node": 0 } } } } } });
+        Vrm::from_slice(json.to_string().as_bytes()).unwrap().extras
+    };
+    let notes = json!({ "outfit": "winter" });
+    assert_eq!(load(notes.clone(), json!(1)), notes);
+    assert_eq!(load(json!(null), notes.clone()), notes);
+    assert!(load(json!(null), json!(null)).is_null());
 }

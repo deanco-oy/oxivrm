@@ -5,7 +5,7 @@ use wasm_bindgen::prelude::*;
 
 use crate::{
     Avatar, error,
-    values::{color, get, list, number, object},
+    values::{color, get, list, number, object, place},
 };
 
 /// The numbers that every material has, by their names in JavaScript.
@@ -43,6 +43,14 @@ fn toon_colors(toon: &mut MToon) -> [(&'static str, &mut [f32; 3]); 4] {
     ]
 }
 
+/// Whether `asked`, a name or a place in the list, means this material.
+fn is_meant(asked: &JsValue, at: usize, material: &Material) -> bool {
+    match asked.as_string() {
+        Some(name) => material.name == name,
+        None => place(asked, at + 1) == Some(at),
+    }
+}
+
 fn change(material: &mut Material, settings: &JsValue) -> Result<(), JsError> {
     if let Some(value) = get(settings, "color") {
         let [r, g, b] = color(&value)?;
@@ -76,9 +84,10 @@ impl Avatar {
 
     /// `Avatar.getMaterial` in index.d.ts.
     #[wasm_bindgen(js_name = getMaterial, skip_typescript)]
-    pub fn get_material(&self, name: &str) -> JsValue {
+    pub fn get_material(&self, which: &JsValue) -> JsValue {
         let vrm = &self.0.borrow().vrm;
-        let Some(found) = vrm.materials.iter().find(|material| material.name == name) else {
+        let mut materials = vrm.materials.iter().enumerate();
+        let Some((_, found)) = materials.find(|(i, material)| is_meant(which, *i, material)) else {
             return JsValue::UNDEFINED;
         };
         let mut material = found.clone();
@@ -98,14 +107,18 @@ impl Avatar {
 
     /// `Avatar.setMaterial` in index.d.ts.
     #[wasm_bindgen(js_name = setMaterial, skip_typescript)]
-    pub fn set_material(&self, settings: &JsValue, name: Option<String>) -> Result<bool, JsError> {
+    pub fn set_material(&self, settings: &JsValue, which: &JsValue) -> Result<bool, JsError> {
         if !settings.is_object() {
             return Err(error("setMaterial needs an object with settings"));
         }
         let vrm = &mut self.0.borrow_mut().vrm;
         let mut changed = vrm.materials.clone();
         let mut found = false;
-        for material in changed.iter_mut().filter(|m| name.as_ref().is_none_or(|name| m.name == *name)) {
+        let every = which.is_undefined() || which.is_null();
+        for (i, material) in changed.iter_mut().enumerate() {
+            if !every && !is_meant(which, i, material) {
+                continue;
+            }
             change(material, settings)?;
             found = true;
         }

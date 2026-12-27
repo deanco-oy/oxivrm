@@ -79,6 +79,7 @@ const stop = avatar.listen(audioNode);                     // the mouth follows 
 avatar.speakAlong(await loadSpeech("hello.mp3"), player.currentTime); // every frame; more exact
 
 avatar.setOverride("angry", "blink", 0.3);                // this face takes away only 30% of a blink
+avatar.getExpression("blink");                             // 0 to 1, whatever moves it; shownExpression after other faces
 avatar.lookToward(30, -10);                                // or by angles: to its left, and up
 viewer.run(canvas, beforeFrame, () => {                    // your own movement on top of the animations
   const [x, y, z, w] = avatar.boneRotation("head");
@@ -86,6 +87,10 @@ viewer.run(canvas, beforeFrame, () => {                    // your own movement 
 });
 
 const [, y, , w] = avatar.worldRotation("head");           // where the face points in the last picture
+
+avatar.bonePosition("leftHand");                           // in the world; nodePosition and nodeParents for every part
+const places = avatar.readBones();                         // all avatar.bones at once, seven numbers each
+avatar.readBones(places);                                  // again, without making anything new
 
 avatar.setSwing({ stiffness: 0.5, gravity: 0.2 }, "ribbon_L"); // a name from avatar.swingingBones, and all below it
 const { strand } = avatar.nearestStrand(x, y, z);          // then holdStrand every time the mouse moves, and dropStrand
@@ -95,9 +100,10 @@ avatar.setSwingMotion({ travel: 0.25 });                   // hair stays calm wh
 avatar.settleSwing();                                      // and hangs still at once, after a move that nobody saw
 
 walk.extras = { steps: [0.2, 0.7] };                       // your notes, saved in the file by toVrma
+avatar.extras;                                             // and those in the file of an avatar
 if (avatar.events.some(({ kind }) => kind === "ended")) next();
 
-avatar.setMaterial({ color: "#ffc0d0", rimPower: 3 }, "Hair"); // a name from avatar.materialNames
+avatar.setMaterial({ color: "#ffc0d0", rimPower: 3 }, "Hair"); // from avatar.materialNames, or its place there
 avatar.turnNode("tail", x, y, z, w);                       // parts that are no VRM bones
 avatar.poseNodes(numbers);                                 // or the whole skeleton, if your page animates it
 
@@ -188,6 +194,14 @@ without WebGPU download.
 - **If a bundler moves the files somewhere else**, say where they are:
   `createViewer(canvas, { wasm, worker, webgl: { wasm, worker } })`.
 
+### Only WebGL
+
+A page that draws with WebGL anyway, such as one whose 3D library uses it, can import `oxivrm/webgl`,
+`oxivrm/webgl/three`, `oxivrm/webgl/camera` and `oxivrm/webgl/element` in place of those without `webgl`. They have
+the same functions, except `setLayers`, and never look for WebGPU, so bundlers leave its part out of what you put on
+your server: 4.4 MB instead of 6.6 MB in a test with Vite. Visitors download the same as before. Without a bundler,
+the folder `dist/webgl` is all you need. Use one or the other in a page, not both.
+
 ## Build it
 
 ```sh
@@ -218,7 +232,7 @@ that needs less can leave parts out: `node build.mjs --features=limbs,props` bui
 | `record` | making, recording and saving animations | 8 KB |
 | `lines` | `showPhysics`, which draws how hair and clothes swing | 5 KB |
 | `materials` | `setMaterial`, for colors, outlines and more | 1 KB |
-| `nodes` | `poseNodes` and `turnNode`, for a skeleton that the page moves | 1 KB |
+| `nodes` | `poseNodes` and `turnNode`, for a skeleton that the page moves, and `nodePosition` | 1 KB |
 | `swing` | settings for hair and clothes, `setObstacles`, `holdStrand` and `push` | 2 KB |
 | `share` | `frameApart`, and the adapter in [THREE.md](THREE.md), which only pages that import it load | 3 KB |
 | `webgl` | the folder `webgl`, for browsers without WebGPU | nothing for the others |
@@ -266,6 +280,9 @@ build stops if a library has a license that is not known to fit.
   WebGL 2 the canvas gets empty and is drawn for 24 more frames, because browsers let go of the memory only then. If it
   has left the page already, an empty canvas of one pixel is on the page for that time. In a test in Edge, about 15 to
   40 MB stayed.
+- With WebGPU, Edge on Windows kept about 0.7 MB of graphics memory for each avatar that was loaded, also after `free()`, in
+  a test with 60 loads. The browser seems to keep it for images. A page that changes avatars hundreds of times can reload
+  now and then, which should give it back, but that was not measured.
 - Browsers take the graphics card away at times, such as when its driver is updated or a phone runs out of memory. When
   people see the page again, the viewer loads all files again by itself, and avatars go on where they were. So keep
   files reachable at their addresses, or give their content to `load`, which remembers it. `viewer.on("lost", ...)`,

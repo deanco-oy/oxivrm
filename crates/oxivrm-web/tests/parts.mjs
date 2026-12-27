@@ -767,12 +767,33 @@ await test(
     const part = changes(open, look());
     avatar.setOverride("calm", "blink", 1);
     const none = changes(open, look());
+    const read = ["mouth", "blink"].map((what) => avatar.getOverride("calm", what));
+    const shown = [avatar.getExpression("blink"), avatar.shownExpression("blink")];
+    avatar.setExpression("calm", 0.1, 0);
+    look();
+    shown.push(avatar.shownExpression("blink"));
+    avatar.setOverride("calm", "blink", "block");
+    look();
+    shown.push(avatar.shownExpression("blink"));
+    read.push(avatar.getOverride("calm", "blink"), avatar.getOverride("nothing", "blink"), avatar.getExpression("nothing"));
+    let message;
+    try {
+      avatar.setOverride("calm", "blink", "all");
+    } catch (error) {
+      ({ message } = error);
+    }
     avatar.releaseExpression("blink", 0);
     avatar.releaseExpression("calm", 0);
     viewer.setCamera(0, 0.9, 4, 0, 0.8, 0);
-    return { closed, part, none, known: avatar.setOverride("nothing", "blink", 1) };
+    return { closed, part, none, known: avatar.setOverride("nothing", "blink", 1), read, shown, message };
   },
-  (found) => assert.ok(found.closed > found.part && found.part > 0 && found.none === 0 && !found.known),
+  (found) => {
+    assert.ok(found.closed > found.part && found.part > 0 && found.none === 0 && !found.known);
+    // undefined becomes null or undefined on the way out of a browser.
+    assert.deepEqual(found.read.map((value) => value ?? "none"), [0, 1, "block", "none", "none"]);
+    assert.deepEqual(found.shown.map((value) => Math.round(value * 100)), [100, 0, 90, 0]);
+    assert.match(found.message, /a number from 0 to 1, or "block"/);
+  },
 );
 
 await test(
@@ -1496,8 +1517,14 @@ await test(
     };
     const before = look();
     const names = avatar.materialNames;
-    const all = names.map((name) => avatar.getMaterial(name));
+    const all = names.map((_, i) => avatar.getMaterial(i));
+    avatar.setMaterial({ color: [0.5, 0, 0] }, 1);
+    const reds = names.map((_, i) => avatar.getMaterial(i).color.join() === "0.5,0,0");
+    avatar.setMaterial(all[1], 1);
+    const wrong = [-1, 0.5, names.length].map((i) => avatar.setMaterial({}, i) || avatar.getMaterial(i) !== undefined);
+    const byName = JSON.stringify(avatar.getMaterial(names[0])) === JSON.stringify(all[0]);
     const found = { names: names.length > 1, known: avatar.setMaterial({ color: "#ff0000" }, "nothing") };
+    found.places = [reds.indexOf(true), reds.lastIndexOf(true), ...wrong, byName];
     found.red = avatar.setMaterial({ color: "#ff0000", shadeColor: "#400000" });
     found.changed = changes(before, look());
     window.pictures = { ...window.pictures, red: canvas.toDataURL() };
@@ -1507,7 +1534,7 @@ await test(
       found.message = error.message;
     }
     found.kept = avatar.getMaterial(names[0]).color;
-    names.forEach((name, i) => avatar.setMaterial(all[i], name));
+    names.forEach((_, i) => avatar.setMaterial(all[i], i));
     found.back = changes(before, look());
     avatar.setMaterial({ emission: [0, 2, 0] });
     found.glows = changes(before, look());
@@ -1518,7 +1545,73 @@ await test(
   (found) => {
     assert.ok(found.changed > 800 && found.back < 30 && found.glows > 800);
     assert.deepEqual([found.names, found.known, found.red, found.kept], [true, false, true, [1, 0, 0]]);
+    assert.deepEqual(found.places, [1, 1, false, false, false, true]);
     assert.match(found.message, /blue is not a color/);
+  },
+);
+
+await test(
+  "a page can ask where every part is, and what an app wrote into the file",
+  async () => {
+    const { createViewer } = await import("/dist/index.js");
+    const viewer = await createViewer(Object.assign(document.createElement("canvas"), { width: 90, height: 120 }));
+    const file = new Uint8Array(await (await fetch("/avatar.vrm")).arrayBuffer());
+    const length = new DataView(file.buffer).getUint32(12, true);
+    const json = JSON.parse(new TextDecoder().decode(file.subarray(20, 20 + length)));
+    const plain = await viewer.load(file.slice());
+    json.scenes[json.scene ?? 0].extras = { outfit: "winter", steps: [1, 2] };
+    let text = new TextEncoder().encode(JSON.stringify(json));
+    text = new Uint8Array([...text, ...Array((4 - (text.length % 4)) % 4).fill(32)]);
+    const head = new Uint32Array([0x46546c67, 2, file.length - length + text.length, text.length, 0x4e4f534a]);
+    const avatar = await viewer.load(new Blob([head, text, file.subarray(20 + length)]));
+    avatar.setAlive(true);
+    avatar.place(1, 0.2, -0.5, 0.7, 1.5);
+    avatar.setBone("leftUpperArm", 0, 0, 0.3, 0.95);
+    for (let i = 0; i < 5; i++) viewer.frame(1 / 60);
+
+    const { bones, nodeNames, nodeParents } = avatar;
+    const kept = new Float32Array(bones.length * 7 + 3).fill(9);
+    const numbers = avatar.readBones();
+    const far = bones.map((bone, i) => {
+      const alone = [...avatar.bonePosition(bone), ...avatar.worldRotation(bone)];
+      return Math.max(...alone.map((value, k) => Math.abs(value - numbers[i * 7 + k])));
+    });
+    const { humanBones } = json.extensions.VRMC_vrm.humanoid;
+    const wanted = Object.keys(humanBones).sort();
+    const headNode = humanBones.head.node;
+    const close = (one, other) => one.every((value, i) => Math.abs(value - other[i]) < 1e-5);
+    const up = json.nodes.findIndex(({ children = [] }) => children.includes(headNode));
+    let message;
+    try {
+      avatar.readBones(new Float32Array(5));
+    } catch (error) {
+      ({ message } = error);
+    }
+    const found = {
+      extras: avatar.extras,
+      plain: plain.extras === undefined || JSON.stringify(plain.extras),
+      bones: JSON.stringify([...bones].sort()) === JSON.stringify(wanted),
+      far: Math.max(...far),
+      same: avatar.readBones(kept) === kept && close([...kept.slice(0, numbers.length)], [...numbers]) && kept.at(-1) === 9,
+      nodes: [
+        close([...avatar.nodePosition(headNode)], [...avatar.bonePosition("head")]),
+        close([...avatar.nodePosition(nodeNames[headNode])], [...avatar.bonePosition("head")]),
+        nodeParents[headNode] === up,
+        nodeParents.length === nodeNames.length,
+        nodeParents.includes(-1),
+      ],
+      none: ["nothing", -1, 0.5, nodeNames.length].map((node) => avatar.nodePosition(node) === undefined),
+      message,
+    };
+    for (const one of [plain, avatar]) one.free();
+    viewer.free();
+    return found;
+  },
+  (found) => {
+    assert.deepEqual(found.extras, { outfit: "winter", steps: [1, 2] });
+    assert.ok(found.bones && found.far < 1e-5 && found.same);
+    assert.deepEqual([...found.nodes, ...found.none], Array(9).fill(true));
+    assert.match(found.message, /readBones needs room for \d+ numbers and not 5/);
   },
 );
 

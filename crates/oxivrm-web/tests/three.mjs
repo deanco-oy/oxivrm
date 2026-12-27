@@ -1,5 +1,6 @@
 // Uses dist/three.js in real scenes of three.js in Chrome, with WebGLRenderer, with WebGPURenderer, and
 // with WebGPURenderer where there is no WebGPU. `node tests/three.mjs [--pictures folder] [webgl webgpu fallback]`.
+// "only" is WebGLRenderer again, with the part of dist/ for pages that never want WebGPU.
 // THREE is the folder of another version of three.js.
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -11,7 +12,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const at = process.argv.indexOf("--pictures");
 const pictures = at < 0 ? undefined : process.argv[at + 1];
 if (pictures) mkdirSync(pictures, { recursive: true });
-const all = ["webgl", "webgpu", "fallback"];
+const all = ["webgl", "webgpu", "fallback", "only"];
 const asked = all.filter((kind) => process.argv.includes(kind));
 
 const samples = join(here, "../../../avatars");
@@ -25,9 +26,9 @@ args.push("--use-angle=swiftshader", "--use-vulkan=swiftshader");
 const browser = await chromium.launch({ executablePath: process.env.CHROME ?? "/usr/bin/google-chrome", args });
 
 /** What every test of a page can use. */
-async function prepare(kind) {
+async function prepare([kind, folder]) {
   const T = await import(kind === "webgl" ? "three" : "three/webgpu");
-  const { createAvatars } = await import("/dist/three.js");
+  const { createAvatars } = await import(`${folder}/three.js`);
   const [W, H] = [320, 240];
   const settings = { antialias: true };
   const renderer = kind === "webgl" ? new T.WebGLRenderer(settings) : new T.WebGPURenderer({ ...settings, forceWebGL: kind === "fallback" });
@@ -148,6 +149,45 @@ const tests = [
     // It stands sideways, so nothing but its feet has to be exactly there.
     assert.ok(after[0] < foot[0] && after[2] > foot[0]);
     assert.ok(Math.abs(after[3] - foot[1]) < 9, `${after[3]} is not ${foot[1]}`);
+  }],
+  ["puts things into a hand", () => {
+    const { scene } = avatar;
+    const mug = new T.Mesh(new T.BoxGeometry(0.1, 0.1, 0.1), new T.MeshBasicMaterial({ color: "#00ff00" }));
+    mug.position.set(0.1, 0, 0);
+    scene.position.set(0.3, 0.1, 0);
+    scene.rotation.y = 0.6;
+    scene.scale.setScalar(1.2);
+    const before = look();
+    const hand = avatar.boneObject("leftHand");
+    hand.add(mug);
+    const seen = changes(before, look("mug"));
+    const far = [];
+    for (const angle of [0.2, -0.6]) {
+      avatar.setBone("leftUpperArm", 0, 0, Math.sin(angle), Math.cos(angle));
+      scene.position.x += 0.2;
+      look(undefined, 1 / 60);
+      // The mug is where the picture has the hand, and not one behind.
+      const turned = new T.Quaternion(...avatar.worldRotation("leftHand"));
+      const wanted = new T.Vector3(0.12, 0, 0).applyQuaternion(turned).add(new T.Vector3(...avatar.bonePosition("leftHand")));
+      far.push(mug.getWorldPosition(new T.Vector3()).distanceTo(wanted));
+    }
+    let message;
+    try {
+      avatar.boneObject("mug");
+    } catch (error) {
+      ({ message } = error);
+    }
+    const found = { seen, far, same: avatar.boneObject("leftHand") === hand, message };
+    hand.remove(mug);
+    avatar.setBone("leftUpperArm", 0, 0, -0.585, 0.811);
+    scene.position.set(0, 0, 0);
+    scene.rotation.y = 0;
+    scene.scale.setScalar(1);
+    look();
+    return found;
+  }, ({ seen, far, same, message }) => {
+    assert.ok(seen > 30 && far.every((meters) => meters < 1e-4) && same);
+    assert.match(message, /mug is not a VRM bone/);
   }],
   ["fits every camera", () => {
     const found = {};
@@ -342,8 +382,10 @@ await Promise.all((asked.length ? asked : all).map(async (kind) => {
     if (!folders[folder]) return route.fulfill({ status: 404 });
     route.fulfill({ contentType: kinds[file.split(".").pop()] ?? "model/gltf-binary", body: readFileSync(join(folders[folder], file)) });
   });
+  const loaded = [];
+  tab.on("request", (request) => loaded.push(new URL(request.url()).pathname));
   await tab.goto("http://localhost/");
-  await tab.evaluate(prepare, kind);
+  await tab.evaluate(prepare, kind === "only" ? ["webgl", "/dist/webgl"] : [kind, "/dist"]);
   for (const [name, inPage, check] of tests) {
     let found;
     try {
@@ -356,6 +398,11 @@ await Promise.all((asked.length ? asked : all).map(async (kind) => {
       console.log(`FAILED ${kind}: ${name}: ${JSON.stringify(found)}\n${error.message}\n${problems.join("\n")}`);
     }
     problems.length = 0;
+  }
+  const others = loaded.filter((path) => path.startsWith("/dist/") && !path.startsWith("/dist/webgl/"));
+  if (kind === "only" && (others.length || loaded.some((path) => path.includes("webgpu")))) {
+    failed++;
+    console.log(`FAILED only: it loads ${others}`);
   }
   if (pictures) {
     for (const [name, data] of Object.entries(await tab.evaluate(() => window.pictures))) {

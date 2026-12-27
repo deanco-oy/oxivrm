@@ -62,6 +62,7 @@ async function compile(source, signal) {
 }
 
 // #if webgl
+// #if webgpu
 /** What has to draw, if the page says so. */
 function wanted({ graphics, share }) {
   // #if share
@@ -69,9 +70,7 @@ function wanted({ graphics, share }) {
   // #endif
   return graphics;
 }
-// #endif
 
-// #if webgl
 /** Whether WebGPU really starts. Some browsers find a graphics card, and only then fail. */
 async function works() {
   try {
@@ -83,12 +82,14 @@ async function works() {
   }
 }
 // #endif
+// #endif
 
 /** Compiles the core that fits the browser. All of a page uses the same. */
 function choose(options) {
   if (options.worker) workerUrl = options.worker;
   const stop = new AbortController();
   const usual = () => compile(options.wasm ?? new URL("./oxivrm_core_bg.wasm", import.meta.url), stop.signal);
+  // #if webgpu
   // #if webgl
   const { webgl = {} } = options;
   const graphics = wanted(options);
@@ -106,11 +107,13 @@ function choose(options) {
     return works().then((works) => (works ? compiled : instead()));
   }
   // #endif
+  // #endif
   return usual();
 }
 // #if webgl
 
 /** Whether everything is drawn with WebGL 2. */
+// #if webgpu
 let isWebgl = false;
 
 async function useWebgl() {
@@ -138,6 +141,9 @@ async function useWebgl() {
   // #endif
   ({ prepare, readBitmap } = images);
 }
+// #else
+const isWebgl = true;
+// #endif
 // #endif
 
 async function start(options) {
@@ -349,10 +355,16 @@ export async function createViewer(canvas, options = {}) {
   if (images !== "gpu" && images !== "workers") throw new Error(`${images} cannot prepare images`);
   // #if webgl
   await start(options);
+  // #if webgpu
   const graphics = wanted(options);
   if (graphics && isWebgl !== (graphics === "webgl")) {
     throw new Error(`this page already draws with ${isWebgl ? "WebGL" : "WebGPU"}`);
   }
+  // #else
+  // #if share
+  if (share?.device) throw new Error("this part of oxivrm only draws with WebGL");
+  // #endif
+  // #endif
   // #else
   if (!navigator.gpu) throw failure("no-gpu", "this browser has no WebGPU");
   await start(options);
@@ -496,6 +508,7 @@ async function makeAtOnce(viewer, rehearse) {
   // #if webgl
   if (isWebgl && rehearse) return makeProgramsAtOnce(viewer, rehearse);
   // #endif
+  // #if webgpu
   const device = deviceOf(viewer);
   if (!device) return;
   let known = pipelines.get(device);
@@ -532,6 +545,7 @@ async function makeAtOnce(viewer, rehearse) {
   const all = Promise.allSettled(asked);
   if (!rehearse) known.images = all;
   await all;
+  // #endif
 }
 
 // #if webgl
@@ -1098,6 +1112,12 @@ Object.defineProperty(Motion.prototype, "extras", {
     this.setExtrasJson(JSON.stringify(value ?? null));
   },
   // #endif
+});
+
+Object.defineProperty(Avatar.prototype, "extras", {
+  get() {
+    return JSON.parse(this.extrasJson) ?? undefined;
+  },
 });
 
 Avatar.prototype.play = function (motion, options = {}) {

@@ -104,6 +104,7 @@ pub struct Asset {
 #[allow(missing_docs)]
 pub struct Scene {
     pub nodes: Vec<usize>,
+    pub extras: Value,
 }
 
 /// A glTF node.

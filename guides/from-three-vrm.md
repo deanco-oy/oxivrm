@@ -70,7 +70,8 @@ animate();
 ```
 
 `avatar.scene` is a `THREE.Group`, which moves and turns the avatar. Camera and lights come from your scene.
-The calls on avatars below are the same in both.
+The calls on avatars below are the same in both. If your page only has a `WebGLRenderer`, `oxivrm/webgl/three` leaves the
+files for WebGPU out of it.
 
 ## Call by call
 
@@ -91,7 +92,8 @@ The calls on avatars below are the same in both.
 | `DirectionalLight`, `AmbientLight` | `viewer.setLighting(...)`: a mood, or lights of your own |
 | `PerspectiveCamera` | `viewer.setCamera(x, y, z, toX, toY, toZ, fov)`, or `frameAvatar` from `oxivrm/camera` |
 | `OrbitControls` | `orbit(viewer)` from `oxivrm/camera` |
-| `vrm.materials`, `material.color`, `shadeColorFactor`, `outlineWidthFactor` | `avatar.setMaterial({ color, shadeColor, outlineWidth }, name)`, `avatar.materialNames` |
+| `vrm.materials`, `material.color`, `shadeColorFactor`, `outlineWidthFactor` | `avatar.setMaterial({ color, shadeColor, outlineWidth }, which)`, by a name or place in `avatar.materialNames` |
+| `gltf.scene.userData`, from the `extras` in the file | `avatar.extras` |
 
 ### Bones
 
@@ -102,10 +104,20 @@ The calls on avatars below are the same in both.
 | `getNormalizedBoneNode(name).quaternion` | `avatar.boneRotation(name)` |
 | `getRawBoneNode(name).getWorldPosition(...)` | `avatar.bonePosition(name)` |
 | `getNormalizedBoneNode(name).getWorldQuaternion(...)` | `avatar.worldRotation(name)` |
+| both for many bones, in every frame | `avatar.readBones(numbers)`, in the order of `avatar.bones` |
+| `getRawBoneNode("leftHand").add(mug)` | `avatar.boneObject("leftHand").add(mug)`, with `oxivrm/three` |
+| `vrm.scene.getObjectByName("tail").getWorldPosition(...)`, `.parent` | `avatar.nodePosition("tail")`, `avatar.nodeParents` |
 | `getNormalizedBoneNode("hips").position` | `avatar.adjustHips(x, y, z)`, which moves them from where they are |
 | `vrm.humanoid.setNormalizedPose(pose)` | `avatar.setBone` for each bone |
 | `vrm.humanoid.autoUpdateHumanBones = false`, then moving the raw bones | `avatar.poseNodes(values)` for the whole skeleton |
 | `vrm.scene.getObjectByName("tail").quaternion` | `avatar.turnNode("tail", x, y, z, w)`, from how the file has it |
+
+Things on a bone turn with the axes of the normalized bones in `boneObject`, which are the same on every avatar. So a
+mug that was on a raw bone may have to be turned once.
+
+`poseNodes` moves the hair too, and oxivrm lets it swing on top of that. If your page still computes hair and clothes
+itself, turn that off with `avatar.setSwing({ weight: 0 })`, or they swing twice. It is better to leave them to oxivrm:
+[what your page changes there](#hair-and-clothes) has a call here too.
 
 Names and rotations are those of the normalized bones, so numbers can be kept. The exception are avatars of VRM 0.x: in
 three-vrm they face −Z, so many pages turn the x and z of their rotations around for them. Leave that out.
@@ -115,6 +127,9 @@ three-vrm they face −Z, so many pages turn the x and z of their rotations arou
 | three-vrm | oxivrm |
 | --- | --- |
 | `vrm.expressionManager.setValue("happy", 0.7)` | `avatar.setExpression("happy", 0.7)`, or with seconds to get there |
+| `vrm.expressionManager.getValue("happy")` | `avatar.getExpression("happy")`, which includes animations and blinking |
+| `expression.outputWeight` | `avatar.shownExpression("happy")`, after other expressions took some away |
+| `expression.overrideBlink`, `overrideMouth`, `overrideLookAt` | `avatar.getOverride("happy", "blink")`, `avatar.setOverride("happy", "blink", 0.3)` |
 | `vrm.expressionManager.resetValues()` | `avatar.releaseExpression(name)` for each |
 | `vrm.expressionManager.expressions` | `avatar.expressions`, the names |
 | `new VRMExpression(name)`, `registerExpression(...)` | `avatar.addExpression(name, { smile: 1 })` |

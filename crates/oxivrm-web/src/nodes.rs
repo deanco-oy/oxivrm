@@ -6,7 +6,7 @@ use oxivrm::{
 };
 use wasm_bindgen::prelude::*;
 
-use crate::{Avatar, avatar::Character, error};
+use crate::{Avatar, avatar::Character, error, values::place};
 
 /// How many numbers `poseNodes` gets for each node: its position, rotation and scale.
 const PARTS: usize = 10;
@@ -65,6 +65,22 @@ impl Avatar {
     #[wasm_bindgen(getter, js_name = nodeNames)]
     pub fn node_names(&self) -> Vec<String> {
         self.0.borrow().vrm.nodes.iter().map(|node| node.name.clone().unwrap_or_default()).collect()
+    }
+
+    /// For each of `nodeNames`, the place in that list of the node above it, or -1 for those at the top.
+    #[wasm_bindgen(getter, js_name = nodeParents)]
+    pub fn node_parents(&self) -> Vec<i32> {
+        let vrm = &self.0.borrow().vrm;
+        vrm.nodes.iter().map(|node| node.parent().map_or(-1, |parent| parent as i32)).collect()
+    }
+
+    /// `Avatar.nodePosition` in index.d.ts.
+    #[wasm_bindgen(js_name = nodePosition, skip_typescript)]
+    pub fn node_position(&self, node: &JsValue) -> Option<Vec<f32>> {
+        let nodes = &self.0.borrow().vrm.nodes;
+        let named = |name: String| nodes.iter().position(|node| node.name.as_ref() == Some(&name));
+        let at = place(node, nodes.iter().count()).or_else(|| named(node.as_string()?))?;
+        Some(nodes[at].world().w_axis.truncate().to_array().to_vec())
     }
 
     /// Moves the whole skeleton, for pages that have their own animations. For each of `nodeNames`,

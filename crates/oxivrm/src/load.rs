@@ -106,6 +106,9 @@ pub(crate) fn load(gltf: &Gltf) -> Result<Vrm, Error> {
         loader.warn("some spring bones depend on each other in a loop");
     }
     let meta = &root["meta"];
+    let scene = gltf.json.scenes.get(gltf.json.scene.unwrap_or(0)).map(|scene| &scene.extras);
+    let extras = scene.into_iter().chain([&gltf.json.extras, &gltf.json.asset.extras]);
+    let extras = extras.into_iter().find(|extras| !extras.is_null()).cloned().unwrap_or_default();
     Ok(Vrm {
         version,
         meta: if old { Meta::vrm0(meta, gltf) } else { Meta::vrm1(meta, gltf) },
@@ -121,6 +124,7 @@ pub(crate) fn load(gltf: &Gltf) -> Result<Vrm, Error> {
         constraints,
         springs,
         materials: loader.materials,
+        extras,
         warnings: loader.warnings,
     })
 }

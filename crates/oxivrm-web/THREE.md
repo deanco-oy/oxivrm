@@ -28,6 +28,8 @@ renderer.setAnimationLoop(() => {
 raycaster.setFromCamera(pointer, camera);
 avatars.pick(raycaster)?.bone;                            // "head"
 
+avatar.boneObject("leftHand").add(mug);                   // your own objects in a hand or on a head
+
 avatars.remove(avatar);
 avatars.dispose();                                        // all of them; the renderer goes on
 ```
@@ -44,7 +46,8 @@ scene shows that part, pixel by pixel at the depth of the avatars. So things in 
 them, and glass, fog, tone mapping and effects after the scene treat them like other objects.
 
 A page downloads only what its renderer needs: 610 KB with a `WebGPURenderer`, and 1.1 MB with a `WebGLRenderer` or
-where there is no WebGPU.
+where there is no WebGPU. If yours only has a `WebGLRenderer`, import `oxivrm/webgl/three` instead: then the files for
+WebGPU, and `three/webgpu`, don't end up on your server either.
 
 | From the scene | |
 | --- | --- |
@@ -67,8 +70,7 @@ Avatars look like with other viewers for three.js: without a rim light, film col
 - Avatars turn only around their vertical axis, and scale evenly.
 - Avatars that overlap other see-through things are sorted as one thing, by the middle of all avatars.
 - Things that avatars hold with `cup.hold` are drawn, but have no depth of their own and cast no shadows in the scene, and
-  oxivrm then draws the whole picture. Use an object of three.js instead, and move it after `update` with
-  `avatar.bonePosition` and `avatar.worldRotation`.
+  oxivrm then draws the whole picture. Add an object of three.js to `avatar.boneObject("rightHand")` instead.
 - A page uses either WebGPU or WebGL for all of oxivrm. The first call decides, so call `createAvatars` before `loadMotion`.
 - When the browser takes the graphics card away, avatars come back together with a `WebGLRenderer`. A `WebGPURenderer` does
   not recover by itself. Make a new one, and new avatars for it.

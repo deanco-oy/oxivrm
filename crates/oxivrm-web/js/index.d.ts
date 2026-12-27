@@ -56,6 +56,7 @@ export interface Options {
    * up to 4, where more than 2 costs a lot of memory and battery, and hardly shows.
    */
   maxPixelRatio?: number;
+  // #if webgpu
   // #if webgl
   /**
    * WebGPU, or WebGL 2 where that is missing or does not start. All viewers of a page use the same, and the first
@@ -65,6 +66,7 @@ export interface Options {
   /** Where the files for browsers without WebGPU are. By default in the folder `webgl`. */
   webgl?: { wasm?: string | URL | ArrayBuffer | Uint8Array; worker?: string | URL };
   // #endif
+  // #endif
   // #if share
   /** Draws with the graphics connection of another library, for `Viewer.frameApart`. */
   share?: Share;
@@ -72,11 +74,19 @@ export interface Options {
 }
 // #if share
 
+// #if webgpu
 /**
  * Either the WebGPU device of another library, or its WebGL 2 context. The core changes the settings of
  * a context, so `restore` has to tell the other library that it can't rely on those it knows.
  */
 export type Share = { device: GPUDevice } | { context: WebGL2RenderingContext; restore(): void };
+// #else
+/**
+ * The WebGL 2 context of another library. The core changes its settings, so `restore` has to tell the other library
+ * that it can't rely on those it knows.
+ */
+export type Share = { context: WebGL2RenderingContext; restore(): void };
+// #endif
 
 /** The camera of another library. */
 export interface View {
@@ -111,7 +121,11 @@ export interface Apart {
 // #endif
 
 // #if webgl
+// #if webgpu
 /** Prepares a canvas. Fails if the browser or the computer has neither WebGPU nor WebGL 2. */
+// #else
+/** Prepares a canvas. Fails if the browser or the computer has no WebGL 2. */
+// #endif
 // #else
 /** Prepares a canvas. Fails if the browser or the computer has no WebGPU. */
 // #endif
@@ -414,7 +428,11 @@ declare module "./oxivrm_core.js" {
     remove(shown: Avatar): void;
     // #endif
     /** What it draws with. */
+    // #if webgpu
     readonly graphics: "webgpu" | "webgl";
+    // #else
+    readonly graphics: "webgl";
+    // #endif
     readonly canvas: HTMLCanvasElement;
     /**
      * Calls `listener` when the browser took the graphics card away, which `frame` notices, and when
@@ -502,6 +520,11 @@ declare module "./oxivrm_core.js" {
   }
 
   interface Avatar {
+    /**
+     * Data that an app keeps in the file as glTF `extras`, those of the scene or else of the file. `undefined` if
+     * there is none.
+     */
+    readonly extras: any;
     /** Plays an animation. It replaces the one on the same layer. */
     play(motion: Motion, options?: PlayOptions): void;
     /** Which animations started over or ended in the last frame. */
@@ -511,14 +534,36 @@ declare module "./oxivrm_core.js" {
      * its usual value. With `false`, only the eyes move, at once.
      */
     setFollow(follow: Follow | false): void;
+    /**
+     * Where all bones of the avatar are, in the order of `bones`. Each has seven numbers: its position in the world
+     * in meters, like `bonePosition`, and how it is turned as a quaternion, like `worldRotation`. With `into`, they
+     * go there and nothing new is made, for pages that read them in every frame.
+     */
+    readBones(into?: Float32Array): Float32Array;
+    /**
+     * How much of "blink", "mouth" or "gaze" an expression takes away while it shows, from 0 to 1, in place of what
+     * the file says. With 0.3, eyes still close by 70% in a blink. "block" takes away all as soon as the expression
+     * shows at all. Returns whether the avatar has that expression.
+     */
+    setOverride(expression: string, what: "blink" | "mouth" | "gaze", part: number | "block"): boolean;
+    /** The same as it is now, at first as in the file. `undefined` if the avatar lacks the expression. */
+    getOverride(expression: string, what: "blink" | "mouth" | "gaze"): number | "block" | undefined;
+    // #if nodes
+    /**
+     * Where a node of the skeleton was in the last picture, as `[x, y, z]` in the world in meters. By its name, or by
+     * its place in `nodeNames`, as names can repeat. `undefined` if there is none.
+     */
+    nodePosition(node: string | number): Float32Array | undefined;
+    // #endif
     // #if materials
     /**
-     * Changes a material from `materialNames`, or all without `name`. What `settings` leaves out stays.
+     * Changes a material, by its name or its place in `materialNames`, or all without `which`. A name that repeats
+     * means all of them. What `settings` leaves out stays.
      * Expressions that change colors go on top. Returns false if there is no such material.
      */
-    setMaterial(settings: MaterialSettings, name?: string): boolean;
+    setMaterial(settings: MaterialSettings, which?: string | number): boolean;
     /** The settings of a material as they are now, with colors as numbers. */
-    getMaterial(name: string): MaterialSettings | undefined;
+    getMaterial(which: string | number): MaterialSettings | undefined;
     // #endif
     // #if swing
     /**

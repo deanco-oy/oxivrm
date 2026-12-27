@@ -1,5 +1,7 @@
 import { type Camera, Group, type Object3D, type Raycaster, type WebGLRenderer } from "three";
+// #if webgpu
 import type { WebGPURenderer } from "three/webgpu";
+// #endif
 // #if touch
 import type { Avatar, AvatarOptions, Options, Picked, Source, Viewer } from "./index.js";
 // #else
@@ -13,6 +15,14 @@ export type SceneAvatar = Avatar & {
    * What is attached here moves with the place of the avatar, and not with its bones.
    */
   scene: Group;
+  /**
+   * An object in the scene that follows a bone, for things of three.js that the avatar holds or wears:
+   * `avatar.boneObject("leftHand").add(mug)`. Its axes are those of an avatar in T-pose that faces +Z, so its
+   * children turn with the bone and grow with the avatar. `update` moves it. Each bone has one, and
+   * `avatars.remove(avatar)` takes it out too. `undefined` if the avatar lacks the bone. Throws if the name is not
+   * a VRM bone name.
+   */
+  boneObject(bone: string): Object3D | undefined;
 };
 
 // #if touch
@@ -52,6 +62,10 @@ export class Avatars extends Group {
  * of both. Call this before `loadMotion`.
  */
 export function createAvatars(
+  // #if webgpu
   renderer: WebGLRenderer | WebGPURenderer,
+  // #else
+  renderer: WebGLRenderer,
+  // #endif
   options?: Omit<Options, "graphics" | "share">,
 ): Promise<Avatars>;

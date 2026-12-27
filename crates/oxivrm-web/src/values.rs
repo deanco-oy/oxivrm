@@ -13,6 +13,13 @@ pub(crate) fn number(object: &JsValue, key: &str) -> Option<f32> {
     Some(get(object, key)?.as_f64()? as f32)
 }
 
+/// A place in a list with this many things.
+#[cfg(any(feature = "materials", feature = "nodes"))]
+pub(crate) fn place(value: &JsValue, count: usize) -> Option<usize> {
+    let number = value.as_f64()?;
+    (number >= 0.0 && number < count as f64 && number.fract() == 0.0).then_some(number as usize)
+}
+
 /// An object from names and values.
 pub(crate) fn object<const N: usize>(parts: [(&str, JsValue); N]) -> JsValue {
     let made = js_sys::Object::new();
