@@ -244,6 +244,19 @@ impl ShadowView {
         Self { view_proj: scale * scene::look_at(eye, -direction), extent: 2.0 * radius }
     }
 
+    /// Whether a map of `size` pixels per side for this view can still be used for the other one.
+    pub fn is_close_to(&self, other: &Self, size: f32) -> bool {
+        // There is room for more than this around avatars.
+        const PIXELS: f32 = 8.0;
+        let to_other = other.view_proj * self.view_proj.inverse();
+        (0..8).all(|i| {
+            let side = |bit: i32| if i >> bit & 1 == 0 { -1.0 } else { 1.0 };
+            let corner = Vec3::new(side(0), side(1), (side(2) + 1.0) * 0.5);
+            let off = (to_other.transform_point3(corner) - corner).abs();
+            off.x.max(off.y) <= PIXELS * 2.0 / size && off.z <= 0.01
+        })
+    }
+
     /// Fits one box tightly, and in depth also everything in `casters`.
     fn tight(bounds: Bounds, casters: Bounds, direction: Vec3) -> Self {
         let view = scene::look_at(Vec3::ZERO, -direction.normalize_or(Vec3::Y));

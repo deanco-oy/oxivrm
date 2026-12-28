@@ -129,7 +129,7 @@ pub(crate) fn coarser<'a>(casters: &[Shown<'a>], texel: f32) -> Vec<Shown<'a>> {
 }
 
 /// How large a pixel is at the nearest point of a box.
-fn meters_per_pixel(bounds: Bounds, camera: &Camera, size: (u32, u32)) -> f32 {
+pub(crate) fn meters_per_pixel(bounds: Bounds, camera: &Camera, size: (u32, u32)) -> f32 {
     if camera.orthographic.is_some() {
         return 2.0 / (zoom(camera) * size.1 as f32);
     }

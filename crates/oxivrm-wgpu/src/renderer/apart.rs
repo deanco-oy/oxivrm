@@ -39,7 +39,8 @@ pub struct Apart<'a> {
 /// The avatars as [`Lighting::direction`] sees them.
 #[derive(Clone, Copy)]
 pub struct ApartShadow<'a> {
-    /// 0 is close to the light and 1 is empty.
+    /// 0 is close to the light and 1 is empty. It is only drawn anew when an avatar has moved
+    /// enough to see it, or something else has changed.
     pub depth: &'a TextureView,
     /// From the world to the clip space of the texture.
     pub matrix: Mat4,

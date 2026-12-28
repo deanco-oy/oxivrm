@@ -85,6 +85,10 @@ impl Objects {
         Self { pipeline, layout, buffers, shown: None }
     }
 
+    pub fn are_there(&self) -> bool {
+        self.shown.is_some()
+    }
+
     /// Prepares the maps that look at `views`.
     pub fn write(&self, queue: &wgpu::Queue, views: [Option<Mat4>; 2]) {
         let Some(shown) = &self.shown else { return };

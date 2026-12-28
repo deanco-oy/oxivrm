@@ -4,7 +4,10 @@ use std::{
     collections::{HashMap, HashSet},
     hash::{Hash, Hasher},
     ops::Range,
-    sync::{Arc, Mutex, OnceLock, PoisonError},
+    sync::{
+        Arc, Mutex, OnceLock, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use bytemuck::{Pod, Zeroable, bytes_of, cast_slice};
@@ -144,6 +147,23 @@ pub(crate) struct DrawMaterial {
     motion: [f64; 3],
     /// What packing scales texture coordinates by. `None` if the textures are whole.
     packed: Option<Vec2>,
+}
+
+/// Tells whether an avatar still casts the same shadow.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Cast {
+    pub id: u64,
+    /// Changes with what is visible of it.
+    pub look: u64,
+    /// How far its fastest part has moved in all, in meters.
+    pub way: f64,
+}
+
+impl Cast {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Self { id: NEXT.fetch_add(1, Ordering::Relaxed), look: 0, way: 0.0 }
+    }
 }
 
 /// Some triangles in the index buffer.
@@ -290,6 +310,8 @@ pub struct Avatar {
     waited: f32,
     /// About how fast its fastest part moves, in meters per second.
     pub(crate) speed: f32,
+    /// What its shadow depends on. No two avatars have the same number in front.
+    pub(crate) cast: Cast,
     /// Makes the first step come sooner.
     head_start: f32,
     /// Points of the body. Rooms are darker around them, as far as `w` says.
@@ -1973,6 +1995,7 @@ impl Avatar {
             posed_state: Mutex::default(),
             waited: 0.0,
             speed: crowd::SPEED,
+            cast: Cast::new(),
             head_start: crowd::head_start(),
             body: Vec::new(),
             joints,
@@ -2031,6 +2054,10 @@ impl Avatar {
         for (old, new) in old.iter().zip(&self.weight_data) {
             moved = moved.max((old[1] - new[1]).abs() * vrm.nodes.placement.scale);
         }
+        match moved.is_finite() {
+            true => self.cast.way += f64::from(moved),
+            false => self.cast.look += 1,
+        }
         if dt > 0.0 {
             // Fast movements often pause for a moment.
             self.speed = (moved / dt).max(self.speed * (-dt).exp()).min(crowd::SPEED);
@@ -2081,6 +2108,8 @@ impl Avatar {
             if uniform != material.uniform {
                 queue.write_buffer(&material.buffer, 0, bytes_of(&uniform));
                 material.uniform = uniform;
+                // Only the holes in it can change a shadow.
+                self.cast.look += u64::from(material.traits.cutout);
             }
         }
         let outline = Vec3::splat(outline * scale);
@@ -2128,10 +2157,11 @@ impl Avatar {
     /// Shows or hides the mesh at a node, for everybody. For the view through the avatar's own
     /// eyes, see [`Scene::first_person`](crate::Scene::first_person).
     pub fn set_visible(&mut self, node: usize, visible: bool) {
-        match visible {
+        let changed = match visible {
             true => self.hidden.remove(&node),
             false => self.hidden.insert(node),
         };
+        self.cast.look += u64::from(changed);
     }
 
     /// The lowest and highest corner of a box around the avatar in its current pose, in the

@@ -6,6 +6,7 @@ mod lamps;
 mod layers;
 mod lines;
 mod objects;
+mod shadows;
 
 use std::sync::{Arc, OnceLock, PoisonError};
 
@@ -26,7 +27,7 @@ use self::objects::Objects;
 use crate::{
     Avatar, Background, Camera, Compression, Light, Lighting, Model, Quality, Scene, Surroundings,
     avatar::{DrawMaterial, NORMAL_SIZE, Needs, PLACE_SIZE, Posed, Traits},
-    crowd::{Crowd, Shown, coarser},
+    crowd::{Crowd, Shown, coarser, meters_per_pixel},
     images::ImagePipelines,
     lazy::Lazy,
     memory::{Keeper, Memory, Owned},
@@ -260,6 +261,8 @@ pub struct Renderer {
     shown_nobody: bool,
     /// Whether the far shadow map shows everybody, and the matrix and the used part of the map that does.
     shown_shadow: Option<(bool, Mat4, (Vec2, Vec2))>,
+    /// What the shadow maps hold, if the next picture may use them again.
+    kept_shadows: Option<shadows::Kept>,
     /// Made when [`GpuImages`](crate::GpuImages) first needs them.
     pub(crate) image_pipelines: Arc<OnceLock<ImagePipelines>>,
     /// Made when the first prop is.
@@ -806,6 +809,7 @@ impl Renderer {
             is_apart: false,
             shown_nobody: true,
             shown_shadow: None,
+            kept_shadows: None,
             image_pipelines: Arc::default(),
             room_pipelines: OnceLock::new(),
             room: None,
@@ -1146,7 +1150,7 @@ impl Renderer {
         }
         let shadow_size = self.quality.shadow_size() as f32;
         let mut casters = crowd.casters.clone();
-        let far = closest.is_some().then(|| {
+        let mut far = closest.is_some().then(|| {
             // Whoever stands in the light of the closest avatars must be in their map, and whoever
             // stands in their shadow must not be behind its end.
             casters.retain(|s| overlaps(near.view_proj, s.avatar.reach));
@@ -1155,6 +1159,22 @@ impl Renderer {
             near.cover(casters.iter().map(|s| s.avatar.reach));
             ShadowView::around(&crowd.bounds(), lighting.direction)
         });
+        let objects = self.objects.as_ref().filter(|o| shadows && view.is_none() && o.are_there());
+        // A map is good for several pictures while avatars hardly move. Nobody says when
+        // something else does.
+        let kept = self.kept_shadows.take().filter(|_| shadows);
+        let casters = coarser(&casters, near.extent / shadow_size);
+        let far_casters = far.map(|far| coarser(&crowd.casters, far.extent / shadow_size));
+        let mut keeps = false;
+        if shadows && props.is_empty() && objects.is_none() {
+            let all = casters.iter().chain(far_casters.iter().flatten());
+            let mut now = shadows::Kept::new(near, far, lighting.direction, all);
+            let pixel = crowd.casters.iter().map(|s| meters_per_pixel(s.avatar.bounds, &scene.camera, whole));
+            let pixel = pixel.fold(f32::INFINITY, f32::min);
+            keeps = kept.is_some_and(|kept| now.can_stay(kept, shadow_size, pixel));
+            (near, far) = (now.near, now.far);
+            self.kept_shadows = Some(now);
+        }
         if let Some(room) = &room {
             room.write(queue, &near, far_shadow.as_ref(), avatars, props, scene);
         }
@@ -1193,7 +1213,6 @@ impl Renderer {
             frame.light_view_proj = far_view_proj;
             queue.write_buffer(&self.far_frame_buffer, 0, bytes_of(&frame));
         }
-        let objects = self.objects.as_ref().filter(|_| shadows && view.is_none());
         if let Some(objects) = objects {
             objects.write(queue, [Some(near.view_proj), far.map(|far| far.view_proj)]);
         }
@@ -1226,13 +1245,16 @@ impl Renderer {
         self.pose(
             queue,
             &mut encoder,
-            crowd.seen.iter().chain(&crowd.casters).chain(lamp_casters.iter().flatten()),
+            crowd
+                .seen
+                .iter()
+                .chain(crowd.casters.iter().filter(|_| !keeps))
+                .chain(lamp_casters.iter().flatten()),
             soften,
         );
         let pipelines = self.room_pipelines.get();
-        if shadows {
+        if shadows && !keeps {
             let all = [(None, &self.shadow)];
-            let casters = coarser(&casters, near.extent / shadow_size);
             let group = &self.early_group;
             let mut pass = Self::begin_early(&mut encoder, &self.shadow_map, LoadOp::Clear(1.0));
             if let Some(objects) = objects {
@@ -1243,8 +1265,7 @@ impl Renderer {
                 room.draw_near_shadows(&mut pass, pipelines, &near, props);
             }
         }
-        if let (Some(map), Some(view)) = (&self.far_map, far) {
-            let casters = coarser(&crowd.casters, view.extent / shadow_size);
+        if let (Some(map), Some(casters)) = (&self.far_map, far_casters.filter(|_| !keeps)) {
             let pipelines = [(None, &self.shadow)];
             let mut pass = Self::begin_early(&mut encoder, map, LoadOp::Clear(1.0));
             if let Some(objects) = objects {
