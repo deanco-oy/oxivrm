@@ -842,6 +842,64 @@ await test(
 );
 
 await test(
+  "two avatars have different faces at once",
+  async () => {
+    const other = await viewer.load("/avatar.vrm");
+    const height = avatar.height * 0.85;
+    avatar.place(-0.25, 0, 0);
+    other.place(0.25, 0, 0);
+    viewer.setCamera(0, height, 1.3, 0, height, 0);
+    run(60);
+    /** The picture without what is on the other side, or near the middle, where hair may be. */
+    const side = (picture, isLeft) => picture.map((value, i) => {
+      const x = (i >> 2) % 90;
+      return (isLeft ? x < 41 : x > 48) ? value : 0;
+    });
+    const calm = look();
+    const faces = avatar.morphs.filter((morph) => {
+      avatar.setMorph(morph, 1);
+      const moved = changes(side(calm, true), side(look(), true)) > 10;
+      avatar.setMorph(morph);
+      return moved;
+    });
+    const [one, two] = [faces[0], faces.at(-1)];
+    /** One picture with these faces, which are calm again afterwards. */
+    const show = (left, right, name) => {
+      if (left) avatar.setMorph(left, 1);
+      if (right) other.setMorph(right, 1);
+      const picture = look(name);
+      if (left) avatar.setMorph(left);
+      if (right) other.setMorph(right);
+      return picture;
+    };
+    const [first, second] = [show(one), show(undefined, two)];
+    const both = show(one, two, "faces");
+    const swapped = show(two, one);
+    const after = look();
+    const found = {
+      faces: [one, two],
+      moved: [changes(side(calm, true), side(both, true)), changes(side(calm, false), side(both, false))],
+      wrong: [
+        changes(side(first, true), side(both, true)), changes(side(second, false), side(both, false)),
+        changes(side(first, false), side(calm, false)), changes(side(second, true), side(calm, true)),
+        changes(after, calm),
+      ],
+      swapped: [changes(side(swapped, true), side(both, true)), changes(side(swapped, false), side(both, false))],
+    };
+    viewer.remove(other);
+    other.free();
+    avatar.place(0, 0, 0);
+    avatar.settleSwing();
+    viewer.setCamera(0, 0.9, 4, 0, 0.8, 0);
+    return found;
+  },
+  ({ faces, moved, wrong, swapped }) => {
+    assert.ok(faces[0] !== faces[1] && [...moved, ...swapped].every((count) => count > 5));
+    assert.ok(wrong.every((count) => count < 3));
+  },
+);
+
+await test(
   "a face can take away all or a part of a blink",
   () => {
     viewer.setCamera(0, avatar.height * 0.85, 0.9, 0, avatar.height * 0.85, 0);
