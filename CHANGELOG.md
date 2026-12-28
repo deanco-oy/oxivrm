@@ -3,7 +3,7 @@
 All crates and the web package have the same version number. Until 1.0, a new second number (0.1 to 0.2) can rename or
 remove things, and a new third number (0.1.0 to 0.1.1) does not.
 
-## 0.1.0, not released yet
+## 0.1.0, 28 December 2026
 
 The first version.
 
@@ -14,8 +14,8 @@ The first version.
   lamps, reflections, rooms, crowds, see-through windows, first person, and an app's own drawing in the same picture.
   Compressed textures for desktops (BC7) and phones (ASTC). WebGL 2 with the feature `webgl`.
 - **oxivrm-bevy**, with **oxivrm-wgpu30**: avatars in Bevy 0.20.
-- **oxivrm-web**, on npm as `oxivrm`: a JavaScript interface for pages, with types. It draws with WebGPU, or with WebGL 2
-  in browsers without it. Optional helpers aim and turn the camera, and an element `<vrm-avatar>` needs no code.
+- **oxivrm-web**, as the package `oxivrm`: a JavaScript interface for pages, with types. It draws with WebGPU, or with
+  WebGL 2 in browsers without it. Optional helpers aim and turn the camera, and an element `<vrm-avatar>` needs no code.
   Avatars can stand in the scene of another 3D library, which shares its graphics connection. With
   `avatars.receiveShadow`, objects of that scene shade them, and the style `webMixing` mixes see-through parts as such
   libraries do. Errors have codes. Pages that only want WebGL import `oxivrm/webgl`.
@@ -23,6 +23,8 @@ The first version.
 - **oxivrm-convert**: turns FBX, BVH, glTF and VMD animations into `.vrma`.
 - **oxivrm-lipsync**: mouth shapes from speech, live or recorded.
 - **oxivrm-doctor**: checks, repairs and losslessly shrinks avatar files.
+
+The crates and the web package are only in this repository so far, not on crates.io or npm.
 
 It was tested on a single graphics card so far. The readme lists [where it was tried].
 

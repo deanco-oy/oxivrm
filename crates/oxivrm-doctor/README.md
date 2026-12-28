@@ -3,7 +3,7 @@
 Checks, repairs and shrinks VRM avatar files, of VRM 0.x and 1.0, for any app.
 
 ```sh
-cargo install oxivrm-doctor    # or, in a copy of the repository: cargo install --path crates/oxivrm-doctor
+cargo install --git https://github.com/deanco-oy/oxivrm --tag v0.1.0 oxivrm-doctor    # not on crates.io yet
 
 oxivrm-doctor avatar.vrm            # says what is wrong, and changes nothing
 oxivrm-doctor repair avatar.vrm     # writes avatar.repaired.vrm

@@ -3,7 +3,7 @@
 For pages that show avatars with three.js and [`@pixiv/three-vrm`][three-vrm], and want to try oxivrm. The calls on the
 left are those of three-vrm 3.7.0 and three-vrm-animation 3.7.0, read in their source in December 2026.
 
-oxivrm is an independent project, not connected to three.js, three-vrm or their makers.
+oxivrm is an independent project, not connected to three.js, three-vrm or their makers, or to the VRM Consortium.
 
 ## Should you?
 
@@ -14,9 +14,15 @@ with WebGL 2 where that is missing. An optional part, `oxivrm/three`, puts its a
 Stay with three-vrm if you
 
 - replace the materials or shaders of avatars with your own. Colors and settings can change here too,
-- need shadows of other objects on avatars, or WebXR,
+- need WebXR, or shadows of other objects on avatars with a `WebGPURenderer`. With a `WebGLRenderer`,
+  `avatars.receiveShadow = true` switches those on,
+- care about power more than about memory, see below,
 - need the smallest download: oxivrm takes 610 KB with Brotli, or 400 KB with only the basics, or
 - depend on it in Safari or on phones today. oxivrm [has not been tested there yet](../README.md#where-it-was-tried).
+
+What to expect was measured in one app so far, with WebGL 2 on a desktop PC with an NVIDIA GeForce RTX 2080: with oxivrm
+it used about half the memory and less than half the graphics memory, about the same processor time, and **more** power
+in the graphics card. Your page may differ, so measure it.
 
 ## The same avatar in both
 

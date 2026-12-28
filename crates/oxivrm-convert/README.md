@@ -12,7 +12,7 @@ Turns animations made for other characters into `.vrma`, which plays on every VR
 From the command line:
 
 ```sh
-cargo install oxivrm-convert    # or, in a copy of the repository: cargo install --path crates/oxivrm-convert
+cargo install --git https://github.com/deanco-oy/oxivrm --tag v0.1.0 oxivrm-convert    # not on crates.io yet
 
 oxivrm-convert Walking.fbx dance.bvh     # writes Walking.vrma and dance.vrma
 oxivrm-convert --in-place Walking.fbx    # keeps the walk on the spot
