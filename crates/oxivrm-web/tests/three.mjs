@@ -424,13 +424,24 @@ const tests = [
     look();
     return { events, same: changes(look("back"), usual) };
   }, ({ events, same, skipped }) => skipped || (assert.deepEqual(events, ["lost", "restored"]), assert.ok(same < 30))],
-  ["leaves three.js as it was", () => {
+  ["leaves three.js as it was, also while something loads", async () => {
+    const loads = [0, 30, 60].map(async (ms) => {
+      await new Promise((resolve) => setTimeout(resolve, ms));
+      return avatars.load("/avatars/sample-c.vrm");
+    });
+    const ends = Promise.allSettled(loads);
+    await new Promise((resolve) => setTimeout(resolve, 90));
     avatars.dispose();
+    const reasons = (await ends).map(({ reason }) => reason?.name);
+    await new Promise((resolve) => setTimeout(resolve, 300));
     renderer.render(scene, camera);
     const canvas = new OffscreenCanvas(W, H).getContext("2d", { willReadFrequently: true });
     canvas.drawImage(renderer.domElement, 0, 0, W, H);
-    return changes(canvas.getImageData(0, 0, W, H).data, empty);
-  }, (same) => assert.ok(same < 20)],
+    return { same: changes(canvas.getImageData(0, 0, W, H).data, empty), reasons };
+  }, ({ same, reasons }) => {
+    assert.ok(same < 20);
+    assert.deepEqual(reasons, ["AbortError", "AbortError", "AbortError"]);
+  }],
 ];
 
 let failed = 0;

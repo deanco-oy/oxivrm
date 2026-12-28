@@ -426,6 +426,10 @@ function watchFree({ prototype }) {
     if (known.isFreed) return;
     known.isFreed = true;
     within(known, () => free.call(this));
+    // #if share
+    // What still loads must not bind these again, because they are deleted now.
+    if (known.share) known.share.vertices = undefined;
+    // #endif
     taken.delete(known.canvas);
     // #if webgl
     if (isWebgl && !known.share) wipe(known.canvas);
@@ -915,7 +919,7 @@ async function readAll(viewer, source, begin, options = {}) {
   // If one part of the work fails, the others stop too.
   const stop = {
     get aborted() {
-      return failed || signal?.aborted;
+      return failed || known.isFreed || signal?.aborted;
     },
   };
   const steps = async () => {
