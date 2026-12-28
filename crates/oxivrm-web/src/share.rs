@@ -38,6 +38,69 @@ fn handle(device: &wgpu::Device, texture: &wgpu::Texture) -> JsValue {
     device.as_webgl_texture(texture).into()
 }
 
+/// Copies the depth of the picture into the texture that the other library reads. wgpu cannot do that
+/// with several samples per pixel, and drawing the avatars once more costs power.
+#[cfg(feature = "webgl")]
+#[derive(Default)]
+pub(crate) struct DepthCopy {
+    target: Option<(web_sys::WebGlFramebuffer, web_sys::WebGlTexture)>,
+}
+
+#[cfg(feature = "webgl")]
+impl DepthCopy {
+    /// Call it right after the picture was drawn. Returns whether the depth is complete.
+    pub fn fill(&mut self, device: &wgpu::Device, apart: &Apart) -> bool {
+        apart.depth_source.is_none() || self.copy(device, apart).is_some()
+    }
+
+    fn copy(&mut self, device: &wgpu::Device, apart: &Apart) -> Option<()> {
+        use web_sys::WebGl2RenderingContext as Gl;
+        let gl = device.as_webgl_context()?;
+        let texture = device.as_webgl_texture(apart.depth.texture())?;
+        // The picture was the last thing that wgpu drew, so what it drew into is still there.
+        let binding = gl.get_parameter(Gl::DRAW_FRAMEBUFFER_BINDING).ok()?;
+        let source: web_sys::WebGlFramebuffer = binding.dyn_into().ok()?;
+        let is_new = self.target.as_ref().is_none_or(|(_, old)| *old != texture);
+        if is_new {
+            let kind = gl.get_framebuffer_attachment_parameter(
+                Gl::DRAW_FRAMEBUFFER,
+                Gl::DEPTH_ATTACHMENT,
+                Gl::FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE,
+            );
+            if kind.ok()?.as_f64()? != f64::from(Gl::RENDERBUFFER) {
+                return None;
+            }
+            // Older ones are not from here.
+            while gl.get_error() != Gl::NO_ERROR && !gl.is_context_lost() {}
+        }
+        let framebuffer = match self.target.take() {
+            Some((framebuffer, _)) => framebuffer,
+            None => gl.create_framebuffer()?,
+        };
+        gl.bind_framebuffer(Gl::READ_FRAMEBUFFER, Some(&source));
+        gl.bind_framebuffer(Gl::DRAW_FRAMEBUFFER, Some(&framebuffer));
+        if is_new {
+            let (target, place) = (Gl::DRAW_FRAMEBUFFER, Gl::DEPTH_ATTACHMENT);
+            gl.framebuffer_texture_2d(target, place, Gl::TEXTURE_2D, Some(&texture), 0);
+        }
+        self.target = Some((framebuffer, texture));
+        let (width, height) = (apart.size.0 as i32, apart.size.1 as i32);
+        gl.disable(Gl::SCISSOR_TEST);
+        gl.blit_framebuffer(0, 0, width, height, 0, 0, width, height, Gl::DEPTH_BUFFER_BIT, Gl::NEAREST);
+        gl.bind_framebuffer(Gl::READ_FRAMEBUFFER, None);
+        gl.bind_framebuffer(Gl::DRAW_FRAMEBUFFER, Some(&source));
+        // Asking takes time, and it either always works or never.
+        (!is_new || gl.get_error() == Gl::NO_ERROR).then_some(())
+    }
+
+    /// For when the picture is not needed anymore.
+    pub fn clear(&mut self, device: &wgpu::Device) {
+        if let (Some((framebuffer, _)), Some(gl)) = (self.target.take(), device.as_webgl_context()) {
+            gl.delete_framebuffer(Some(&framebuffer));
+        }
+    }
+}
+
 /// Reads a square depth texture of the other library, which stays its own.
 #[cfg(feature = "webgl")]
 pub(crate) fn depth_of(

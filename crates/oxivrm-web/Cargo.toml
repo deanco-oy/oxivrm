@@ -60,7 +60,7 @@ oxivrm-wgpu = { path = "../oxivrm-wgpu", default-features = false }
 serde_json = { version = "1", optional = true }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["HtmlCanvasElement", "Event", "EventTarget", "ImageBitmap", "WebGlTexture", "Window", "console"] }
+web-sys = { version = "0.3", features = ["HtmlCanvasElement", "Event", "EventTarget", "ImageBitmap", "WebGl2RenderingContext", "WebGlFramebuffer", "WebGlTexture", "Window", "console"] }
 
 [lints.rust]
 missing_docs = "warn"

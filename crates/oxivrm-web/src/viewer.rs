@@ -70,6 +70,8 @@ pub struct Gpu {
     /// What shows pictures in the canvas, if there is one of our own.
     window: Option<(wgpu::Surface<'static>, wgpu::SurfaceConfiguration)>,
     renderer: Renderer,
+    #[cfg(all(feature = "share", feature = "webgl"))]
+    depth_copy: crate::share::DepthCopy,
     lost: Arc<AtomicBool>,
     /// How often there was not enough memory for something.
     shortages: Arc<AtomicU32>,
@@ -83,6 +85,8 @@ impl Drop for Gpu {
     fn drop(&mut self) {
         // The device of another library goes on.
         if self.window.is_none() {
+            #[cfg(all(feature = "share", feature = "webgl"))]
+            self.depth_copy.clear(&self.device);
             return;
         }
         let device = self.device.clone();
@@ -221,6 +225,8 @@ impl Gpu {
         #[cfg(feature = "share")]
         if shares {
             renderer.prepare_apart();
+            #[cfg(feature = "webgl")]
+            renderer.leave_apart_depth(true);
         }
         #[cfg(feature = "webgl")]
         let watch = canvas.map(|canvas| Watch::new(canvas, lost.clone()));
@@ -230,6 +236,8 @@ impl Gpu {
             is_real,
             window,
             renderer,
+            #[cfg(all(feature = "share", feature = "webgl"))]
+            depth_copy: Default::default(),
             lost,
             shortages,
             #[cfg(feature = "webgl")]
@@ -595,7 +603,15 @@ impl Viewer {
         if self.gpu.lost.load(Ordering::Relaxed) {
             return Ok(JsValue::UNDEFINED);
         }
-        let Gpu { device, queue, window, renderer, .. } = &mut self.gpu;
+        let Gpu {
+            device,
+            queue,
+            window,
+            renderer,
+            #[cfg(all(feature = "share", feature = "webgl"))]
+            depth_copy,
+            ..
+        } = &mut self.gpu;
         #[cfg(feature = "lines")]
         {
             let mut lines = Vec::new();
@@ -612,7 +628,13 @@ impl Viewer {
             let props = [];
             #[cfg(feature = "props")]
             let props: Vec<_> = items.iter().filter_map(|i| i.model.as_ref()).collect();
-            let apart = renderer.render_apart(device, queue, whole, &self.scene, &models, &props);
+            #[cfg_attr(not(feature = "webgl"), allow(unused_mut))]
+            let mut apart = renderer.render_apart(device, queue, whole, &self.scene, &models, &props);
+            #[cfg(feature = "webgl")]
+            if apart.is_some_and(|apart| !depth_copy.fill(device, &apart)) {
+                renderer.leave_apart_depth(false);
+                apart = renderer.render_apart(device, queue, whole, &self.scene, &models, &props);
+            }
             return Ok(apart.map_or(JsValue::UNDEFINED, |apart| crate::share::describe(device, &apart)));
         }
         let _ = apart;

@@ -123,7 +123,10 @@ export interface Apart {
   color: GPUTexture | WebGLTexture;
   /** Whether the style has `webMixing`. Divide the colors by their alpha before you turn them into linear ones. */
   isEncoded: boolean;
-  /** In `depth32float`: `near` divided by the distance, and 0 where nothing is. */
+  /**
+   * In `depth32float`: `near` divided by the distance, and 0 where nothing is. Outlines and other edges may or may not
+   * be in it.
+   */
   depth: GPUTexture | WebGLTexture;
   /** The part of the picture that the textures cover, in pixels from its top left corner. */
   origin: [number, number];

@@ -125,6 +125,12 @@ const tests = [
     const most = Object.entries(calls).sort((a, b) => b[1] - a[1]);
     return { calls: most.reduce((sum, [, count]) => sum + count, 0), most: most.slice(0, 5).map((one) => one.join(" ")) };
   }, ({ calls }, kind) => assert.ok(kind === "webgpu" ? calls === 0 : calls > 100 && calls < 900)],
+  // One of the colors and one of the depth. Otherwise the core draws the avatars once more for the depth.
+  ["copies the depth of the picture", () => {
+    calls = {};
+    avatars.update(0, camera);
+    return { copies: calls.blitFramebuffer ?? 0 };
+  }, ({ copies }, kind) => assert.equal(copies, kind === "webgpu" ? 0 : 2)],
   ["mixes see-through parts as three.js does, if asked", () => {
     const before = look();
     avatars.viewer.setStyle({ webMixing: true });

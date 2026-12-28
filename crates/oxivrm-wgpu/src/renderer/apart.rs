@@ -26,6 +26,10 @@ pub struct Apart<'a> {
     /// `Depth32Float`, 1 at the camera's `near` and 0 where there is nothing. Outlines and
     /// see-through parts are not in it.
     pub depth: &'a TextureView,
+    /// What has to be copied to `depth` first, after [`Renderer::leave_apart_depth`]: the depth of the
+    /// picture with several samples per pixel. Outlines are in it.
+    #[doc(hidden)]
+    pub depth_source: Option<&'a TextureView>,
     /// Where its top left corner is in the whole picture, in pixels.
     pub origin: (u32, u32),
     /// The size of both textures.
@@ -155,6 +159,14 @@ impl Renderer {
         self.is_apart = true;
     }
 
+    /// Lets [`Renderer::render_apart`] leave its depth in a texture with several samples per pixel when it
+    /// can. That spares drawing the avatars once more, but only WebGL can copy such a texture, and only
+    /// when asked directly. For oxivrm-web, which does so.
+    #[doc(hidden)]
+    pub fn leave_apart_depth(&mut self, leave: bool) {
+        self.leaves_depth = leave;
+    }
+
     /// Draws the avatars into textures of their own, for an engine that puts them into its picture
     /// and uses the same `device`, so that nothing has to be copied. Only the part of the picture
     /// that they cover is drawn. `size` is the size of the whole picture, and the camera should be
@@ -184,6 +196,7 @@ impl Renderer {
             color: &targets.color,
             is_encoded: scene.style.web_mixing,
             depth: targets.scene_depth.as_ref()?,
+            depth_source: self.left_depth.then_some(&targets.depth),
             origin: cut?.origin,
             size: targets.size,
             is_empty: self.shown_nobody,

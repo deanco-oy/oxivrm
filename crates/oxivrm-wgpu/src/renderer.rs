@@ -184,7 +184,7 @@ struct Targets {
     whole: (u32, u32),
     /// Which optional textures it has: for rim light and for glow.
     has: (bool, bool),
-    /// Whether passes of the app can draw into it too.
+    /// Whether something else can use what the picture is drawn into, such as passes of the app.
     layered: bool,
     multisampled: Option<TextureView>,
     color: TextureView,
@@ -257,6 +257,10 @@ pub struct Renderer {
     targets: Option<Targets>,
     /// Whether [`Renderer::render_apart`] is what draws.
     is_apart: bool,
+    /// Whether [`Renderer::render_apart`] may leave it to its caller to copy the depth.
+    leaves_depth: bool,
+    /// Whether it did so in the last picture.
+    left_depth: bool,
     /// Whether the last picture had no avatars in it.
     shown_nobody: bool,
     /// Whether the far shadow map shows everybody, and the matrix and the used part of the map that does.
@@ -807,6 +811,8 @@ impl Renderer {
             post_layout,
             targets: None,
             is_apart: false,
+            leaves_depth: false,
+            left_depth: false,
             shown_nobody: true,
             shown_shadow: None,
             kept_shadows: None,
@@ -835,7 +841,7 @@ impl Renderer {
             if !material.blend {
                 let early = [
                     (style.shadows && fine, &self.shadow),
-                    (self.is_apart || has_rim(scene) && fine, &self.depth),
+                    (self.is_apart && !self.leaves_depth || has_rim(scene) && fine, &self.depth),
                     (first, &self.first[sided]),
                 ];
                 let early = early.into_iter().filter(|(wanted, _)| *wanted);
@@ -1133,7 +1139,10 @@ impl Renderer {
             room.bind(device, self.props(device), self.maps());
             self.room = Some(room);
         }
-        let layered = layers.is_some();
+        // Rim light needs the depth before the picture, and props are not in it.
+        let leaves_depth =
+            self.leaves_depth && view.is_none() && !rim && props.is_empty() && self.quality.samples() > 1;
+        let layered = layers.is_some() || leaves_depth;
         let fits = |t: &Targets| (t.size, t.whole, t.has, t.layered) == (size, whole, has, layered);
         if !self.targets.as_ref().is_some_and(fits) {
             // Free the old ones first, so that a change does not need both at once.
@@ -1277,7 +1286,7 @@ impl Renderer {
             room.draw_room_shadows(&mut encoder, pipelines, shadow, props);
         }
         self.draw_lamps(&mut encoder, &lamps, &lamp_casters, room.as_ref().zip(pipelines), props);
-        if let Some(scene_depth) = &targets.scene_depth {
+        if let Some(scene_depth) = targets.scene_depth.as_ref().filter(|_| !leaves_depth) {
             let pipelines = [(None, &self.depth)];
             self.draw_early(
                 &mut encoder,
@@ -1293,7 +1302,15 @@ impl Renderer {
             layers(&mut targets.layer(&mut encoder, Place::Behind, view_proj));
         }
         let things = (props, room.as_ref());
-        self.draw_scene(&mut encoder, targets, scene, view_proj, &crowd.seen, things, layers.is_some());
+        self.draw_scene(
+            &mut encoder,
+            targets,
+            scene,
+            view_proj,
+            &crowd.seen,
+            things,
+            (layers.is_some(), leaves_depth),
+        );
         if let Some(layers) = &mut layers {
             layers(&mut targets.layer(&mut encoder, Place::Front, view_proj));
             targets.end_layers(&mut encoder);
@@ -1315,6 +1332,7 @@ impl Renderer {
         }
         queue.submit([encoder.finish()]);
         self.room = room;
+        self.left_depth = leaves_depth;
         cut
     }
 
@@ -1424,7 +1442,7 @@ impl Renderer {
         view_proj: Mat4,
         avatars: &[Shown],
         (props, room): (&[&Model], Option<&Room>),
-        layered: bool,
+        (layered, leaves_depth): (bool, bool),
     ) {
         let (view, resolve_target, store) = match &targets.multisampled {
             Some(multisampled) if !layered => (multisampled, Some(&targets.color), StoreOp::Discard),
@@ -1434,7 +1452,7 @@ impl Renderer {
         let visible_first = self.visible_first(&scene.style);
         let load = if layered { LoadOp::Load } else { LoadOp::Clear(0.0) };
         let load_color = if layered { LoadOp::Load } else { LoadOp::Clear(wgpu::Color::TRANSPARENT) };
-        let store_depth = if layered { StoreOp::Store } else { StoreOp::Discard };
+        let store_depth = if layered || leaves_depth { StoreOp::Store } else { StoreOp::Discard };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("oxivrm scene"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
