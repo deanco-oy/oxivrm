@@ -33,6 +33,22 @@ struct Vertex {
     weights: [u16; 4],
 }
 
+#[cfg(feature = "webgl")]
+impl Vertex {
+    /// All that says where it is.
+    fn place(&self) -> [u32; 7] {
+        let [x, y, z] = self.position.map(f32::to_bits);
+        let pairs =
+            |[a, b, c, d]: [u16; 4]| [u32::from(a) | u32::from(b) << 16, u32::from(c) | u32::from(d) << 16];
+        let ([j, k], [w, v]) = (pairs(self.joints), pairs(self.weights));
+        [x, y, z, j, k, w, v]
+    }
+
+    fn normals(&self) -> [u32; 3] {
+        [self.normal, self.smooth_normal, self.egg]
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Delta {
@@ -167,6 +183,39 @@ pub(crate) struct Posed {
     pub soften: f32,
 }
 
+/// The vertices before they move.
+enum Vertices {
+    /// For the shader that moves them all.
+    Stored(Data),
+    /// For the passes that move what they draw. Those that need nothing but depth read only the first
+    /// buffer. `morphed` is how many have a place for what morphs do.
+    #[cfg(feature = "webgl")]
+    Drawn { places: wgpu::Buffer, normals: wgpu::Buffer, morphed: u32 },
+}
+
+/// Bytes of a vertex in the two buffers of [`Vertices::Drawn`].
+pub(crate) const PLACE_SIZE: u64 = 28;
+pub(crate) const NORMAL_SIZE: u64 = 12;
+
+struct Piece {
+    indices: Range<u32>,
+    first_vertex: u32,
+}
+
+/// Which vertex the vertex buffers of a pass begin with, once they are set.
+#[derive(Default)]
+pub(crate) struct Bound {
+    places: Option<u32>,
+    others: Option<u32>,
+}
+
+/// What a pipeline reads of each vertex.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Needs {
+    Places,
+    All,
+}
+
 /// What all copies of an avatar share.
 struct Shared {
     _memory: Memory,
@@ -175,13 +224,16 @@ struct Shared {
     joints: Vec<Joint>,
     /// Node, morph index and largest movement of each target that does something.
     targets: Vec<(usize, usize, f32)>,
-    vertices: Data,
+    vertices: Vertices,
     first_delta: Data,
     deltas: Data,
     uvs: wgpu::Buffer,
     second_uvs: Option<wgpu::Buffer>,
     indices: wgpu::Buffer,
     index_format: wgpu::IndexFormat,
+    /// Which indices count from which vertex, if indices of 16 bits can't reach all. Only on WebGL,
+    /// where draws can't add a number to their indices.
+    pieces: Vec<Piece>,
     vertex_count: u32,
     draws: Vec<Draw>,
     /// Simpler meshes for greater distances. Empty if the avatar was not loaded for crowds.
@@ -492,7 +544,118 @@ impl Meshes {
     }
 }
 
+impl Vertices {
+    fn buffers(&self) -> impl Iterator<Item = &wgpu::Buffer> {
+        match self {
+            Self::Stored(data) => [data.buffer(), None],
+            #[cfg(feature = "webgl")]
+            Self::Drawn { places, normals, .. } => [Some(places), Some(normals)],
+        }
+        .into_iter()
+        .flatten()
+    }
+
+    fn bytes(&self) -> u64 {
+        self.buffers().map(wgpu::Buffer::size).sum()
+    }
+}
+
+/// A vertex buffer with a part of each vertex. It is sent bit by bit, because a browser never gives back
+/// the memory for a second copy of everything.
+#[cfg(feature = "webgl")]
+fn split<const N: usize>(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    label: &str,
+    vertices: &[Vertex],
+    part: impl Fn(&Vertex) -> [u32; N],
+) -> wgpu::Buffer {
+    let size = (vertices.len().max(1) * size_of::<[u32; N]>()) as u64;
+    let usage = BufferUsages::VERTEX | BufferUsages::COPY_DST;
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size,
+        usage,
+        mapped_at_creation: false,
+    });
+    let mut parts = Vec::new();
+    let mut place = 0;
+    for some in vertices.chunks(1 << 14) {
+        parts.clear();
+        parts.extend(some.iter().map(&part));
+        queue.write_buffer(&buffer, place, cast_slice(&parts));
+        place += size_of_val(&parts[..]) as u64;
+    }
+    buffer
+}
+
+/// The indices in half the memory, and which of them count from which vertex. `None` if a triangle
+/// reaches too many vertices, or if there would be so many parts that drawing them takes long.
+#[cfg(feature = "webgl")]
+fn in_pieces(indices: &[u32], most: u32) -> Option<(Vec<u16>, Vec<Piece>)> {
+    const PIECES: usize = 64;
+    let mut pieces: Vec<Piece> = Vec::new();
+    let mut last = 0;
+    for (i, triangle) in indices.as_chunks::<3>().0.iter().enumerate() {
+        let (low, high) = (*triangle.iter().min()?, *triangle.iter().max()?);
+        let end = i as u32 * 3 + 3;
+        let is_too_much = high - low >= most || pieces.len() == PIECES;
+        // The largest number means something else in WebGL.
+        match pieces.last_mut() {
+            Some(piece) if last.max(high) - low.min(piece.first_vertex) < most => {
+                piece.indices.end = end;
+                piece.first_vertex = piece.first_vertex.min(low);
+                last = last.max(high);
+            }
+            _ if is_too_much => return None,
+            _ => {
+                pieces.push(Piece { indices: end - 3..end, first_vertex: low });
+                last = high;
+            }
+        }
+    }
+    if let [piece] = &mut pieces[..]
+        && last < most
+    {
+        piece.first_vertex = 0;
+    }
+    let mut short = Vec::with_capacity(indices.len());
+    for Piece { indices: range, first_vertex } in &pieces {
+        let part = &indices[range.start as usize..range.end as usize];
+        short.extend(part.iter().map(|i| (i - first_vertex) as u16));
+    }
+    Some((short, pieces))
+}
+
 impl Builder {
+    /// Gives each vertex with morphs a number from 1, in place of its last weight, which follows from the
+    /// others. The morph ranges then go by these numbers. If there are too many, vertices keep their own
+    /// numbers, and 65535 stands for that. Returns how many places that needs.
+    #[cfg(feature = "webgl")]
+    fn number_morphed(&mut self) -> u32 {
+        let has_any = |range: &[u32]| range[0] < range[1];
+        let count = self.first_delta.windows(2).filter(|range| has_any(range)).count() as u32;
+        let fits = count < u16::MAX.into();
+        let mut kept = vec![0];
+        for (vertex, range) in self.vertices.iter_mut().zip(self.first_delta.windows(2)) {
+            debug_assert_eq!(vertex.weights.iter().map(|w| u32::from(*w)).sum::<u32>(), 65535);
+            vertex.weights[3] = match has_any(range) {
+                false => 0,
+                true if fits => {
+                    // Vertices without morphs have no numbers between.
+                    kept.push(range[1]);
+                    kept.len() as u16 - 1
+                }
+                true => u16::MAX,
+            };
+        }
+        if !fits {
+            return self.vertices.len() as u32;
+        }
+        self.first_delta = kept;
+        count
+    }
+
     /// Bytes of the largest buffer.
     fn largest(&self) -> usize {
         let sizes = [
@@ -1060,9 +1223,8 @@ impl Builder {
     }
 
     /// The indices in half the memory, counted from the base vertex that this gives each
-    /// draw. `None`, with nothing changed, if a single draw reaches too many vertices, or if
-    /// base vertices are needed and not allowed.
-    fn short_indices(&mut self, levels: &[Level], allowed: bool) -> Option<Vec<u16>> {
+    /// draw. `None`, with nothing changed, if a single draw reaches too many vertices.
+    fn short_indices(&mut self, levels: &[Level]) -> Option<Vec<u16>> {
         // Draws in a row share a base if they can, so that they can still be joined.
         let mut runs: Vec<(u32, u32, usize)> = Vec::new();
         let ranges = |i: usize, draw: &Draw| {
@@ -1089,9 +1251,6 @@ impl Builder {
             && *high <= u16::MAX.into()
         {
             *low = 0;
-        }
-        if !allowed && runs.iter().any(|run| run.0 > 0) {
-            return None;
         }
         let bases = runs.iter().flat_map(|(low, _, count)| std::iter::repeat_n(*low, *count));
         let mut short = vec![0; self.indices.len()];
@@ -1667,7 +1826,19 @@ impl Avatar {
         // These are sent before the images are read, so that not everything is in memory at once.
         let vertex_count = built.vertices.len() as u32;
         let data = |kind, contents: &[u8]| loader.posing.filled(device, queue, kind, contents);
-        let vertices = data(Kind::Vertices, cast_slice(&std::mem::take(&mut built.vertices)));
+        let has_buffers = loader.posing.has_buffers();
+        #[cfg(feature = "webgl")]
+        let morphed = if has_buffers { 0 } else { built.number_morphed() };
+        let vertices = std::mem::take(&mut built.vertices);
+        let vertices = match has_buffers {
+            #[cfg(feature = "webgl")]
+            false => Vertices::Drawn {
+                places: split(device, queue, "oxivrm places", &vertices, Vertex::place),
+                normals: split(device, queue, "oxivrm normals", &vertices, Vertex::normals),
+                morphed,
+            },
+            _ => Vertices::Stored(data(Kind::Vertices, cast_slice(&vertices))),
+        };
         let first_delta = data(Kind::Ranges, cast_slice(&std::mem::take(&mut built.first_delta)));
         let deltas = data(Kind::Deltas, cast_slice(&std::mem::take(&mut built.deltas)));
         let uvs = std::mem::take(&mut built.uvs);
@@ -1677,8 +1848,16 @@ impl Avatar {
         let second_uvs =
             has_second.then(|| buffer("oxivrm second uvs", cast_slice(&set(2)), BufferUsages::VERTEX));
         let uvs = buffer("oxivrm uvs", cast_slice(&set(0)), BufferUsages::VERTEX);
-        let short = built.short_indices(&levels, loader.posing.has_buffers());
+        #[allow(unused_mut)]
+        let mut pieces = Vec::new();
+        #[allow(unused_mut)]
+        let mut short = if has_buffers { built.short_indices(&levels) } else { None };
         let indices = std::mem::take(&mut built.indices);
+        #[cfg(feature = "webgl")]
+        if !has_buffers && let Some(found) = in_pieces(&indices, u16::MAX.into()) {
+            pieces = found.1;
+            short = Some(found.0);
+        }
         let (indices, index_format) = match &short {
             Some(short) => (cast_slice(short), wgpu::IndexFormat::Uint16),
             None => (cast_slice(&indices), wgpu::IndexFormat::Uint32),
@@ -1699,8 +1878,8 @@ impl Avatar {
         built.warnings.append(&mut textures.warnings);
         let Builder { draws, nodes, joints, targets, warnings, .. } = built;
         let shared_bytes = vertices.bytes() + first_delta.bytes() + deltas.bytes();
-        let buffers = [&uvs, &indices].into_iter().chain(&second_uvs);
-        let data = [&vertices, &first_delta, &deltas].into_iter().filter_map(Data::buffer);
+        let buffers = [&uvs, &indices].into_iter().chain(&second_uvs).chain(vertices.buffers());
+        let data = [&first_delta, &deltas].into_iter().filter_map(Data::buffer);
         let shared = Shared {
             _memory: loader.keeper.keep(buffers.chain(data).map(Owned::from)),
             nodes,
@@ -1713,6 +1892,7 @@ impl Avatar {
             second_uvs,
             indices,
             index_format,
+            pieces,
             vertex_count,
             draws,
             levels,
@@ -1726,7 +1906,12 @@ impl Avatar {
 
     fn with_meshes(loader: &Loader, shared: Arc<Shared>, materials: Vec<DrawMaterial>) -> Self {
         let (device, posing) = (&loader.device, &loader.posing);
-        let joints = posing.empty(device, Kind::Joints, shared.joints.len() * size_of::<Mat4>());
+        let (stored, count) = match &shared.vertices {
+            Vertices::Stored(data) => (Some(data), shared.vertex_count),
+            #[cfg(feature = "webgl")]
+            Vertices::Drawn { morphed, .. } => (None, *morphed),
+        };
+        let joints = posing.joints(device, shared.joints.len(), count);
         let weights = posing.empty(device, Kind::Weights, shared.targets.len().max(1) * 8);
         let pose_params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("oxivrm pose settings"),
@@ -1734,9 +1919,10 @@ impl Avatar {
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let data = [&shared.vertices, &joints, &shared.first_delta, &shared.deltas, &weights];
-        let mesh = posing.mesh(device, data, &pose_params, shared.vertex_count);
-        let bytes = joints.bytes() + weights.bytes() + mesh.bytes() + pose_params.size();
+        let data = [&shared.first_delta, &shared.deltas, &weights];
+        let mesh = posing.mesh(device, stored, &joints, data, &pose_params, count);
+        let posed = mesh.buffer().map_or(0, wgpu::Buffer::size);
+        let bytes = joints.bytes() + weights.bytes() + posed + pose_params.size();
         let buffers = [joints.buffer(), weights.buffer(), mesh.buffer(), Some(&pose_params)];
         Self {
             _memory: loader.keeper.keep(buffers.into_iter().flatten().map(Owned::from)),
@@ -1803,7 +1989,7 @@ impl Avatar {
         self.bounds = (low - room, high + room);
         self.scale = scale;
         self.body = body(vrm);
-        self.joints.write(queue, cast_slice(&self.joint_data));
+        self.joints.write_joints(queue, &self.joint_data);
 
         let old = std::mem::take(&mut self.weight_data);
         self.weight_data.extend(self.shared.targets.iter().map(|&(node, index, largest)| {
@@ -1817,11 +2003,13 @@ impl Avatar {
             // Fast movements often pause for a moment.
             self.speed = (moved / dt).max(self.speed * (-dt).exp()).min(crowd::SPEED);
         }
-        if old != self.weight_data {
+        let morphs = old != self.weight_data;
+        if morphs {
             self.weights.write(queue, cast_slice(&self.weight_data));
         }
-
-        *self.posed_state.get_mut().unwrap_or_else(PoisonError::into_inner) = Posed::default();
+        if morphs || self.mesh.follows_joints() {
+            *self.posed_state.get_mut().unwrap_or_else(PoisonError::into_inner) = Posed::default();
+        }
 
         let mut outline = 0f32;
         let now = vrm.materials.iter().zip(vrm.expressions.materials());
@@ -1925,6 +2113,58 @@ impl Avatar {
         self.bytes
     }
 
+    /// Prepares a pass for [`Avatar::draw`].
+    pub(crate) fn bind(&self, pass: &mut wgpu::RenderPass) -> Bound {
+        self.mesh.bind(pass);
+        pass.set_index_buffer(self.indices.slice(..), self.index_format);
+        Bound::default()
+    }
+
+    /// `needs` says what the pipeline reads.
+    fn bind_vertices(&self, pass: &mut wgpu::RenderPass, bound: &mut Bound, needs: Needs, first: u32) {
+        let place = u64::from(first);
+        if bound.places != Some(first) {
+            bound.places = Some(first);
+            #[cfg(feature = "webgl")]
+            if let Vertices::Drawn { places, .. } = &self.shared.vertices {
+                pass.set_vertex_buffer(0, places.slice(place * PLACE_SIZE..));
+            }
+        }
+        if needs == Needs::All && bound.others != Some(first) {
+            bound.others = Some(first);
+            pass.set_vertex_buffer(1, self.uvs.slice(place * 8..));
+            // Without a second set nothing reads this, but the pipelines expect a buffer.
+            pass.set_vertex_buffer(2, self.second_uvs.as_ref().unwrap_or(&self.uvs).slice(place * 8..));
+            #[cfg(feature = "webgl")]
+            if let Vertices::Drawn { normals, .. } = &self.shared.vertices {
+                pass.set_vertex_buffer(3, normals.slice(place * NORMAL_SIZE..));
+            }
+        }
+    }
+
+    pub(crate) fn draw(
+        &self,
+        pass: &mut wgpu::RenderPass,
+        bound: &mut Bound,
+        needs: Needs,
+        part: &Triangles,
+    ) {
+        if self.shared.pieces.is_empty() {
+            self.bind_vertices(pass, bound, needs, 0);
+            return pass.draw_indexed(part.indices.clone(), part.base_vertex, 0..1);
+        }
+        let after = self.shared.pieces.partition_point(|piece| piece.indices.end <= part.indices.start);
+        for Piece { indices, first_vertex } in &self.shared.pieces[after..] {
+            if indices.start >= part.indices.end {
+                break;
+            }
+            self.bind_vertices(pass, bound, needs, *first_vertex);
+            let indices = indices.start.max(part.indices.start)..indices.end.min(part.indices.end);
+            // The number of the instance tells the shader which vertex is the first.
+            pass.draw_indexed(indices, 0, *first_vertex..first_vertex + 1);
+        }
+    }
+
     /// How many vertices a mesh level has. Level 0 is the avatar as it is.
     pub(crate) fn vertices(&self, level: usize) -> u32 {
         self.level(level).map_or(self.shared.vertex_count, |l| l.vertices)
@@ -2025,6 +2265,54 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "webgl")]
+    #[test]
+    fn indices_come_in_pieces_that_16_bits_can_reach() {
+        let pieces = |indices: &[u32]| {
+            let (short, pieces) = in_pieces(indices, 100)?;
+            for Piece { indices: range, first_vertex } in &pieces {
+                for i in range.start as usize..range.end as usize {
+                    assert_eq!(short[i] as u32 + first_vertex, indices[i]);
+                    assert!(short[i] < 100);
+                }
+            }
+            Some(pieces.iter().map(|p| (p.indices.clone(), p.first_vertex)).collect::<Vec<_>>())
+        };
+        assert_eq!(pieces(&[5, 6, 7, 99, 9, 8]), Some(vec![(0..6, 0)]));
+        assert_eq!(pieces(&[5, 6, 7, 100, 9, 8]), Some(vec![(0..6, 5)]));
+        assert_eq!(
+            pieces(&[50, 60, 70, 160, 90, 80, 0, 1, 2]),
+            Some(vec![(0..3, 50), (3..6, 80), (6..9, 0)])
+        );
+        assert_eq!(pieces(&[0, 1, 100]), None);
+        // Too many parts would take longer than larger indices.
+        let far_apart: Vec<u32> =
+            (0..100).flat_map(|i| [i % 2 * 1000, i % 2 * 1000 + 1, 2 + i % 2 * 1000]).collect();
+        assert_eq!(pieces(&far_apart), None);
+    }
+
+    #[cfg(feature = "webgl")]
+    #[test]
+    fn vertices_with_morphs_get_numbers() {
+        let vertex = Vertex { weights: [65535, 0, 0, 0], ..Vertex::zeroed() };
+        let mut built =
+            Builder { vertices: vec![vertex; 5], first_delta: vec![0, 0, 3, 3, 3, 4], ..Default::default() };
+        assert_eq!(built.number_morphed(), 2);
+        assert_eq!(built.vertices.iter().map(|v| v.weights[3]).collect::<Vec<_>>(), [0, 1, 0, 0, 2]);
+        assert_eq!(built.first_delta, [0, 3, 4]);
+        // Too many for 16 bits.
+        let count = 65535;
+        let mut built = Builder {
+            vertices: vec![vertex; count],
+            first_delta: (0..=count as u32).collect(),
+            ..Default::default()
+        };
+        assert_eq!(built.number_morphed(), count as u32);
+        assert!(
+            built.vertices.iter().all(|v| v.weights[3] == u16::MAX) && built.first_delta.len() == count + 1
+        );
+    }
+
     fn short(draws: &[&[u32]]) -> Option<(Vec<u16>, Vec<i32>)> {
         let mut built = Builder::default();
         for indices in draws {
@@ -2041,7 +2329,7 @@ mod tests {
             });
         }
         let old = built.indices.clone();
-        let short = built.short_indices(&[], true)?;
+        let short = built.short_indices(&[])?;
         for draw in &built.draws {
             for i in draw.indices.start as usize..draw.indices.end as usize {
                 assert_eq!(i64::from(short[i]) + i64::from(draw.base_vertex), i64::from(old[i]));
@@ -2077,7 +2365,7 @@ mod tests {
             ..Builder::default()
         };
         let level = Level { error: 0.1, vertices: 0, indices: vec![6..9, 9..12], own: vec![0..0; 2] };
-        let short = built.short_indices(&[level], true).unwrap();
+        let short = built.short_indices(&[level]).unwrap();
         assert_eq!(built.draws[1].base_vertex, 79000);
         assert_eq!(short, [0, 1, 2, 1000, 1001, 1002, 0, 1, 1, 0, 1001, 1002]);
     }

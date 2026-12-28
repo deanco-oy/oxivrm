@@ -1,31 +1,78 @@
-// The other half of avatar.wgsl for WebGL 2: vertices that pose_webgl.wgsl has moved.
-@group(2) @binding(0) var posed: texture_2d_array<u32>;
+// The other half of avatar.wgsl for WebGL 2. Shaders can't write into buffers there, so every pass moves
+// the vertices that it draws, instead of a step before them. That also needs less of the graphics card's
+// memory and power than moved vertices in a texture, although each vertex is moved several times.
+@group(2) @binding(0) var moves: texture_2d_array<u32>; // see textures.rs
 @group(2) @binding(1) var nearest_s: sampler;
+@group(2) @binding(2) var<uniform> params: Params;
+
+struct Params { count: u32, soften: f32, first_row: u32, unused: u32 };
 
 struct VertexIn {
   @builtin(vertex_index) index: u32,
+  @builtin(instance_index) base: u32,
+  @location(0) position: vec3f,
+  @location(1) normal: u32,
+  @location(2) smooth_normal: u32,
   @location(3) uv: vec2f,
   @location(4) second_uv: vec2f,
+  @location(5) joints: vec4u,
+  // The first three. The last says which morphs it has.
+  @location(6) weights: vec4u,
+  @location(7) egg: u32,
 };
 
-fn read(index: u32, layer: u32) -> vec4u {
-  return textureLoad(posed, vec2u(index & 2047u, index >> 11u), layer, 0); // as in textures.rs
+// The upper three rows, because the last is always the same.
+fn joint_at(i: u32) -> mat3x4f {
+  let at = vec2u((i * 4u) & 2047u, i >> 9u); // as in textures.rs
+  return mat3x4f(
+    bitcast<vec4f>(textureLoad(moves, at, 0, 0)), bitcast<vec4f>(textureLoad(moves, at + vec2u(1u, 0u), 0, 0)),
+    bitcast<vec4f>(textureLoad(moves, at + vec2u(2u, 0u), 0, 0)));
+}
+
+fn rows_of(joints: vec4u, weights: vec4u) -> mat3x4f {
+  // Together they are always 65535.
+  let w = vec4f(vec4u(weights.xyz, 65535u - weights.x - weights.y - weights.z)) / 65535.0;
+  return joint_at(joints.x) * w.x + joint_at(joints.y) * w.y + joint_at(joints.z) * w.z + joint_at(joints.w) * w.w;
+}
+
+// How far morphs move the position (0) or the normal (1).
+fn morphed(weights: vec4u, index: u32, layer: u32) -> vec3f {
+  if (weights.w == 0u) { return vec3f(0.0); }
+  // More than fit into 16 bits have a place for each vertex.
+  let i = select(weights.w - 1u, index, weights.w == 65535u);
+  return bitcast<vec3f>(textureLoad(moves, vec2u(i & 2047u, params.first_row + (i >> 11u)), layer, 0).xyz);
 }
 
 fn vertex(in: VertexIn) -> Vertex {
-  let place = read(in.index, 0u);
-  return Vertex(bitcast<vec3f>(place.xyz), place.w, read(in.index, 1u).x, vec4f(in.uv, in.second_uv));
+  let m = rows_of(in.joints, in.weights);
+  let index = in.index + in.base;
+  let position = vec4f(in.position + morphed(in.weights, index, 0u), 1.0) * m;
+  let change = morphed(in.weights, index, 1u);
+  let normals = turned(
+    transpose(mat3x3f(m[0].xyz, m[1].xyz, m[2].xyz)), unpack_normal(in.normal) + change,
+    unpack_smooth_normal(in.smooth_normal) + change, unpack_smooth_normal(in.egg), f32(in.egg >> 24u) / 255.0 * params.soften);
+  return Vertex(position, normals.x, normals.y | (in.smooth_normal & 0xff000000u), vec4f(in.uv, in.second_uv));
 }
 
 @vertex fn surface_vertex(in: VertexIn) -> VertexOut { return surface_of(vertex(in)); }
 @vertex fn shadow_vertex(in: VertexIn) -> VertexOut { return shadow_of(vertex(in)); }
 @vertex fn outline_vertex(in: VertexIn) -> VertexOut { return outline_of(vertex(in)); }
-@vertex fn surface_depth(@builtin(vertex_index) index: u32) -> @builtin(position) @invariant vec4f {
-  return on_screen(bitcast<vec3f>(read(index, 0u).xyz));
+
+// All that says where a vertex is.
+struct PlaceIn {
+  @builtin(vertex_index) index: u32,
+  @builtin(instance_index) base: u32,
+  @location(0) position: vec3f,
+  @location(5) joints: vec4u,
+  @location(6) weights: vec4u,
+};
+
+fn position_of(in: PlaceIn) -> vec3f {
+  return vec4f(in.position + morphed(in.weights, in.index + in.base, 0u), 1.0) * rows_of(in.joints, in.weights);
 }
-@vertex fn shadow_depth(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
-  return on_map(bitcast<vec3f>(read(index, 0u).xyz));
-}
+
+@vertex fn surface_depth(in: PlaceIn) -> @builtin(position) @invariant vec4f { return on_screen(position_of(in)); }
+@vertex fn shadow_depth(in: PlaceIn) -> @builtin(position) vec4f { return on_map(position_of(in)); }
 
 // There is no texture left for the shadows of the room.
 fn room_shadow_at(world: vec3f, normal: vec3f) -> f32 { return 1.0; }

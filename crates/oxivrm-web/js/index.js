@@ -214,19 +214,20 @@ function leave(share) {
 const lean = new WeakMap();
 
 /**
- * wgpu sets each texture of a material again for every mesh, with its sampler and its levels, though most
- * are the same as before. Each call costs time in the page and in the browser. This leaves out those that
+ * wgpu sets each texture and buffer of a material again for every mesh, with samplers and levels, though
+ * most are the same as before. Each call costs time in the page and in the browser. This leaves out those that
  * change nothing, but only between `start` and `stop`: others may use the context the rest of the time.
  */
 function withoutRepeats(gl) {
   if (lean.has(gl)) return lean.get(gl);
-  const { activeTexture, bindTexture, bindSampler, texParameteri } = gl;
+  const { activeTexture, bindTexture, bindSampler, bindBufferRange, texParameteri } = gl;
   let isOn = false;
   // The unit that wgpu has chosen, and the one that the browser knows of. Most are chosen for nothing.
   let unit;
   let chosen;
   const textures = new Map();
   const samplers = new Map();
+  const uniforms = new Map();
   const settings = new Map();
   const switches = new Map();
   const choose = () => {
@@ -251,6 +252,13 @@ function withoutRepeats(gl) {
   };
   gl.bindSampler = (at, sampler = null) => {
     if (!isOn || !isKnown(samplers, at, sampler)) bindSampler.call(gl, at, sampler);
+  };
+  gl.bindBufferRange = (target, at, buffer, start, size) => {
+    const old = uniforms.get(at);
+    // wgpu uses it only for uniforms, and chooses a buffer anew before it writes into one.
+    if (isOn && old && old[0] === buffer && old[1] === start && old[2] === size) return;
+    if (isOn) uniforms.set(at, [buffer, start, size]);
+    bindBufferRange.call(gl, target, at, buffer, start, size);
   };
   gl.texParameteri = (target, name, value) => {
     const texture = isOn && textures.get(place(target));
@@ -281,7 +289,7 @@ function withoutRepeats(gl) {
     start() {
       isOn = true;
       unit = chosen = undefined;
-      for (const values of [textures, samplers, settings, switches]) values.clear();
+      for (const values of [textures, samplers, uniforms, settings, switches]) values.clear();
     },
     stop() {
       choose();

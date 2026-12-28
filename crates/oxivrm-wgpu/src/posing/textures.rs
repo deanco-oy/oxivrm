@@ -1,20 +1,27 @@
 //! For WebGL 2: numbers in textures instead of buffers.
+//!
+//! One texture of each avatar has all that moves its vertices, because shaders have a place for only one
+//! more. It begins with the joints, three pixels for each and one unused. The rows after them say what
+//! morphs do, one pixel for each vertex that has any: how far its position moves in the first layer, and
+//! its normal in the second.
 
 use wgpu::{BindGroupLayout, BindingType, ShaderStages, TextureFormat, TextureUsages, TextureView};
 
-use super::{Kind, shader};
+use super::{Data, Kind};
 use crate::renderer::{group, layout};
 
 /// Pixels in a row. The shaders for moved vertices know this number, others ask the texture.
 /// Every device with WebGL 2 allows it.
 const WIDTH: u32 = 2048;
-const MOVED: TextureFormat = TextureFormat::Rgba32Uint;
+const MOVES: TextureFormat = TextureFormat::Rgba32Uint;
+/// Pixels.
+const JOINT: u32 = 4;
 
 /// The most bytes that one table can have.
 pub(super) fn most(limits: &wgpu::Limits) -> u64 {
     let side = limits.max_texture_dimension_2d as u64;
-    // For 4 bytes per pixel, and for vertices, which need 40 bytes before and a pixel after.
-    4 * side * side.min(10 * WIDTH as u64)
+    // For 4 bytes per pixel, and for 40 bytes per vertex, of which each may need a pixel for its morphs.
+    4 * side * side.min(9 * WIDTH as u64)
 }
 
 /// Numbers in rows of pixels.
@@ -28,22 +35,41 @@ pub(crate) struct Table {
 impl Table {
     pub fn new(device: &wgpu::Device, kind: Kind, size: usize) -> Self {
         let (format, pixel) = match kind {
-            Kind::Vertices => (TextureFormat::Rg32Uint, 8),
-            Kind::Joints => (TextureFormat::Rgba32Float, 16),
+            // These are in vertex buffers and in the texture of `for_moves`.
+            Kind::Vertices | Kind::Joints => unreachable!(),
             Kind::Ranges | Kind::Deltas => (TextureFormat::R32Uint, 4),
             Kind::Weights => (TextureFormat::Rg32Float, 8),
         };
         let pixels = (size as u32).div_ceil(pixel).max(1);
         let side = device.limits().max_texture_dimension_2d;
         let width = if pixels.div_ceil(WIDTH) > side { side } else { WIDTH.min(pixels) };
+        let usage = TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST;
+        Self::with(device, kind.label(), (width, pixels.div_ceil(width), 1), (format, pixel), usage)
+    }
+
+    /// For the joints, and for what morphs do.
+    pub fn for_moves(device: &wgpu::Device, joints: usize, morphed: u32) -> Self {
+        let height = rows(joints as u32 * JOINT) + morphed.div_ceil(WIDTH);
+        let usage =
+            TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST | TextureUsages::RENDER_ATTACHMENT;
+        Self::with(device, "oxivrm joints and morphs", (WIDTH, height, 2), (MOVES, 16), usage)
+    }
+
+    fn with(
+        device: &wgpu::Device,
+        label: &str,
+        (width, height, layers): (u32, u32, u32),
+        (format, pixel): (TextureFormat, u32),
+        usage: TextureUsages,
+    ) -> Self {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some(kind.label()),
-            size: wgpu::Extent3d { width, height: pixels.div_ceil(width), depth_or_array_layers: 1 },
+            label: Some(label),
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: layers },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format,
-            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            usage,
             view_formats: &[],
             #[cfg(not(oxivrm_wgpu30))]
             texture_binding_view_dimension: None,
@@ -81,33 +107,34 @@ impl Table {
     }
 
     pub fn bytes(&self) -> u64 {
-        self.texture.width() as u64 * self.texture.height() as u64 * self.pixel as u64
+        let size = self.texture.size();
+        size.width as u64 * size.height as u64 * size.depth_or_array_layers as u64 * self.pixel as u64
     }
 }
 
-/// Moved vertices, one per pixel: the place and the normal in the first layer, the rest in the
-/// second.
+fn rows(pixels: u32) -> u32 {
+    pixels.div_ceil(WIDTH).max(1)
+}
+
+/// What the passes that draw an avatar need for moving its vertices.
 pub(super) struct Moved {
+    /// Of the texture that `for_moves` made.
     layers: [TextureView; 2],
     pub group: wgpu::BindGroup,
-    pub bytes: u64,
+    /// How many vertices have a pixel for their morphs, and where these begin.
+    pub morphed: u32,
+    pub first_row: u32,
 }
 
 impl Moved {
-    pub fn new(device: &wgpu::Device, pipeline: &Pipeline, count: u32) -> Self {
-        let height = count.div_ceil(WIDTH).max(1);
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("oxivrm posed vertices"),
-            size: wgpu::Extent3d { width: WIDTH, height, depth_or_array_layers: 2 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: MOVED,
-            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-            #[cfg(not(oxivrm_wgpu30))]
-            texture_binding_view_dimension: None,
-        });
+    pub fn new(
+        device: &wgpu::Device,
+        pipeline: &Pipeline,
+        joints: &Data,
+        params: &wgpu::Buffer,
+        morphed: u32,
+    ) -> Self {
+        let Data::Texture(Table { texture, view, .. }) = joints else { unreachable!() };
         let layers = [0, 1].map(|base_array_layer| {
             texture.create_view(&wgpu::TextureViewDescriptor {
                 dimension: Some(wgpu::TextureViewDimension::D2),
@@ -116,19 +143,13 @@ impl Moved {
                 ..Default::default()
             })
         });
-        let both = texture.create_view(&Default::default());
-        Self {
-            layers,
-            group: group(
-                device,
-                &pipeline.drawn,
-                &[
-                    wgpu::BindingResource::TextureView(&both),
-                    wgpu::BindingResource::Sampler(&pipeline.nearest),
-                ],
-            ),
-            bytes: WIDTH as u64 * height as u64 * 32,
-        }
+        let resources = [
+            wgpu::BindingResource::TextureView(view),
+            wgpu::BindingResource::Sampler(&pipeline.nearest),
+            params.as_entire_binding(),
+        ];
+        let first_row = texture.height() - morphed.div_ceil(WIDTH);
+        Self { layers, group: group(device, &pipeline.drawn, &resources), morphed, first_row }
     }
 
     pub fn run(
@@ -136,35 +157,34 @@ impl Moved {
         encoder: &mut wgpu::CommandEncoder,
         pipeline: &wgpu::RenderPipeline,
         data: &wgpu::BindGroup,
-        count: u32,
     ) {
+        if self.morphed == 0 {
+            return;
+        }
         let attachments = self.layers.each_ref().map(|view| {
             Some(wgpu::RenderPassColorAttachment {
                 view,
                 depth_slice: None,
                 resolve_target: None,
-                // Everything that is drawn later gets overwritten.
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
-                },
+                // The joints must stay.
+                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
             })
         });
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("oxivrm pose"),
+            label: Some("oxivrm morphs"),
             color_attachments: &attachments,
             ..Default::default()
         });
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, data, &[]);
-        pass.set_scissor_rect(0, 0, WIDTH, count.div_ceil(WIDTH));
+        pass.set_scissor_rect(0, self.first_row, WIDTH, self.morphed.div_ceil(WIDTH));
         pass.draw(0..3, 0..1);
     }
 }
 
 #[derive(Clone)]
 pub(super) struct Pipeline {
-    pub pose: wgpu::RenderPipeline,
+    pub morph: wgpu::RenderPipeline,
     /// For drawing with the result.
     pub drawn: BindGroupLayout,
     nearest: wgpu::Sampler,
@@ -184,22 +204,20 @@ pub(super) fn pipeline(device: &wgpu::Device) -> (BindGroupLayout, Pipeline) {
         has_dynamic_offset: false,
         min_binding_size: None,
     };
-    let data = layout(device, ShaderStages::FRAGMENT, &[whole, float, whole, whole, float, uniform]);
-    let moved = texture(wgpu::TextureSampleType::Uint, wgpu::TextureViewDimension::D2Array);
+    let data = layout(device, ShaderStages::FRAGMENT, &[whole, whole, float, uniform]);
+    let moves = texture(wgpu::TextureSampleType::Uint, wgpu::TextureViewDimension::D2Array);
     let nearest = BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering);
-    let drawn = layout(device, ShaderStages::VERTEX_FRAGMENT, &[moved, nearest]);
-    let shader = shader(
-        device,
-        "pose.wgsl",
-        include_str!("../shaders/pose.wgsl"),
-        include_str!("../shaders/pose_webgl.wgsl"),
-    );
+    let drawn = layout(device, ShaderStages::VERTEX_FRAGMENT, &[moves, nearest, uniform]);
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("pose_webgl.wgsl"),
+        source: wgpu::ShaderSource::Wgsl(super::WEBGL_MORPHS.into()),
+    });
     let target =
-        Some(wgpu::ColorTargetState { format: MOVED, blend: None, write_mask: wgpu::ColorWrites::ALL });
-    let pose = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("oxivrm pose"),
+        Some(wgpu::ColorTargetState { format: MOVES, blend: None, write_mask: wgpu::ColorWrites::ALL });
+    let morph = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("oxivrm morphs"),
         layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("oxivrm pose"),
+            label: Some("oxivrm morphs"),
             bind_group_layouts: &[Some(&data)],
             immediate_size: 0,
         })),
@@ -214,12 +232,12 @@ pub(super) fn pipeline(device: &wgpu::Device) -> (BindGroupLayout, Pipeline) {
         multisample: Default::default(),
         fragment: Some(wgpu::FragmentState {
             module: &shader,
-            entry_point: Some("pose_pixel"),
+            entry_point: Some("morph_pixel"),
             compilation_options: Default::default(),
             targets: &[target.clone(), target],
         }),
         multiview_mask: None,
         cache: None,
     });
-    (data, Pipeline { pose, drawn, nearest: device.create_sampler(&Default::default()) })
+    (data, Pipeline { morph, drawn, nearest: device.create_sampler(&Default::default()) })
 }

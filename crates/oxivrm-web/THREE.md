@@ -83,6 +83,8 @@ Avatars look like with other viewers for three.js: without a rim light, film col
 - A page uses either WebGPU or WebGL for all of oxivrm. The first call decides, so call `createAvatars` before `loadMotion`.
 - When the browser takes the graphics card away, avatars come back together with a `WebGLRenderer`. A `WebGPURenderer` does
   not recover by itself. Make a new one, and new avatars for it.
+- Freeing everything in the first milliseconds after `load` began can rarely leave the WebGL error INVALID_VALUE, probably
+  because a program was still compiling. The picture stays right.
 
 ## Versions of three.js
 

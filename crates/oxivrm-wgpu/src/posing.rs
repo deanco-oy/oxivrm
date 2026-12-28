@@ -1,13 +1,17 @@
-//! Moves the vertices of avatars once per frame. Every pass that draws an avatar reads the result.
+//! Moves the vertices of avatars.
 //!
-//! Compute shaders do this with buffers. WebGL 2 has neither, so there the same numbers are in
-//! textures, and a fragment shader writes the result into another texture.
+//! A compute shader does this once per frame, and every pass that draws an avatar reads the result.
+//! WebGL 2 has neither compute shaders nor buffers that they could write. There every pass moves the
+//! vertices that it draws, with bones from a texture. Only morphs have a step of their own: a fragment
+//! shader writes how far they move each vertex into the same texture, and only after they changed.
 
 #[cfg(feature = "webgl")]
 mod textures;
 
 use std::{borrow::Cow, sync::Arc};
 
+use bytemuck::cast_slice;
+use glam::Mat4;
 use wgpu::{BindGroupLayout, BindingResource, BufferUsages, ShaderStages, util::DeviceExt};
 
 use crate::{
@@ -17,6 +21,24 @@ use crate::{
 
 /// Bytes per vertex in a buffer of moved vertices.
 pub(crate) const POSED_SIZE: u64 = 20;
+
+/// The shader that moves all vertices.
+const POSE: &str = concat!(
+    include_str!("shaders/pose.wgsl"),
+    "\n",
+    include_str!("shaders/normals.wgsl"),
+    "\n",
+    include_str!("shaders/morphs.wgsl"),
+);
+
+/// The one that finds out what morphs do, for WebGL.
+#[cfg(feature = "webgl")]
+const WEBGL_MORPHS: &str =
+    concat!(include_str!("shaders/pose_webgl.wgsl"), "\n", include_str!("shaders/morphs.wgsl"));
+
+/// What takes the place of the marked parts of avatar.wgsl on WebGL.
+pub(crate) const WEBGL_AVATAR: &str =
+    concat!(include_str!("shaders/normals.wgsl"), "\n", include_str!("shaders/avatar_webgl.wgsl"));
 
 /// Whether this device can only read numbers from textures.
 pub(crate) fn needs_textures(device: &wgpu::Device) -> bool {
@@ -103,6 +125,19 @@ impl Data {
         }
     }
 
+    /// Sends the matrices of all joints.
+    pub fn write_joints(&self, queue: &wgpu::Queue, joints: &[Mat4]) {
+        match self {
+            Self::Buffer(_) => self.write(queue, cast_slice(joints)),
+            #[cfg(feature = "webgl")]
+            Self::Texture(_) => {
+                // Rows, because the last one is always the same, and shaders then leave it out.
+                let rows: Vec<Mat4> = joints.iter().map(Mat4::transpose).collect();
+                self.write(queue, cast_slice(&rows));
+            }
+        }
+    }
+
     /// `None` on WebGL.
     pub fn buffer(&self) -> Option<&wgpu::Buffer> {
         match self {
@@ -122,7 +157,7 @@ impl Data {
     }
 }
 
-/// The moved vertices of one avatar.
+/// What moves the vertices of one avatar, and maybe the result.
 pub(crate) struct Mesh {
     group: wgpu::BindGroup,
     result: Moved,
@@ -130,8 +165,9 @@ pub(crate) struct Mesh {
 
 enum Moved {
     Buffer(wgpu::Buffer),
+    /// Nothing is stored except what morphs do.
     #[cfg(feature = "webgl")]
-    Texture(textures::Moved),
+    Later(textures::Moved),
 }
 
 impl Mesh {
@@ -139,7 +175,7 @@ impl Mesh {
         match &self.result {
             Moved::Buffer(buffer) => pass.set_vertex_buffer(0, buffer.slice(..)),
             #[cfg(feature = "webgl")]
-            Moved::Texture(moved) => pass.set_bind_group(2, &moved.group, &[]),
+            Moved::Later(moved) => pass.set_bind_group(2, &moved.group, &[]),
         }
     }
 
@@ -148,16 +184,22 @@ impl Mesh {
         match &self.result {
             Moved::Buffer(buffer) => Some(buffer),
             #[cfg(feature = "webgl")]
-            Moved::Texture(_) => None,
+            Moved::Later(_) => None,
         }
     }
 
-    /// Bytes of GPU memory.
-    pub fn bytes(&self) -> u64 {
+    /// Whether the result depends on the joints.
+    pub fn follows_joints(&self) -> bool {
+        self.buffer().is_some()
+    }
+
+    /// The settings for the shaders. `count` is the number of vertices to move, and `soften` how much
+    /// to calm the shading on faces.
+    pub fn settings(&self, count: u32, soften: f32) -> [u32; 4] {
         match &self.result {
-            Moved::Buffer(buffer) => buffer.size(),
+            Moved::Buffer(_) => [count, soften.to_bits(), 0, 0],
             #[cfg(feature = "webgl")]
-            Moved::Texture(moved) => moved.bytes,
+            Moved::Later(moved) => [moved.morphed, soften.to_bits(), moved.first_row, 0],
         }
     }
 }
@@ -188,7 +230,10 @@ impl Posing {
         let (read, uniform) = (storage(true), buffer(wgpu::BufferBindingType::Uniform));
         let types = [read, read, read, read, read, uniform, storage(false)];
         let layout = layout(device, ShaderStages::COMPUTE, &types);
-        let shader = device.create_shader_module(wgpu::include_wgsl!("shaders/pose.wgsl"));
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("pose.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(POSE.into()),
+        });
         let whole = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("oxivrm pose"),
             bind_group_layouts: &[Some(&layout)],
@@ -228,7 +273,7 @@ impl Posing {
         }
     }
 
-    /// For the pipelines that draw avatars, if they read moved vertices from a texture.
+    /// For the pipelines that draw avatars, if they move the vertices.
     pub fn drawn(&self) -> Option<&BindGroupLayout> {
         match &self.way {
             Way::Buffers(_) => None,
@@ -239,7 +284,7 @@ impl Posing {
 
     /// How many bindings avatars share. The last is the shadow map of the room, for those who are
     /// not near the closest avatars. WebGL 2 allows 16 textures for everything together, and
-    /// moved vertices need its place.
+    /// what moves the vertices needs its place.
     pub fn frame_bindings(&self) -> usize {
         if self.drawn().is_some() { 9 } else { 10 }
     }
@@ -284,9 +329,29 @@ impl Posing {
         data
     }
 
-    /// `data` has the vertices, joints, morph ranges, morphs and morph weights.
-    pub fn mesh(&self, device: &wgpu::Device, data: [&Data; 5], params: &wgpu::Buffer, count: u32) -> Mesh {
-        let mut resources: Vec<_> = data.iter().map(|d| d.binding()).collect();
+    /// Room for the matrices of joints, and on WebGL for what morphs do to so many vertices.
+    #[cfg_attr(not(feature = "webgl"), allow(unused_variables))]
+    pub fn joints(&self, device: &wgpu::Device, count: usize, morphed: u32) -> Data {
+        match &self.way {
+            Way::Buffers(_) => self.empty(device, Kind::Joints, count * size_of::<Mat4>()),
+            #[cfg(feature = "webgl")]
+            Way::Textures(_) => Data::Texture(textures::Table::for_moves(device, count, morphed)),
+        }
+    }
+
+    /// `vertices` are `None` on WebGL, where they are in vertex buffers. `data` has the morph ranges,
+    /// morphs and morph weights. `count` is the number of vertices, or on WebGL of those with morphs.
+    pub fn mesh(
+        &self,
+        device: &wgpu::Device,
+        vertices: Option<&Data>,
+        joints: &Data,
+        data: [&Data; 3],
+        params: &wgpu::Buffer,
+        count: u32,
+    ) -> Mesh {
+        let first = vertices.into_iter().chain(vertices.map(|_| joints));
+        let mut resources: Vec<_> = first.chain(data).map(|d| d.binding()).collect();
         resources.push(params.as_entire_binding());
         let result = match &self.way {
             Way::Buffers(_) => Moved::Buffer(device.create_buffer(&wgpu::BufferDescriptor {
@@ -296,7 +361,9 @@ impl Posing {
                 mapped_at_creation: false,
             })),
             #[cfg(feature = "webgl")]
-            Way::Textures(pipeline) => Moved::Texture(textures::Moved::new(device, pipeline, count)),
+            Way::Textures(pipeline) => {
+                Moved::Later(textures::Moved::new(device, pipeline, joints, params, count))
+            }
         };
         #[allow(irrefutable_let_patterns)]
         if let Moved::Buffer(buffer) = &result {
@@ -305,7 +372,8 @@ impl Posing {
         Mesh { group: group(device, &self.layout, &resources), result }
     }
 
-    /// Moves the first vertices of each mesh, as many as the number says.
+    /// Moves the first vertices of each mesh, as many as the number says. On WebGL, only finds out what
+    /// morphs do, and to all vertices.
     pub fn run(&self, encoder: &mut wgpu::CommandEncoder, meshes: &[(&Mesh, u32)]) {
         const MOST: u32 = 65535;
         if meshes.is_empty() {
@@ -323,9 +391,9 @@ impl Posing {
             }
             #[cfg(feature = "webgl")]
             Way::Textures(pipeline) => {
-                for (mesh, count) in meshes {
-                    if let Moved::Texture(moved) = &mesh.result {
-                        moved.run(encoder, &pipeline.pose, &mesh.group, *count);
+                for (mesh, _) in meshes {
+                    if let Moved::Later(moved) = &mesh.result {
+                        moved.run(encoder, &pipeline.morph, &mesh.group);
                     }
                 }
             }
@@ -376,8 +444,7 @@ mod tests {
     #[test]
     fn shaders_work_with_the_line_ends_of_windows() {
         let shaders = [
-            (include_str!("shaders/avatar.wgsl"), include_str!("shaders/avatar_webgl.wgsl")),
-            (include_str!("shaders/pose.wgsl"), include_str!("shaders/pose_webgl.wgsl")),
+            (include_str!("shaders/avatar.wgsl"), WEBGL_AVATAR),
             (include_str!("shaders/prop.wgsl"), include_str!("shaders/prop_webgl.wgsl")),
         ];
         for (source, other) in shaders {

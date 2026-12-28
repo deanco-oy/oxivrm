@@ -25,7 +25,7 @@ pub use self::objects::ApartObjects;
 use self::objects::Objects;
 use crate::{
     Avatar, Background, Camera, Compression, Light, Lighting, Model, Quality, Scene, Surroundings,
-    avatar::{DrawMaterial, Posed, Traits},
+    avatar::{DrawMaterial, NORMAL_SIZE, Needs, PLACE_SIZE, Posed, Traits},
     crowd::{Crowd, Shown, coarser},
     images::ImagePipelines,
     lazy::Lazy,
@@ -174,14 +174,6 @@ impl FrameUniform {
             surroundings: Vec4::ZERO,
         }
     }
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct PoseParams {
-    count: u32,
-    soften: f32,
-    unused: [u32; 2],
 }
 
 /// Textures that depend on the size of the picture.
@@ -379,8 +371,8 @@ struct AvatarPipelines {
     shader: wgpu::ShaderModule,
     /// For all that need materials, and for those that draw only depth.
     layouts: [wgpu::PipelineLayout; 2],
-    /// Whether shaders read moved vertices from a texture.
-    from_texture: bool,
+    /// Whether they move the vertices too.
+    moves: bool,
     color: TextureFormat,
 }
 
@@ -449,12 +441,21 @@ impl AvatarPipelines {
             let step_mode = wgpu::VertexStepMode::Vertex;
             Some(wgpu::VertexBufferLayout { array_stride, step_mode, attributes })
         };
-        let from_buffer = |attributes| match self.from_texture {
-            false => vertex_buffer(POSED_SIZE, attributes),
-            true => None,
+        // Not moved yet, with the joints and weights, and the other half of these vertices.
+        let place = wgpu::vertex_attr_array![0 => Float32x3, 5 => Uint16x4, 6 => Uint16x4];
+        let normals = wgpu::vertex_attr_array![1 => Uint32, 2 => Uint32, 7 => Uint32];
+        let uvs = [vertex_buffer(8, &uvs), vertex_buffer(8, &second_uvs)];
+        let vertex_buffers = match self.moves {
+            false => vec![vertex_buffer(POSED_SIZE, &posed), uvs[0].clone(), uvs[1].clone()],
+            true => {
+                let normals = vertex_buffer(NORMAL_SIZE, &normals);
+                vec![vertex_buffer(PLACE_SIZE, &place), uvs[0].clone(), uvs[1].clone(), normals]
+            }
         };
-        let vertex_buffers = [from_buffer(&posed[..]), vertex_buffer(8, &uvs), vertex_buffer(8, &second_uvs)];
-        let position_buffer = [from_buffer(&position[..])];
+        let position_buffer = match self.moves {
+            false => [vertex_buffer(POSED_SIZE, &position)],
+            true => [vertex_buffer(PLACE_SIZE, &place)],
+        };
         let target =
             |blend, write_mask| Some(wgpu::ColorTargetState { format: self.color, blend, write_mask });
         let inside = kind.part == Part::Inside;
@@ -580,12 +581,8 @@ impl Renderer {
                 immediate_size: 0,
             })
         };
-        let avatar_shader = posing::shader(
-            device,
-            "avatar.wgsl",
-            include_str!("shaders/avatar.wgsl"),
-            include_str!("shaders/avatar_webgl.wgsl"),
-        );
+        let avatar_shader =
+            posing::shader(device, "avatar.wgsl", include_str!("shaders/avatar.wgsl"), posing::WEBGL_AVATAR);
         let post_shader = device.create_shader_module(wgpu::include_wgsl!("shaders/post.wgsl"));
         let avatar_layout = pipeline_layout(&[Some(&frame_layout), Some(&material_layout), posing.drawn()]);
         let depth_layout = pipeline_layout(&[Some(&frame_layout), None, posing.drawn()]);
@@ -593,7 +590,7 @@ impl Renderer {
             device: device.clone(),
             shader: avatar_shader,
             layouts: [avatar_layout, depth_layout],
-            from_texture: posing.drawn().is_some(),
+            moves: posing.drawn().is_some(),
             color,
         });
         let make = |kind: Kind| {
@@ -1321,8 +1318,8 @@ impl Renderer {
                 continue;
             }
             *posed = Posed { count, soften };
-            let params = PoseParams { count, soften, unused: [0; 2] };
-            queue.write_buffer(&avatar.pose_params, 0, bytes_of(&params));
+            let settings = avatar.mesh.settings(count, soften);
+            queue.write_buffer(&avatar.pose_params, 0, bytes_of(&settings));
             meshes.push((&avatar.mesh, count));
         }
         self.posing.run(encoder, &meshes);
@@ -1365,14 +1362,14 @@ impl Renderer {
     ) {
         pass.set_bind_group(0, frame_group, &[]);
         for Shown { avatar, level, own } in avatars {
-            bind_meshes(pass, avatar);
+            let mut bound = avatar.bind(pass);
             for (sided, pipelines) in pipelines {
                 let parts = avatar.solid(*level, *own, *sided);
                 if !parts.is_empty() {
                     pass.set_pipeline(&pipelines.solid);
                 }
                 for part in parts {
-                    pass.draw_indexed(part.indices, part.base_vertex, 0..1);
+                    avatar.draw(pass, &mut bound, Needs::Places, &part);
                 }
             }
             for (sided, pipelines) in pipelines {
@@ -1383,7 +1380,7 @@ impl Renderer {
                         pass.set_pipeline(&pipelines.cutout);
                     }
                     pass.set_bind_group(1, &material.group, &[]);
-                    pass.draw_indexed(part.indices, part.base_vertex, 0..1);
+                    avatar.draw(pass, &mut bound, Needs::All, &part);
                 }
             }
         }
@@ -1476,7 +1473,7 @@ impl Renderer {
                 Step::Outline => !m.blend && m.outline,
             };
             for Shown { avatar, level, own } in avatars {
-                bind_meshes(pass, avatar);
+                let mut bound = avatar.bind(pass);
                 for (part, material) in avatar.visible(*level, *own).filter(|(_, m)| wanted(m)) {
                     let (blending, sided) = (Blending::of(material) as usize, material.double_sided as usize);
                     pass.set_pipeline(match step {
@@ -1486,7 +1483,7 @@ impl Renderer {
                         Step::Outline => &self.outline[blending],
                     });
                     pass.set_bind_group(1, &material.group, &[]);
-                    pass.draw_indexed(part.indices.clone(), part.base_vertex, 0..1);
+                    avatar.draw(pass, &mut bound, Needs::All, &part);
                 }
             }
         }
@@ -1522,15 +1519,15 @@ impl Renderer {
                 }
             };
             pass.set_bind_group(0, frame_group, &[]);
-            bind_meshes(pass, avatar);
+            let mut bound = avatar.bind(pass);
             for (part, material) in avatar.visible(*level, *own).filter(|(_, m)| m.blend) {
                 let blending = Blending::of(material) as usize;
                 pass.set_bind_group(1, &material.group, &[]);
                 pass.set_pipeline(&self.surface[blending][material.double_sided as usize]);
-                pass.draw_indexed(part.indices.clone(), part.base_vertex, 0..1);
+                avatar.draw(pass, &mut bound, Needs::All, &part);
                 if material.outline {
                     pass.set_pipeline(&self.outline[blending]);
-                    pass.draw_indexed(part.indices.clone(), part.base_vertex, 0..1);
+                    avatar.draw(pass, &mut bound, Needs::All, &part);
                 }
             }
         }
@@ -1548,14 +1545,6 @@ pub(crate) fn depth_attachment(
 ) -> Option<wgpu::RenderPassDepthStencilAttachment<'_>> {
     let depth_ops = Some(wgpu::Operations { load, store });
     Some(wgpu::RenderPassDepthStencilAttachment { view, depth_ops, stencil_ops: None })
-}
-
-fn bind_meshes(pass: &mut wgpu::RenderPass, avatar: &Avatar) {
-    avatar.mesh.bind(pass);
-    pass.set_vertex_buffer(1, avatar.uvs.slice(..));
-    // Without a second set nothing reads this, but the pipelines expect a buffer.
-    pass.set_vertex_buffer(2, avatar.second_uvs.as_ref().unwrap_or(&avatar.uvs).slice(..));
-    pass.set_index_buffer(avatar.indices.slice(..), avatar.index_format);
 }
 
 fn fullscreen(
