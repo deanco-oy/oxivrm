@@ -1609,6 +1609,17 @@ mod tests {
         renderer.all().filter(|pipeline| pipeline.is_ready()).count()
     }
 
+    /// Some drivers write out every call in full. Twice as many made avatars show 0.4 s later.
+    #[test]
+    fn long_lookups_are_in_the_shader_once() {
+        let shader = include_str!("shaders/avatar.wgsl");
+        for (name, calls) in [("shadow_at", 1), ("key_open", 1), ("lamp_shadow", 1), ("lamp_open", 2)] {
+            let all =
+                shader.matches(&format!(" {name}(")).count() + shader.matches(&format!("({name}(")).count();
+            assert_eq!(all - 1, calls, "{name}");
+        }
+    }
+
     #[test]
     fn body_shadows_look_in_every_direction_first() {
         let shader = include_str!("shaders/avatar.wgsl");

@@ -364,26 +364,35 @@ fn crisp(open: f32, sharp: bool) -> f32 { return select(open, smoothstep(0.3, 0.
 // where it looks farther.
 struct Skip { near: f32, neck: f32 };
 
+// Where the collar and the jaw fade into the neck, both ways of looking count. All other places need
+// only one of them. In a loop, the lookup is in the shader once: some graphics drivers write every
+// call out in full, and browsers would then take much longer to start. The bound must not be a
+// constant, or they do the same with the loop.
+fn ways(skip: Skip) -> u32 { return select(1u, 2u, skip.neck > 0.0 && skip.neck < 1.0); }
+
+// How far to look past the avatar in one of these ways, and how much it counts.
+fn way(skip: Skip, i: u32) -> vec2f {
+  if (i == 1u || skip.neck >= 1.0) { return vec2f(NECK_REACH * material.uv_motion.w, skip.neck); }
+  return vec2f(skip.near, 1.0 - skip.neck);
+}
+
 // How much of the main light arrives. Looking for shadows from a point closer to the light skips what
 // is in between.
 fn key_open(world: vec3f, normal: vec3f, sharp: bool, skip: Skip) -> f32 {
-  let l = frame.key_direction.xyz;
-  var open = 1.0;
-  if (skip.neck < 1.0) { open = crisp(shadow_at(world + l * skip.near, normal, sharp), sharp); }
-  if (skip.neck > 0.0) {
-    let past = world + l * NECK_REACH * material.uv_motion.w;
-    open = mix(open, crisp(shadow_at(past, normal, sharp), sharp), skip.neck);
+  var open = 0.0;
+  for (var i = 0u; i < ways(skip); i++) {
+    let way = way(skip, i);
+    open += crisp(shadow_at(world + frame.key_direction.xyz * way.x, normal, sharp), sharp) * way.y;
   }
   return open;
 }
 
 // The same for a lamp.
 fn lamp_open(light: Light, world: vec3f, normal: vec3f, sharp: bool, skip: Skip) -> f32 {
-  var open = 1.0;
-  if (skip.neck < 1.0) { open = crisp(lamp_shadow(light, world, normal, skip.near), sharp); }
-  if (skip.neck > 0.0) {
-    let past = lamp_shadow(light, world, normal, NECK_REACH * material.uv_motion.w);
-    open = mix(open, crisp(past, sharp), skip.neck);
+  var open = 0.0;
+  for (var i = 0u; i < ways(skip); i++) {
+    let way = way(skip, i);
+    open += crisp(lamp_shadow(light, world, normal, way.x), sharp) * way.y;
   }
   return open;
 }
@@ -566,17 +575,16 @@ fn shade(in: VertexOut, front: bool, outline: bool) -> vec4f {
   let near = frame.style.w * smoothstep(0.0, 0.25, 1.0 - in.body.x) * material.uv_motion.w;
   let skip = Skip(near, in.body.x - in.body.y);
 
+  var lit = ramp(dot(n, l) + shift);
+  var open = 1.0;
+  if (shadowed && (lit > 0.0 || !has(TOON))) {
+    open = key_open(in.world, smooth_n, extras && has(TOON), skip);
+  }
   if (!has(TOON)) {
-    var shadow = 1.0;
-    if (shadowed) { shadow = key_open(in.world, smooth_n, false, skip); }
-    return vec4f(pbr(base.rgb, uv, in.world, smooth_n, n, v, shadow, ambient_here, skip) + emission, base.a);
+    return vec4f(pbr(base.rgb, uv, in.world, smooth_n, n, v, open, ambient_here, skip) + emission, base.a);
   }
 
-  var lit = ramp(dot(n, l) + shift);
-  if (shadowed && lit > 0.0) {
-    let open = key_open(in.world, smooth_n, extras, skip);
-    if (extras) { lit = min(lit, open); } else { lit *= open; }
-  }
+  if (extras) { lit = min(lit, open); } else { lit *= open; }
   let key = frame.key_color.rgb;
   let ambient = mix(ambient_here, ambient_even, material.matcap.w);
   var color = key * mix(shade_color, base.rgb, lit) + ambient * base.rgb;
