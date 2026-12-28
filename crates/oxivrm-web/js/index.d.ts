@@ -578,15 +578,27 @@ declare module "./oxivrm_core.js" {
     getOverride(expression: string, what: "blink" | "mouth" | "gaze"): number | "block" | undefined;
     // #if nodes
     /**
-     * Where a node of the skeleton was in the last picture, as `[x, y, z]` in the world in meters. By its name, or by
-     * its place in `nodeNames`, as names can repeat. `undefined` if there is none.
+     * Where a node of the skeleton was in the last picture, as `[x, y, z]` in the world in meters. By its place in
+     * `nodeNames`, as a VRM bone, or by its name in the file, which can repeat. `undefined` if there is none.
      */
     nodePosition(node: string | number): Float32Array | undefined;
     /**
      * How a node was turned in the last picture, as `[x, y, z, w]` in the world. This is about the axes that the file
      * gave it, which differ from avatar to avatar. For a VRM bone, `worldRotation` means the same on all of them.
+     *
+     * Right after loading this is not the pose of the file, because arms hang down: `nodeRestRotation` has that.
      */
     nodeRotation(node: string | number): Float32Array | undefined;
+    /**
+     * Where a node is in the T-pose of the file, whatever the avatar does now: of an avatar that stands at 0, 0, 0 in
+     * its normal size and faces +Z.
+     */
+    nodeRestPosition(node: string | number): Float32Array | undefined;
+    /**
+     * How a node is turned in that pose. It leads from the axes of the file to those of `worldRotation`: for a VRM
+     * bone, `nodeRotation` is `worldRotation` multiplied by it.
+     */
+    nodeRestRotation(node: string | number): Float32Array | undefined;
     // #endif
     // #if materials
     /**

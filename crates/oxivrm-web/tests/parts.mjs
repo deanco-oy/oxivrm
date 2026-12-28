@@ -1734,6 +1734,27 @@ await test(
     const [vx, vy, vz] = json.nodes[headNode].translation;
     const [tx, ty, tz] = [2 * (qy * vz - qz * vy), 2 * (qz * vx - qx * vz), 2 * (qx * vy - qy * vx)];
     const leads = [vx + qw * tx + qy * tz - qz * ty, vy + qw * ty + qz * tx - qx * tz, vz + qw * tz + qx * ty - qy * tx];
+    /** Two rotations, one after the other, as `[x, y, z, w]`. */
+    const both = ([ax, ay, az, aw], [bx, by, bz, bw]) => [
+      aw * bx + ax * bw + ay * bz - az * by,
+      aw * by - ax * bz + ay * bw + az * bx,
+      aw * bz + ax * by - ay * bx + az * bw,
+      aw * bw - ax * bx - ay * by - az * bz,
+    ];
+    const isSameTurn = (one, other) => Math.abs(one.reduce((sum, value, i) => sum + value * other[i], 0)) > 0.99999;
+    const rest = bones.map((bone) => isSameTurn(both(avatar.worldRotation(bone), avatar.nodeRestRotation(bone)), avatar.nodeRotation(bone)));
+    // This file has a mesh with the name "head" too. The arms are not at rest, in the last picture or after loading.
+    const named = nodeNames.includes("head") && nodeNames[headNode] !== "head";
+    const [upper, lower, now] = ["leftUpperArm", "leftHand"].map((bone) => avatar.nodeRestPosition(bone)).concat([plain.nodePosition("leftHand")]);
+    const inFile = (node) => (node < 0 ? [0, 0, 0] : inFile(nodeParents[node]).map((value, i) => value + (json.nodes[node].translation?.[i] ?? 0)));
+    const isUnturned = json.nodes.every(({ rotation = [0, 0, 0, 1] }) => rotation[3] === 1);
+    const restFound = {
+      all: rest.every(Boolean),
+      named,
+      spread: Math.abs(upper[1] - lower[1]) < 0.05 && lower[0] - upper[0] > 0.3 && upper[1] - now[1] > 0.3,
+      file: !isUnturned || close([...lower], inFile(humanBones.leftHand.node)),
+      none: avatar.nodeRestRotation("nothing") === undefined && avatar.nodeRestPosition(-1) === undefined,
+    };
     let message;
     try {
       avatar.readBones(new Float32Array(5));
@@ -1741,6 +1762,7 @@ await test(
       ({ message } = error);
     }
     const found = {
+      rest: restFound,
       extras: avatar.extras,
       plain: plain.extras === undefined || JSON.stringify(plain.extras),
       bones: JSON.stringify([...bones].sort()) === JSON.stringify(wanted),
@@ -1764,6 +1786,7 @@ await test(
   },
   (found) => {
     assert.deepEqual(found.extras, { outfit: "winter", steps: [1, 2] });
+    assert.deepEqual(found.rest, { all: true, named: true, spread: true, file: true, none: true });
     assert.ok(found.bones && found.far < 1e-5 && found.same);
     assert.deepEqual([...found.nodes, ...found.none], Array(10).fill(true));
     assert.match(found.message, /readBones needs room for \d+ numbers and not 5/);

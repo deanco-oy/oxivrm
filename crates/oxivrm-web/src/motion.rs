@@ -65,6 +65,29 @@ impl Motion {
     pub fn duration(&self) -> f32 {
         self.0.duration
     }
+
+    /// A new animation with only what is between two times in seconds, to the end without `end`. It begins
+    /// at 0. Times in `extras` stay as they are.
+    pub fn cut(&self, start: f32, end: Option<f32>) -> Result<Motion, JsError> {
+        let end = end.unwrap_or(f32::INFINITY).min(self.0.duration);
+        let start = start.max(0.0);
+        if end.is_nan() || start >= end {
+            return Err(error(format!("there is nothing between {start} and {end} seconds")));
+        }
+        let mut cut = (*self.0).clone();
+        cut.cut(start, end);
+        Ok(Self(Arc::new(cut)))
+    }
+
+    /// A new animation that stays above the place of the avatar, for a walk or a dance that would leave it.
+    /// The hips still go up and down, and turn. With `sway`, only the straight way from start to end is taken
+    /// out. That keeps the weight going from foot to foot, for walks that go straight at an even speed.
+    #[wasm_bindgen(js_name = inPlace)]
+    pub fn in_place(&self, sway: Option<bool>) -> Motion {
+        let mut still = (*self.0).clone();
+        still.stay_in_place(sway.unwrap_or(false));
+        Self(Arc::new(still))
+    }
 }
 
 /// Making animations. Each list of times in seconds comes with one list of all values, one after
@@ -126,29 +149,6 @@ impl Motion {
         let keys = keys::<2>(times, angles)?.map(|(time, [yaw, pitch])| (time, (yaw, pitch)));
         self.change().set_gaze(self::curve(curve)?, keys);
         Ok(())
-    }
-
-    /// A new animation with only what is between two times in seconds, to the end without `end`. It begins
-    /// at 0. Times in `extras` stay as they are.
-    pub fn cut(&self, start: f32, end: Option<f32>) -> Result<Motion, JsError> {
-        let end = end.unwrap_or(f32::INFINITY).min(self.0.duration);
-        let start = start.max(0.0);
-        if end.is_nan() || start >= end {
-            return Err(error(format!("there is nothing between {start} and {end} seconds")));
-        }
-        let mut cut = (*self.0).clone();
-        cut.cut(start, end);
-        Ok(Self(Arc::new(cut)))
-    }
-
-    /// A new animation that stays above the place of the avatar, for a walk or a dance that would leave it.
-    /// The hips still go up and down, and turn. With `sway`, only the straight way from start to end is taken
-    /// out. That keeps the weight going from foot to foot, for walks that go straight at an even speed.
-    #[wasm_bindgen(js_name = inPlace)]
-    pub fn in_place(&self, sway: Option<bool>) -> Motion {
-        let mut still = (*self.0).clone();
-        still.stay_in_place(sway.unwrap_or(false));
-        Self(Arc::new(still))
     }
 
     /// `Motion.extras` in index.js calls this.

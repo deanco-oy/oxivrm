@@ -89,6 +89,7 @@ viewer.run(canvas, beforeFrame, () => {                    // your own movement 
 const [, y, , w] = avatar.worldRotation("head");           // where the face points in the last picture
 
 avatar.bonePosition("leftHand");                           // in the world; nodePosition, nodeRotation and nodeParents for every part
+avatar.nodeRestRotation("leftHand");                       // in the T-pose of the file. Avatars load with hanging arms instead
 const places = avatar.readBones();                         // all avatar.bones at once, seven numbers each
 avatar.readBones(places);                                  // again, without making anything new
 
@@ -238,10 +239,10 @@ that needs less can leave parts out: `node build.mjs --features=limbs,props` bui
 | `props` | rooms, furniture and things to hold or wear | 31 KB |
 | `limbs` | planted feet, reaching hands, and the breathing in `setAlive`, which only blinks without it | 15 KB |
 | `touch` | `pick`, which finds what is under the mouse | 10 KB |
-| `record` | making, cutting, recording and saving animations | 8 KB |
+| `record` | making, recording and saving animations | 8 KB |
 | `lines` | `showPhysics`, which draws how hair and clothes swing | 5 KB |
 | `materials` | `setMaterial`, for colors, outlines and more | 1 KB |
-| `nodes` | `poseNodes` and `turnNode`, for a skeleton that the page moves, `nodePosition` and `nodeRotation` | 1 KB |
+| `nodes` | `poseNodes` and `turnNode`, for a skeleton that the page moves, `nodePosition`, `nodeRotation` and the same at rest | 1 KB |
 | `swing` | settings for hair and clothes, `setObstacles`, `holdStrand` and `push` | 2 KB |
 | `share` | `frameApart`, and the adapter in [THREE.md](THREE.md), which only pages that import it load | 3 KB |
 | `webgl` | the folder `webgl`, for browsers without WebGPU | nothing for the others |

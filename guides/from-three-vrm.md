@@ -108,13 +108,24 @@ files for WebGPU out of it.
 | `getRawBoneNode("leftHand").add(mug)` | `avatar.boneObject("leftHand").add(mug)`, with `oxivrm/three` |
 | `vrm.scene.getObjectByName("tail").getWorldPosition(...)`, `.parent` | `avatar.nodePosition("tail")`, `avatar.nodeParents` |
 | `vrm.scene.getObjectByName("tail").getWorldQuaternion(...)` | `avatar.nodeRotation("tail")` |
+| both, read right after loading for the T-pose | `avatar.nodeRestPosition("tail")`, `avatar.nodeRestRotation("tail")` |
 | `getNormalizedBoneNode("hips").position` | `avatar.adjustHips(x, y, z)`, which moves them from where they are |
 | `vrm.humanoid.setNormalizedPose(pose)` | `avatar.setBone` for each bone |
 | `vrm.humanoid.autoUpdateHumanBones = false`, then moving the raw bones | `avatar.poseNodes(values)` for the whole skeleton |
 | `vrm.scene.getObjectByName("tail").quaternion` | `avatar.turnNode("tail", x, y, z, w)`, from how the file has it |
 
-Things on a bone turn with the axes of the normalized bones in `boneObject`, which are the same on every avatar. So a
-mug that was on a raw bone may have to be turned once.
+Things on a bone turn with the axes of the normalized bones in `boneObject`, which are the same on every avatar. A
+mug that was on a raw bone has to be turned once, from the axes that the file gave the bone:
+
+```js
+const rest = new THREE.Quaternion(...avatar.nodeRestRotation("leftHand"));
+mug.position.applyQuaternion(rest);
+mug.quaternion.premultiply(rest);
+avatar.boneObject("leftHand").add(mug);
+```
+
+Don't take `nodeRotation` right after loading for this. In three-vrm an avatar stands in its T-pose until something moves
+it, but here it loads with hanging arms, so what you attach would float next to the hand.
 
 `poseNodes` moves the hair too, and oxivrm lets it swing on top of that. If your page still computes hair and clothes
 itself, turn that off with `avatar.setSwing({ weight: 0 })`, or they swing twice. It is better to leave them to oxivrm:

@@ -14,6 +14,8 @@ const PARTS: usize = 10;
 /// The skeleton as the file has it and as the page wants it.
 pub(crate) struct Posed {
     rest: Vec<[f32; PARTS]>,
+    /// Where all of it is then, of an avatar that was not placed anywhere.
+    rest_world: Vec<(Vec3, Quat)>,
     /// What `poseNodes` got.
     pose: Option<Vec<[f32; PARTS]>>,
 }
@@ -45,16 +47,19 @@ fn turn(vrm: &mut Vrm, node: usize, rotation: Quat) {
     }
 }
 
-/// Finds a node by its name or its place.
-fn find(nodes: &oxivrm::Nodes, node: &JsValue) -> Option<usize> {
-    let named = |name: String| nodes.iter().position(|node| node.name.as_ref() == Some(&name));
-    place(node, nodes.len()).or_else(|| named(node.as_string()?))
+/// Finds a node by its place, as a VRM bone, or by its name.
+fn find(vrm: &Vrm, node: &JsValue) -> Option<usize> {
+    let Some(name) = node.as_string() else { return place(node, vrm.nodes.len()) };
+    // Bones come first, because meshes are often called "head" too.
+    let bone = Bone::from_name(&name).and_then(|bone| vrm.humanoid.node(bone));
+    bone.or_else(|| vrm.nodes.iter().position(|node| node.name.as_ref() == Some(&name)))
 }
 
 impl Posed {
     /// `vrm` must be as it was loaded.
     pub fn new(vrm: &Vrm) -> Self {
-        Self { rest: read(vrm), pose: None }
+        let world = |node: &oxivrm::Node| (node.world().w_axis.truncate(), node.world_rotation());
+        Self { rest: read(vrm), rest_world: vrm.nodes.iter().map(world).collect(), pose: None }
     }
 
     /// Does it again in every frame, because gaze and constraints change the nodes afterwards.
@@ -83,15 +88,29 @@ impl Avatar {
     /// `Avatar.nodePosition` in index.d.ts.
     #[wasm_bindgen(js_name = nodePosition, skip_typescript)]
     pub fn node_position(&self, node: &JsValue) -> Option<Vec<f32>> {
-        let nodes = &self.0.borrow().vrm.nodes;
-        Some(nodes[find(nodes, node)?].world().w_axis.truncate().to_array().to_vec())
+        let vrm = &self.0.borrow().vrm;
+        Some(vrm.nodes[find(vrm, node)?].world().w_axis.truncate().to_array().to_vec())
     }
 
     /// `Avatar.nodeRotation` in index.d.ts.
     #[wasm_bindgen(js_name = nodeRotation, skip_typescript)]
     pub fn node_rotation(&self, node: &JsValue) -> Option<Vec<f32>> {
-        let nodes = &self.0.borrow().vrm.nodes;
-        Some(nodes[find(nodes, node)?].world_rotation().to_array().to_vec())
+        let vrm = &self.0.borrow().vrm;
+        Some(vrm.nodes[find(vrm, node)?].world_rotation().to_array().to_vec())
+    }
+
+    /// `Avatar.nodeRestPosition` in index.d.ts.
+    #[wasm_bindgen(js_name = nodeRestPosition, skip_typescript)]
+    pub fn node_rest_position(&self, node: &JsValue) -> Option<Vec<f32>> {
+        let Character { vrm, posed, .. } = &*self.0.borrow();
+        Some(posed.rest_world[find(vrm, node)?].0.to_array().to_vec())
+    }
+
+    /// `Avatar.nodeRestRotation` in index.d.ts.
+    #[wasm_bindgen(js_name = nodeRestRotation, skip_typescript)]
+    pub fn node_rest_rotation(&self, node: &JsValue) -> Option<Vec<f32>> {
+        let Character { vrm, posed, .. } = &*self.0.borrow();
+        Some(posed.rest_world[find(vrm, node)?].1.to_array().to_vec())
     }
 
     /// Moves the whole skeleton, for pages that have their own animations. For each of `nodeNames`,
