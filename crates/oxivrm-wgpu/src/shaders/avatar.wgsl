@@ -63,6 +63,8 @@ const NECK_REACH = 0.45;
 override CUTOUT = false;
 // Which pixels of a cut-out part to draw: 0 all, 1 those that it covers fully, 2 its soft edge.
 override PART = 0u;
+// Whether the avatar has its own shadow strength on the neck, which needs more lookups.
+override NECK = false;
 
 const T_COLOR = 0u;
 const T_SHADE = 1u;
@@ -367,7 +369,8 @@ struct Skip { near: f32, neck: f32 };
 // Where the collar and the jaw fade into the neck, both ways of looking count. All other places need
 // only one of them. In a loop, the lookup is in the shader once: some graphics drivers write every
 // call out in full, and browsers would then take much longer to start. The bound must not be a
-// constant, or they do the same with the loop.
+// constant, or they do the same with the loop. Without `NECK` there is no loop either, which is ready
+// even sooner.
 fn ways(skip: Skip) -> u32 { return select(1u, 2u, skip.neck > 0.0 && skip.neck < 1.0); }
 
 // How far to look past the avatar in one of these ways, and how much it counts.
@@ -380,9 +383,13 @@ fn way(skip: Skip, i: u32) -> vec2f {
 // is in between.
 fn key_open(world: vec3f, normal: vec3f, sharp: bool, skip: Skip) -> f32 {
   var open = 0.0;
-  for (var i = 0u; i < ways(skip); i++) {
-    let way = way(skip, i);
-    open += crisp(shadow_at(world + frame.key_direction.xyz * way.x, normal, sharp), sharp) * way.y;
+  if (NECK) {
+    for (var i = 0u; i < ways(skip); i++) {
+      let way = way(skip, i);
+      open += crisp(shadow_at(world + frame.key_direction.xyz * way.x, normal, sharp), sharp) * way.y;
+    }
+  } else {
+    open = crisp(shadow_at(world + frame.key_direction.xyz * skip.near, normal, sharp), sharp);
   }
   return open;
 }
@@ -390,9 +397,13 @@ fn key_open(world: vec3f, normal: vec3f, sharp: bool, skip: Skip) -> f32 {
 // The same for a lamp.
 fn lamp_open(light: Light, world: vec3f, normal: vec3f, sharp: bool, skip: Skip) -> f32 {
   var open = 0.0;
-  for (var i = 0u; i < ways(skip); i++) {
-    let way = way(skip, i);
-    open += crisp(lamp_shadow(light, world, normal, way.x), sharp) * way.y;
+  if (NECK) {
+    for (var i = 0u; i < ways(skip); i++) {
+      let way = way(skip, i);
+      open += crisp(lamp_shadow(light, world, normal, way.x), sharp) * way.y;
+    }
+  } else {
+    open = crisp(lamp_shadow(light, world, normal, skip.near), sharp);
   }
   return open;
 }

@@ -405,17 +405,17 @@ impl Viewer {
     pub fn rehearse(&self, loading: &Loading) {
         #[cfg_attr(not(feature = "props"), allow(irrefutable_let_patterns))]
         if let What::Avatar { vrm, .. } = &loading.what {
-            self.gpu.renderer.rehearse(&self.scene, &vrm.materials);
+            self.gpu.renderer.rehearse(&self.scene, &vrm.materials, loading.loader.shadow_on_neck());
         }
     }
 
     /// The same with the beginning of a file whose rest is still on its way.
     #[wasm_bindgen(js_name = rehearseEarly, skip_typescript)]
-    pub fn rehearse_early(&self, file: js_sys::Uint8Array) {
+    pub fn rehearse_early(&self, file: js_sys::Uint8Array, neck_shadow: f32) {
         let Ok(gltf) = open(&file) else { return };
         // Whatever is wrong with the file, reading all of it will tell.
         if let Ok(materials) = Vrm::materials_of(&gltf) {
-            self.gpu.renderer.rehearse(&self.scene, &materials);
+            self.gpu.renderer.rehearse(&self.scene, &materials, neck_shadow);
         }
     }
 
@@ -424,7 +424,8 @@ impl Viewer {
     pub fn prepare_for(&self, loading: &Loading) {
         #[cfg_attr(not(feature = "props"), allow(irrefutable_let_patterns))]
         if let What::Avatar { vrm, .. } = &loading.what {
-            self.gpu.renderer.prepare_for(&self.scene, vrm);
+            let neck_shadow = loading.loader.shadow_on_neck();
+            self.gpu.renderer.prepare_with_neck_shadow(&self.scene, vrm, neck_shadow);
         }
     }
 

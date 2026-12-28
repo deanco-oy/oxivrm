@@ -111,6 +111,8 @@ pub(crate) struct Traits {
     pub blend: bool,
     pub writes_depth: bool,
     pub outline: bool,
+    /// Whether its avatar has a [`Loader::neck_shadow`]. The file doesn't say so.
+    pub neck: bool,
 }
 
 impl Traits {
@@ -123,6 +125,7 @@ impl Traits {
             blend,
             writes_depth: !blend || with_depth,
             outline: has_outline(material),
+            neck: false,
         }
     }
 }
@@ -1631,7 +1634,7 @@ impl DrawMaterial {
             entries: &entries,
         });
         let memory = loader.keeper.keep([Owned::from(&buffer)]);
-        let traits = Traits::of(&source);
+        let traits = Traits { neck: uniform.flags[0] & NECK_APART != 0, ..Traits::of(&source) };
         Self { traits, motion: [0.0; 3], uniform, buffer, group, packed, images, source, _memory: memory }
     }
 
@@ -1719,6 +1722,12 @@ impl Loader {
     pub fn neck_shadow(self, strength: f32) -> Self {
         let neck_shadow = if strength.is_nan() { 1.0 } else { strength.clamp(0.0, 1.0) };
         Self { neck_shadow, ..self }
+    }
+
+    /// What [`Loader::neck_shadow`] was set to.
+    #[doc(hidden)]
+    pub fn shadow_on_neck(&self) -> f32 {
+        self.neck_shadow
     }
 
     /// Uploads an avatar for the renderer that this loader came from. The

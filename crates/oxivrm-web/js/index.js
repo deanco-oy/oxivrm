@@ -957,7 +957,7 @@ async function readAll(viewer, source, begin, options = {}) {
   // The graphics card can prepare for the materials while the rest of the file arrives.
   let started;
   const early = (part) => {
-    started = makeAtOnce(viewer, () => viewer.rehearseEarly(part)).catch(() => {});
+    started = makeAtOnce(viewer, () => viewer.rehearseEarly(part, options.neckShadow ?? 1)).catch(() => {});
   };
   let loading;
   try {

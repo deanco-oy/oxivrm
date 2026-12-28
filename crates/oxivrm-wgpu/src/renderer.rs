@@ -208,9 +208,15 @@ struct Pictured {
     /// Drawn before the picture, so that hidden parts are never shaded. For
     /// single-sided materials, then for double-sided ones.
     first: [Early; 2],
+    outline: [Lazy<RenderPipeline>; 4],
+    /// First for most avatars, then for those with [`Loader::neck_shadow`](crate::Loader::neck_shadow).
+    shaded: [Shaded; 2],
+}
+
+/// What draws the parts themselves.
+struct Shaded {
     /// By [`Blending`], then by double-sided or not.
     surface: [[Lazy<RenderPipeline>; 2]; 4],
-    outline: [Lazy<RenderPipeline>; 4],
     /// Cut-out parts after the early depth pass: first what they cover fully,
     /// then their soft edges. By double-sided or not.
     inside: [Lazy<RenderPipeline>; 2],
@@ -220,8 +226,9 @@ struct Pictured {
 impl Pictured {
     fn all(&self) -> impl Iterator<Item = &Lazy<RenderPipeline>> {
         let early = self.first.iter().flat_map(|early| [&early.solid, &early.cutout]);
-        let shaded = self.surface.iter().flatten().chain(&self.outline).chain(&self.inside);
-        early.chain(shaded).chain(&self.soft_edge)
+        let shaded =
+            self.shaded.iter().flat_map(|s| s.surface.iter().flatten().chain(&s.inside).chain(&s.soft_edge));
+        early.chain(&self.outline).chain(shaded)
     }
 }
 
@@ -454,6 +461,8 @@ struct Kind {
     samples: u32,
     depth: TextureFormat,
     part: Part,
+    /// Whether shadows of the avatar itself have a strength of their own on its neck.
+    neck: bool,
     /// Whether to keep what is in front of the near plane.
     unclipped: bool,
     /// The format of the picture, if there is one in the same pass.
@@ -498,7 +507,8 @@ impl AvatarPipelines {
             }
         };
         let cutout = f64::from(kind.blending == Some(Blending::Cutout));
-        let constants = [("CUTOUT", cutout), ("PART", f64::from(kind.part as u32))];
+        let constants =
+            [("CUTOUT", cutout), ("PART", f64::from(kind.part as u32)), ("NECK", f64::from(kind.neck))];
         // Without a fragment shader, positions are all that is needed.
         let solid = matches!(kind.fragment, None | Some("nothing"));
         self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -640,6 +650,7 @@ impl Renderer {
                     samples,
                     depth,
                     part,
+                    neck: false,
                     unclipped,
                     color,
                 })
@@ -650,7 +661,7 @@ impl Renderer {
             |solid, cutout, compare, cull, samples| early_with(solid, cutout, compare, cull, samples, false);
         // Depth is reversed: 1 is near and 0 is far, which keeps it precise at any distance.
         let compare = CompareFunction::GreaterEqual;
-        let surface = |blending, part, color| {
+        let surface = |blending, part, neck, color| {
             [Some(wgpu::Face::Back), None].map(|cull| {
                 let (vertex, fragment) = ("surface_vertex", Some("surface_fragment"));
                 make(Kind {
@@ -663,6 +674,7 @@ impl Renderer {
                     samples,
                     depth: DEPTH,
                     part,
+                    neck,
                     unclipped: false,
                     color,
                 })
@@ -682,6 +694,7 @@ impl Renderer {
                 samples,
                 depth: DEPTH,
                 part,
+                neck: false,
                 unclipped: false,
                 color,
             })
@@ -699,6 +712,7 @@ impl Renderer {
                         samples,
                         depth: DEPTH,
                         part: Part::All,
+                        neck: false,
                         unclipped: false,
                         color,
                     })
@@ -708,9 +722,11 @@ impl Renderer {
                     cutout: make("surface_vertex", "cutout_core"),
                 }
             }),
-            surface: Blending::ALL.map(|blending| surface(blending, Part::All, color)),
-            inside: surface(Blending::Cutout, Part::Inside, color),
-            soft_edge: surface(Blending::Cutout, Part::SoftEdge, color),
+            shaded: [false, true].map(|neck| Shaded {
+                surface: Blending::ALL.map(|blending| surface(blending, Part::All, neck, color)),
+                inside: surface(Blending::Cutout, Part::Inside, neck, color),
+                soft_edge: surface(Blending::Cutout, Part::SoftEdge, neck, color),
+            }),
             outline: Blending::ALL.map(|blending| outline(blending, color)),
         };
 
@@ -858,10 +874,11 @@ impl Renderer {
     }
 
     /// What drawing this avatar in this scene needs.
-    fn needed(&self, scene: &Scene, materials: &[Material]) -> Vec<&Lazy<RenderPipeline>> {
+    fn needed(&self, scene: &Scene, materials: &[Material], neck_shadow: f32) -> Vec<&Lazy<RenderPipeline>> {
         let (style, fine) = (&scene.style, self.quality != Quality::Low);
         let first = self.visible_first(style);
         let pictured = if self.is_small(style) { &self.small } else { &self.pictured };
+        let shaded = &pictured.shaded[usize::from(neck_shadow < 1.0)];
         let mut needed = Vec::new();
         needed.extend((!self.is_apart).then_some(&self.finish));
         if scene.glow.strength > 0.0 && fine && !self.is_apart {
@@ -879,10 +896,10 @@ impl Renderer {
                 needed.extend(early.map(|(_, e)| if material.cutout { &e.cutout } else { &e.solid }));
             }
             if first && blending == Blending::Cutout {
-                needed.push(&pictured.inside[sided]);
-                needed.extend(style.extras.then_some(&pictured.soft_edge[sided]));
+                needed.push(&shaded.inside[sided]);
+                needed.extend(style.extras.then_some(&shaded.soft_edge[sided]));
             } else {
-                needed.push(&pictured.surface[blending as usize][sided]);
+                needed.push(&shaded.surface[blending as usize][sided]);
             }
             needed.extend(material.outline.then_some(&pictured.outline[blending as usize]));
         }
@@ -895,7 +912,13 @@ impl Renderer {
     /// Makes the pipelines that drawing this avatar in this scene needs. Otherwise the first
     /// picture that needs one makes it, which can delay that picture.
     pub fn prepare_for(&self, scene: &Scene, vrm: &Vrm) {
-        self.needed(scene, &vrm.materials).into_iter().for_each(Lazy::prepare);
+        self.prepare_with_neck_shadow(scene, vrm, 1.0);
+    }
+
+    /// The same for an avatar that you load with [`Loader::neck_shadow`](crate::Loader::neck_shadow), which
+    /// needs others if it is less than 1.
+    pub fn prepare_with_neck_shadow(&self, scene: &Scene, vrm: &Vrm, neck_shadow: f32) {
+        self.needed(scene, &vrm.materials, neck_shadow).into_iter().for_each(Lazy::prepare);
         self.posing.prepare();
     }
 
@@ -923,8 +946,8 @@ impl Renderer {
     /// oxivrm-web learns from it which ones to ask the browser for, which makes several at once
     /// only if asked in another way than wgpu does.
     #[doc(hidden)]
-    pub fn rehearse(&self, scene: &Scene, materials: &[Material]) {
-        self.needed(scene, materials).into_iter().for_each(Lazy::rehearse);
+    pub fn rehearse(&self, scene: &Scene, materials: &[Material], neck_shadow: f32) {
+        self.needed(scene, materials, neck_shadow).into_iter().for_each(Lazy::rehearse);
         self.posing.rehearse();
     }
 
@@ -1561,10 +1584,11 @@ impl Renderer {
                 let mut bound = avatar.bind(pass);
                 for (part, material) in avatar.visible(*level, *own).filter(|(_, m)| wanted(m)) {
                     let (blending, sided) = (Blending::of(material) as usize, material.double_sided as usize);
+                    let shaded = &pictured.shaded[usize::from(material.neck)];
                     pass.set_pipeline(match step {
-                        Step::Surface if visible_first && material.cutout => &pictured.inside[sided],
-                        Step::Surface => &pictured.surface[blending][sided],
-                        Step::SoftEdge => &pictured.soft_edge[sided],
+                        Step::Surface if visible_first && material.cutout => &shaded.inside[sided],
+                        Step::Surface => &shaded.surface[blending][sided],
+                        Step::SoftEdge => &shaded.soft_edge[sided],
                         Step::Outline => &pictured.outline[blending],
                     });
                     pass.set_bind_group(1, &material.group, &[]);
@@ -1608,7 +1632,8 @@ impl Renderer {
             for (part, material) in avatar.visible(*level, *own).filter(|(_, m)| m.blend) {
                 let blending = Blending::of(material) as usize;
                 pass.set_bind_group(1, &material.group, &[]);
-                pass.set_pipeline(&pictured.surface[blending][material.double_sided as usize]);
+                let shaded = &pictured.shaded[usize::from(material.neck)];
+                pass.set_pipeline(&shaded.surface[blending][material.double_sided as usize]);
                 avatar.draw(pass, &mut bound, Needs::All, &part);
                 if material.outline {
                     pass.set_pipeline(&pictured.outline[blending]);
@@ -1694,11 +1719,12 @@ mod tests {
         renderer.all().filter(|pipeline| pipeline.is_ready()).count()
     }
 
-    /// Some drivers write out every call in full. Twice as many made avatars show 0.4 s later.
+    /// Some drivers write out every call in full. Twice as many made avatars show 0.4 s later. `NECK`
+    /// leaves only one of the first and third in a pipeline.
     #[test]
-    fn long_lookups_are_in_the_shader_once() {
+    fn long_lookups_are_in_a_pipeline_once() {
         let shader = include_str!("shaders/avatar.wgsl");
-        for (name, calls) in [("shadow_at", 1), ("key_open", 1), ("lamp_shadow", 1), ("lamp_open", 2)] {
+        for (name, calls) in [("shadow_at", 2), ("key_open", 1), ("lamp_shadow", 2), ("lamp_open", 2)] {
             let all =
                 shader.matches(&format!(" {name}(")).count() + shader.matches(&format!("({name}(")).count();
             assert_eq!(all - 1, calls, "{name}");
@@ -1745,13 +1771,14 @@ mod tests {
         rich.glow = Glow { strength: 0.5, ..Default::default() };
         rich.lighting.rim = RimLight { width: 0.01, color: [1.0; 3] };
         for quality in [Quality::Low, Quality::Medium] {
-            for scene in [&plain, &rich] {
+            for (scene, neck_shadow) in [(&plain, 1.0), (&rich, 1.0), (&rich, 0.5)] {
                 let mut renderer = Renderer::new(&device, &queue, format, quality);
-                let avatar = Avatar::new(&device, &queue, &renderer, &gltf, &vrm).unwrap();
+                let loader = renderer.loader(&device, &queue).neck_shadow(neck_shadow);
+                let avatar = loader.load(&gltf, &vrm).unwrap();
                 assert_eq!(made(&renderer), 0);
-                renderer.rehearse(scene, &vrm.materials);
+                renderer.rehearse(scene, &vrm.materials, neck_shadow);
                 assert_eq!(made(&renderer), 0);
-                renderer.prepare_for(scene, &vrm);
+                renderer.prepare_with_neck_shadow(scene, &vrm, neck_shadow);
                 let prepared = made(&renderer);
                 assert!(prepared > 0);
                 renderer.render(&device, &queue, &view, (64, 64), scene, &[&avatar]);
