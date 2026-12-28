@@ -220,7 +220,7 @@ const lean = new WeakMap();
  */
 function withoutRepeats(gl) {
   if (lean.has(gl)) return lean.get(gl);
-  const { activeTexture, bindTexture, bindSampler, bindBufferRange, texParameteri } = gl;
+  const { activeTexture, bindTexture, bindSampler, bindBuffer, bindBufferRange, texParameteri } = gl;
   let isOn = false;
   // The unit that wgpu has chosen, and the one that the browser knows of. Most are chosen for nothing.
   let unit;
@@ -228,6 +228,9 @@ function withoutRepeats(gl) {
   const textures = new Map();
   const samplers = new Map();
   const uniforms = new Map();
+  /** What wgpu switched off, though it often switches it on again before the next draw. */
+  const unused = new Set();
+  let vertices;
   const settings = new Map();
   const switches = new Map();
   const choose = () => {
@@ -260,6 +263,48 @@ function withoutRepeats(gl) {
     if (isOn) uniforms.set(at, [buffer, start, size]);
     bindBufferRange.call(gl, target, at, buffer, start, size);
   };
+  gl.bindBuffer = (target, buffer = null) => {
+    if (target === gl.ARRAY_BUFFER) {
+      if (isOn && vertices === buffer) return;
+      vertices = buffer;
+    }
+    bindBuffer.call(gl, target, buffer);
+  };
+  const { enableVertexAttribArray, disableVertexAttribArray, vertexAttribDivisor } = gl;
+  const inputs = new Set();
+  const divisors = new Map();
+  const settle = () => {
+    for (const at of unused) {
+      inputs.delete(at);
+      disableVertexAttribArray.call(gl, at);
+    }
+    unused.clear();
+  };
+  gl.enableVertexAttribArray = (at) => {
+    if (isOn && inputs.has(at)) return void unused.delete(at);
+    if (isOn) inputs.add(at);
+    enableVertexAttribArray.call(gl, at);
+  };
+  gl.disableVertexAttribArray = (at) => {
+    if (isOn && inputs.has(at)) unused.add(at);
+    else disableVertexAttribArray.call(gl, at);
+  };
+  gl.vertexAttribDivisor = (at, divisor) => {
+    if (!isOn || !isKnown(divisors, at, divisor)) vertexAttribDivisor.call(gl, at, divisor);
+  };
+  /** The settings above belong to a vertex array, and drawing needs all of them. */
+  const settled = (name, then) => {
+    const usual = gl[name];
+    gl[name] = (...all) => {
+      if (unused.size) settle();
+      if (then) then();
+      return usual.apply(gl, all);
+    };
+  };
+  for (const name of ["drawElementsInstanced", "drawArraysInstanced", "drawElements", "drawArrays"]) settled(name);
+  settled("bindVertexArray", () => (inputs.clear(), divisors.clear()));
+  // This also takes the buffer from its place.
+  settled("deleteBuffer", () => (vertices = undefined));
   gl.texParameteri = (target, name, value) => {
     const texture = isOn && textures.get(place(target));
     if (texture) {
@@ -289,10 +334,12 @@ function withoutRepeats(gl) {
     start() {
       isOn = true;
       unit = chosen = undefined;
-      for (const values of [textures, samplers, uniforms, settings, switches]) values.clear();
+      vertices = undefined;
+      for (const values of [textures, samplers, uniforms, inputs, divisors, settings, switches]) values.clear();
     },
     stop() {
       choose();
+      settle();
       isOn = false;
       unit = chosen = undefined;
     },

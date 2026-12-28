@@ -5,7 +5,7 @@
 @group(2) @binding(1) var nearest_s: sampler;
 @group(2) @binding(2) var<uniform> params: Params;
 
-struct Params { count: u32, soften: f32, first_row: u32, unused: u32 };
+struct Params { count: u32, soften: f32, first_row: u32, first: u32, @size(16) joint_mask: u32 };
 
 struct VertexIn {
   @builtin(vertex_index) index: u32,
@@ -16,7 +16,7 @@ struct VertexIn {
   @location(3) uv: vec2f,
   @location(4) second_uv: vec2f,
   @location(5) joints: vec4u,
-  // The first three. The last says which morphs it has.
+  // The first three. The last is the lower half of the number that says which morphs it has.
   @location(6) weights: vec4u,
   @location(7) egg: u32,
 };
@@ -29,25 +29,33 @@ fn joint_at(i: u32) -> mat3x4f {
     bitcast<vec4f>(textureLoad(moves, at + vec2u(2u, 0u), 0, 0)));
 }
 
-fn rows_of(joints: vec4u, weights: vec4u) -> mat3x4f {
+fn rows_of(all_joints: vec4u, weights: vec4u) -> mat3x4f {
+  let joints = all_joints & vec4u(params.joint_mask);
   // Together they are always 65535.
   let w = vec4f(vec4u(weights.xyz, 65535u - weights.x - weights.y - weights.z)) / 65535.0;
   return joint_at(joints.x) * w.x + joint_at(joints.y) * w.y + joint_at(joints.z) * w.z + joint_at(joints.w) * w.w;
 }
 
+// Where to read what morphs do to a vertex.
+fn morph_place(joints: vec4u, weights: vec4u, index: u32) -> u32 {
+  // Many joints leave no room for larger numbers, so there each vertex has a place.
+  if (params.joint_mask == 0xffffu) { return select(weights.w - 1u, index, weights.w == 65535u); }
+  let upper = joints >> vec4u(12u);
+  return (weights.w | (upper.x << 16u) | (upper.y << 20u) | (upper.z << 24u) | (upper.w << 28u)) - 1u;
+}
+
 // How far morphs move the position (0) or the normal (1).
-fn morphed(weights: vec4u, index: u32, layer: u32) -> vec3f {
-  if (weights.w == 0u) { return vec3f(0.0); }
-  // More than fit into 16 bits have a place for each vertex.
-  let i = select(weights.w - 1u, index, weights.w == 65535u);
+fn morphed(i: u32, layer: u32) -> vec3f {
+  // Also true without any morphs, which is -1.
+  if (i - params.first >= params.count) { return vec3f(0.0); }
   return bitcast<vec3f>(textureLoad(moves, vec2u(i & 2047u, params.first_row + (i >> 11u)), layer, 0).xyz);
 }
 
 fn vertex(in: VertexIn) -> Vertex {
   let m = rows_of(in.joints, in.weights);
-  let index = in.index + in.base;
-  let position = vec4f(in.position + morphed(in.weights, index, 0u), 1.0) * m;
-  let change = morphed(in.weights, index, 1u);
+  let place = morph_place(in.joints, in.weights, in.index + in.base);
+  let position = vec4f(in.position + morphed(place, 0u), 1.0) * m;
+  let change = morphed(place, 1u);
   let normals = turned(
     transpose(mat3x3f(m[0].xyz, m[1].xyz, m[2].xyz)), unpack_normal(in.normal) + change,
     unpack_smooth_normal(in.smooth_normal) + change, unpack_smooth_normal(in.egg), f32(in.egg >> 24u) / 255.0 * params.soften);
@@ -68,7 +76,8 @@ struct PlaceIn {
 };
 
 fn position_of(in: PlaceIn) -> vec3f {
-  return vec4f(in.position + morphed(in.weights, in.index + in.base, 0u), 1.0) * rows_of(in.joints, in.weights);
+  let place = morph_place(in.joints, in.weights, in.index + in.base);
+  return vec4f(in.position + morphed(place, 0u), 1.0) * rows_of(in.joints, in.weights);
 }
 
 @vertex fn surface_depth(in: PlaceIn) -> @builtin(position) @invariant vec4f { return on_screen(position_of(in)); }

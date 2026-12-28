@@ -188,9 +188,24 @@ enum Vertices {
     /// For the shader that moves them all.
     Stored(Data),
     /// For the passes that move what they draw. Those that need nothing but depth read only the first
-    /// buffer. `morphed` is how many have a place for what morphs do.
+    /// buffer.
     #[cfg(feature = "webgl")]
-    Drawn { places: wgpu::Buffer, normals: wgpu::Buffer, morphed: u32 },
+    Drawn { places: wgpu::Buffer, normals: wgpu::Buffer, morphed: Morphed },
+}
+
+/// The start of a search for the first and the last place.
+#[cfg(feature = "webgl")]
+const NOWHERE: Range<u32> = Range { start: u32::MAX, end: 0 };
+
+/// Which vertices have a place for what morphs do.
+#[cfg(feature = "webgl")]
+struct Morphed {
+    /// How many places there are.
+    count: u32,
+    /// The places that each target needs.
+    targets: Vec<Range<u32>>,
+    /// The bits of a joint number that say which joint it is.
+    joint_mask: u32,
 }
 
 /// Bytes of a vertex in the two buffers of [`Vertices::Drawn`].
@@ -629,13 +644,15 @@ fn in_pieces(indices: &[u32], most: u32) -> Option<(Vec<u16>, Vec<Piece>)> {
 
 impl Builder {
     /// Gives each vertex with morphs a number from 1, in place of its last weight, which follows from the
-    /// others. The morph ranges then go by these numbers. If there are too many, vertices keep their own
-    /// numbers, and 65535 stands for that. Returns how many places that needs.
+    /// others. If 16 bits are too few, the rest is in the upper bits of its joints. The morph ranges then
+    /// go by these numbers. If there are too many joints for that, vertices keep their own numbers, and
+    /// 65535 stands for that.
     #[cfg(feature = "webgl")]
-    fn number_morphed(&mut self) -> u32 {
+    fn number_morphed(&mut self) -> Morphed {
         let has_any = |range: &[u32]| range[0] < range[1];
         let count = self.first_delta.windows(2).filter(|range| has_any(range)).count() as u32;
-        let fits = count < u16::MAX.into();
+        let is_small = count < u16::MAX.into();
+        let fits = is_small || self.joints.len() <= 1 << 12;
         let mut kept = vec![0];
         for (vertex, range) in self.vertices.iter_mut().zip(self.first_delta.windows(2)) {
             debug_assert_eq!(vertex.weights.iter().map(|w| u32::from(*w)).sum::<u32>(), 65535);
@@ -644,16 +661,27 @@ impl Builder {
                 true if fits => {
                     // Vertices without morphs have no numbers between.
                     kept.push(range[1]);
-                    kept.len() as u16 - 1
+                    let number = kept.len() - 1;
+                    for (i, joint) in vertex.joints.iter_mut().enumerate() {
+                        *joint |= ((number >> (16 + 4 * i) & 15) << 12) as u16;
+                    }
+                    number as u16
                 }
                 true => u16::MAX,
             };
         }
-        if !fits {
-            return self.vertices.len() as u32;
+        if fits {
+            self.first_delta = kept;
         }
-        self.first_delta = kept;
-        count
+        let mut targets = vec![NOWHERE; self.targets.len()];
+        for (place, range) in (0..).zip(self.first_delta.windows(2)) {
+            for delta in &self.deltas[range[0] as usize..range[1] as usize] {
+                let target = &mut targets[delta.target as usize];
+                *target = target.start.min(place)..place + 1;
+            }
+        }
+        let count = self.first_delta.len() as u32 - 1;
+        Morphed { count, targets, joint_mask: if is_small || !fits { 0xffff } else { 0xfff } }
     }
 
     /// Bytes of the largest buffer.
@@ -1828,11 +1856,13 @@ impl Avatar {
         let data = |kind, contents: &[u8]| loader.posing.filled(device, queue, kind, contents);
         let has_buffers = loader.posing.has_buffers();
         #[cfg(feature = "webgl")]
-        let morphed = if has_buffers { 0 } else { built.number_morphed() };
+        let morphed = (!has_buffers).then(|| built.number_morphed());
         let vertices = std::mem::take(&mut built.vertices);
-        let vertices = match has_buffers {
+        #[cfg(not(feature = "webgl"))]
+        let morphed: Option<()> = None;
+        let vertices = match morphed {
             #[cfg(feature = "webgl")]
-            false => Vertices::Drawn {
+            Some(morphed) => Vertices::Drawn {
                 places: split(device, queue, "oxivrm places", &vertices, Vertex::place),
                 normals: split(device, queue, "oxivrm normals", &vertices, Vertex::normals),
                 morphed,
@@ -1909,13 +1939,13 @@ impl Avatar {
         let (stored, count) = match &shared.vertices {
             Vertices::Stored(data) => (Some(data), shared.vertex_count),
             #[cfg(feature = "webgl")]
-            Vertices::Drawn { morphed, .. } => (None, *morphed),
+            Vertices::Drawn { morphed, .. } => (None, morphed.count),
         };
         let joints = posing.joints(device, shared.joints.len(), count);
         let weights = posing.empty(device, Kind::Weights, shared.targets.len().max(1) * 8);
         let pose_params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("oxivrm pose settings"),
-            size: 16,
+            size: 32,
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -2006,6 +2036,15 @@ impl Avatar {
         let morphs = old != self.weight_data;
         if morphs {
             self.weights.write(queue, cast_slice(&self.weight_data));
+            #[cfg(feature = "webgl")]
+            if let Vertices::Drawn { morphed, .. } = &self.shared.vertices {
+                // Often only a few morphs do something now, and most of them only to the face.
+                let now =
+                    self.weight_data.iter().zip(&morphed.targets).filter(|(weight, _)| weight[0] != 0.0);
+                let places = now
+                    .fold(NOWHERE, |all, (_, target)| all.start.min(target.start)..all.end.max(target.end));
+                self.mesh.morph_only(places, morphed.joint_mask);
+            }
         }
         if morphs || self.mesh.follows_joints() {
             *self.posed_state.get_mut().unwrap_or_else(PoisonError::into_inner) = Posed::default();
@@ -2294,23 +2333,44 @@ mod tests {
     #[cfg(feature = "webgl")]
     #[test]
     fn vertices_with_morphs_get_numbers() {
-        let vertex = Vertex { weights: [65535, 0, 0, 0], ..Vertex::zeroed() };
-        let mut built =
-            Builder { vertices: vec![vertex; 5], first_delta: vec![0, 0, 3, 3, 3, 4], ..Default::default() };
-        assert_eq!(built.number_morphed(), 2);
-        assert_eq!(built.vertices.iter().map(|v| v.weights[3]).collect::<Vec<_>>(), [0, 1, 0, 0, 2]);
-        assert_eq!(built.first_delta, [0, 3, 4]);
-        // Too many for 16 bits.
-        let count = 65535;
+        let vertex = Vertex { weights: [65535, 0, 0, 0], joints: [7, 0, 0, 0], ..Vertex::zeroed() };
+        let delta = |target| Delta { target, position: [0; 3], normal: 0 };
+        let target = (0, 0, 1.0);
+        let joint = Joint { node: 0, inverse_bind: Mat4::IDENTITY, reach: (Vec3::ZERO, Vec3::ZERO) };
         let mut built = Builder {
-            vertices: vec![vertex; count],
-            first_delta: (0..=count as u32).collect(),
+            vertices: vec![vertex; 5],
+            first_delta: vec![0, 0, 3, 3, 3, 4],
+            deltas: [0, 1, 2, 1].map(delta).to_vec(),
+            targets: vec![target; 4],
             ..Default::default()
         };
-        assert_eq!(built.number_morphed(), count as u32);
-        assert!(
-            built.vertices.iter().all(|v| v.weights[3] == u16::MAX) && built.first_delta.len() == count + 1
-        );
+        let morphed = built.number_morphed();
+        assert_eq!((morphed.count, morphed.joint_mask), (2, 0xffff));
+        assert_eq!(morphed.targets, [0..1, 0..2, 0..1, NOWHERE]);
+        assert_eq!(built.vertices.iter().map(|v| v.weights[3]).collect::<Vec<_>>(), [0, 1, 0, 0, 2]);
+        assert_eq!(built.first_delta, [0, 3, 4]);
+        // Too many for 16 bits, with few or many joints.
+        let count = 70000;
+        for joints in [100, 5000] {
+            let mut built = Builder {
+                vertices: vec![vertex; count],
+                first_delta: (0..=count as u32).collect(),
+                deltas: vec![delta(0); count],
+                targets: vec![target],
+                joints: (0..joints).map(|_| joint.clone()).collect(),
+                ..Default::default()
+            };
+            let morphed = built.number_morphed();
+            assert_eq!((morphed.count, &morphed.targets[0]), (count as u32, &(0..count as u32)));
+            let last = built.vertices[count - 1];
+            if joints == 100 {
+                assert_eq!(morphed.joint_mask, 0xfff);
+                assert_eq!((last.joints, last.weights[3]), ([0x1007, 0, 0, 0], 4464));
+            } else {
+                assert_eq!(morphed.joint_mask, 0xffff);
+                assert_eq!((last.joints, last.weights[3]), ([7, 0, 0, 0], 65535));
+            }
+        }
     }
 
     fn short(draws: &[&[u32]]) -> Option<(Vec<u16>, Vec<i32>)> {

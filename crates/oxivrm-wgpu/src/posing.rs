@@ -195,11 +195,23 @@ impl Mesh {
 
     /// The settings for the shaders. `count` is the number of vertices to move, and `soften` how much
     /// to calm the shading on faces.
-    pub fn settings(&self, count: u32, soften: f32) -> [u32; 4] {
+    pub fn settings(&self, count: u32, soften: f32) -> [u32; 8] {
         match &self.result {
-            Moved::Buffer(_) => [count, soften.to_bits(), 0, 0],
+            Moved::Buffer(_) => [count, soften.to_bits(), 0, 0, 0, 0, 0, 0],
             #[cfg(feature = "webgl")]
-            Moved::Later(moved) => [moved.morphed, soften.to_bits(), moved.first_row, 0],
+            Moved::Later(moved) => {
+                let count = moved.now.len() as u32;
+                [count, soften.to_bits(), moved.first_row, moved.now.start, moved.joint_mask, 0, 0, 0]
+            }
+        }
+    }
+
+    /// Says which places morphs change now. Nothing reads the others.
+    #[cfg(feature = "webgl")]
+    pub fn morph_only(&mut self, places: std::ops::Range<u32>, joint_mask: u32) {
+        if let Moved::Later(moved) = &mut self.result {
+            moved.now = if places.is_empty() { 0..0 } else { places };
+            moved.joint_mask = joint_mask;
         }
     }
 }
@@ -373,7 +385,7 @@ impl Posing {
     }
 
     /// Moves the first vertices of each mesh, as many as the number says. On WebGL, only finds out what
-    /// morphs do, and to all vertices.
+    /// morphs do, and to all vertices that any of them moves now.
     pub fn run(&self, encoder: &mut wgpu::CommandEncoder, meshes: &[(&Mesh, u32)]) {
         const MOST: u32 = 65535;
         if meshes.is_empty() {

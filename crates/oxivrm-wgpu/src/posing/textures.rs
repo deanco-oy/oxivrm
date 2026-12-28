@@ -5,6 +5,8 @@
 //! morphs do, one pixel for each vertex that has any: how far its position moves in the first layer, and
 //! its normal in the second.
 
+use std::ops::Range;
+
 use wgpu::{BindGroupLayout, BindingType, ShaderStages, TextureFormat, TextureUsages, TextureView};
 
 use super::{Data, Kind};
@@ -121,9 +123,11 @@ pub(super) struct Moved {
     /// Of the texture that `for_moves` made.
     layers: [TextureView; 2],
     pub group: wgpu::BindGroup,
-    /// How many vertices have a pixel for their morphs, and where these begin.
-    pub morphed: u32,
+    /// Where the pixels for morphs begin.
     pub first_row: u32,
+    /// Those that change something now.
+    pub now: Range<u32>,
+    pub joint_mask: u32,
 }
 
 impl Moved {
@@ -149,7 +153,13 @@ impl Moved {
             params.as_entire_binding(),
         ];
         let first_row = texture.height() - morphed.div_ceil(WIDTH);
-        Self { layers, group: group(device, &pipeline.drawn, &resources), morphed, first_row }
+        Self {
+            layers,
+            group: group(device, &pipeline.drawn, &resources),
+            first_row,
+            now: 0..0,
+            joint_mask: 0xffff,
+        }
     }
 
     pub fn run(
@@ -158,7 +168,7 @@ impl Moved {
         pipeline: &wgpu::RenderPipeline,
         data: &wgpu::BindGroup,
     ) {
-        if self.morphed == 0 {
+        if self.now.is_empty() {
             return;
         }
         let attachments = self.layers.each_ref().map(|view| {
@@ -177,7 +187,8 @@ impl Moved {
         });
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, data, &[]);
-        pass.set_scissor_rect(0, self.first_row, WIDTH, self.morphed.div_ceil(WIDTH));
+        let (first, end) = (self.now.start / WIDTH, self.now.end.div_ceil(WIDTH));
+        pass.set_scissor_rect(0, self.first_row + first, WIDTH, end - first);
         pass.draw(0..3, 0..1);
     }
 }
