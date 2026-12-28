@@ -5,12 +5,14 @@
 import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { brotliCompressSync, gzipSync } from "node:zlib";
 import { build, transformSync } from "esbuild";
 import { choose } from "./choose.mjs";
 import { notices } from "./notices.mjs";
+import { check, hide } from "./paths.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "../..");
@@ -30,13 +32,22 @@ const only = (names) => ["--no-default-features", `--features=${names.join(",")}
 const allowed = ["bulk-memory", "multivalue", "mutable-globals", "nontrapping-float-to-int"];
 allowed.push("reference-types", "sign-ext", "simd");
 const optimizer = join(dirname(createRequire(import.meta.url).resolve("binaryen/package.json")), "bin/wasm-opt");
+const hidden = hide({
+  home: homedir(),
+  oxivrm: root,
+  build: resolve(root, target),
+  cargo: resolve(root, process.env.CARGO_HOME ?? join(homedir(), ".cargo")),
+  rust: execFileSync("rustc", ["--print", "sysroot"], { cwd: root, encoding: "utf8" }).trim(),
+});
 const strip = ["--strip-debug", "--strip-producers", "--strip-target-features"];
 
 /** Writes the core with these features to a folder. */
 const compile = (folder, features) => {
   const cargo = ["build", "--profile", "web", "-p", "oxivrm-web", "--target", "wasm32-unknown-unknown"];
   // Every browser with WebGPU has these instructions, and those of the last years without it.
-  run("cargo", [...cargo, ...only(features)], { RUSTFLAGS: "-Ctarget-feature=+simd128" });
+  // Folders can have spaces, so these flags are not in RUSTFLAGS, which Cargo splits there.
+  const flags = ["-Ctarget-feature=+simd128", ...hidden].join("\x1f");
+  run("cargo", [...cargo, ...only(features)], { CARGO_ENCODED_RUSTFLAGS: flags });
   mkdirSync(folder, { recursive: true });
   const built = join(target, "wasm32-unknown-unknown/web/oxivrm_web.wasm");
   run("wasm-bindgen", ["--target", "web", "--out-dir", folder, "--out-name", "oxivrm_core", built]);
@@ -110,3 +121,5 @@ for (const file of [...all, ...others, ...(folders[1] ? others.map((file) => `we
   const kb = (size) => `${(size / 1000).toFixed(0)} KB`;
   console.log(`${file}: ${kb(bytes.length)}, gzip ${kb(gzipSync(bytes).length)}, brotli ${kb(brotliCompressSync(bytes).length)}`);
 }
+
+check(dist, homedir());

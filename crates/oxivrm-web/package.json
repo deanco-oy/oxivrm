@@ -75,7 +75,7 @@
   "scripts": {
     "prepack": "node build.mjs",
     "build": "node build.mjs",
-    "test": "node --test tests/choose.mjs && node tests/browser.mjs && node tests/parts.mjs && node tests/browser.mjs --webgl && node tests/parts.mjs --webgl && node tests/examples.mjs && node tests/three.mjs"
+    "test": "node --test tests/choose.mjs tests/paths.mjs && node tests/browser.mjs && node tests/parts.mjs && node tests/browser.mjs --webgl && node tests/parts.mjs --webgl && node tests/examples.mjs && node tests/three.mjs"
   },
   "peerDependencies": {
     "three": ">=0.180.0"
