@@ -515,6 +515,51 @@ await test(
 );
 
 await test(
+  "an animation is cut and stays in place, and the page moves its time",
+  () => {
+    const { Motion } = oxivrm;
+    const walk = Motion.empty();
+    const arm = (angle) => [0, 0, Math.sin(angle), Math.cos(angle)];
+    walk.setBone("leftUpperArm", [0, 1, 2], [arm(0), arm(0.5), arm(0)].flat());
+    walk.setHips([0, 1, 2], [0, 1, 0, 0.1, 1.1, 1, 0, 1, 2]);
+    walk.setExpression("happy", [0, 1], [0, 1]);
+    const [piece, still, sway] = [walk.cut(0.5, 1.5), walk.inPlace(), walk.inPlace(true)];
+    const pose = (motion, time) => {
+      avatar.play(motion, { fade: 0, repeat: "hold", layer: 3 });
+      avatar.setSpeed(0, 3);
+      avatar.seek(time, 3);
+      viewer.animate(0);
+      return [avatar.boneRotation("leftUpperArm")[2], ...avatar.hipsPosition];
+    };
+    const found = {
+      bones: walk.bones,
+      expressions: walk.expressions,
+      durations: [walk, piece, walk.cut(1.5), still].map(({ duration }) => duration),
+      whole: pose(walk, 1),
+      piece: pose(piece, 0.5),
+      still: pose(still, 1),
+      sway: pose(sway, 1),
+    };
+    try {
+      walk.cut(3);
+    } catch (error) {
+      found.message = error.message;
+    }
+    avatar.stop(0, 3);
+    run(2);
+    for (const motion of [walk, piece, still, sway]) motion.free();
+    return found;
+  },
+  ({ bones, expressions, durations, whole, piece, still, sway, message }) => {
+    assert.deepEqual([bones, expressions, durations], [["hips", "leftUpperArm"], ["happy"], [2, 1, 0.5, 2]]);
+    const near = (one, other) => one.every((value, i) => Math.abs(value - other[i]) < 1e-4);
+    assert.ok(Math.abs(whole[0] - Math.sin(0.5)) < 1e-4 && whole[3] > 0.5 && near(whole, piece));
+    assert.ok(near(still, [whole[0], 0, whole[2], 0]) && near(sway, [whole[0], whole[1], whole[2], 0]));
+    assert.match(message, /there is nothing between 3 and 2 seconds/);
+  },
+);
+
+await test(
   "hair and clothes swing as the page wants, and can be held",
   () => {
     const names = avatar.swingingBones;
@@ -529,6 +574,27 @@ await test(
     avatar.setSwing({ gravity: 0.5 }, names[0]);
     found.some = names.filter((name) => avatar.getSwing(name).gravity === 0.5).length;
     found.wrong = avatar.setSwing({ gravity: 1 }, "nothing");
+    // By the number of a strand, and by a VRM bone.
+    const last = names.length - 1;
+    avatar.setSwing({ gravity: 0.25 }, last);
+    const { swingingNodes, nodeNames, nodeParents } = avatar;
+    const below = (top) => [...swingingNodes].map((node) => {
+      while (node !== top && node >= 0) node = nodeParents[node];
+      return node === top;
+    });
+    const fits = (gravity, wanted) => names.every((_, i) => (avatar.getSwing(i).gravity === gravity) === wanted[i]);
+    found.numbers = [
+      names.every((name, i) => name === nodeNames[swingingNodes[i]]),
+      fits(0.25, below(swingingNodes[last])),
+      avatar.setSwing({ gravity: 0.75 }, "head"),
+      avatar.setSwing({}, names.length) || avatar.getSwing(-1) !== undefined,
+    ];
+    const hair = names.map((_, i) => avatar.getSwing(i).gravity === 0.75);
+    const count = hair.filter(Boolean).length;
+    found.numbers.push(count > 0 && count < names.length, avatar.colliderCount > 0);
+    const place = avatar.bonePosition("hips");
+    const nearest = [undefined, "head", last, "nothing"].map((within) => avatar.nearestStrand(...place, within));
+    found.within = [nearest[0].distance <= nearest[1].distance, hair[nearest[1].strand], below(swingingNodes[last])[nearest[2].strand], nearest[3] === undefined];
     avatar.setSwing(swing);
     run(120);
 
@@ -552,6 +618,8 @@ await test(
     return found;
   },
   (found) => {
+    assert.deepEqual(found.numbers, [true, true, true, false, true, true]);
+    assert.deepEqual(found.within, [true, true, true, true]);
     assert.ok(found.names > 5 && found.keys === 6 && found.none === undefined && found.wrong === false);
     assert.ok(found.all && found.some >= 1 && found.some < found.names && found.near);
     assert.ok(found.floating > 30 && found.held > 5 && found.dropped < found.held && found.pushed > 5);
@@ -1583,6 +1651,12 @@ await test(
     const headNode = humanBones.head.node;
     const close = (one, other) => one.every((value, i) => Math.abs(value - other[i]) < 1e-5);
     const up = json.nodes.findIndex(({ children = [] }) => children.includes(headNode));
+    const [below, above] = [headNode, up].map((node) => avatar.nodePosition(node));
+    const toHead = [0, 1, 2].map((i) => below[i] - above[i]);
+    const [qx, qy, qz, qw] = avatar.nodeRotation(nodeNames[up]);
+    const [vx, vy, vz] = json.nodes[headNode].translation;
+    const [tx, ty, tz] = [2 * (qy * vz - qz * vy), 2 * (qz * vx - qx * vz), 2 * (qx * vy - qy * vx)];
+    const leads = [vx + qw * tx + qy * tz - qz * ty, vy + qw * ty + qz * tx - qx * tz, vz + qw * tz + qx * ty - qy * tx];
     let message;
     try {
       avatar.readBones(new Float32Array(5));
@@ -1599,10 +1673,12 @@ await test(
         close([...avatar.nodePosition(headNode)], [...avatar.bonePosition("head")]),
         close([...avatar.nodePosition(nodeNames[headNode])], [...avatar.bonePosition("head")]),
         nodeParents[headNode] === up,
+        // The bone above the head leads to it.
+        close(toHead.map((value) => value / Math.hypot(...toHead)), leads.map((value) => value / Math.hypot(...leads))),
         nodeParents.length === nodeNames.length,
         nodeParents.includes(-1),
       ],
-      none: ["nothing", -1, 0.5, nodeNames.length].map((node) => avatar.nodePosition(node) === undefined),
+      none: ["nothing", -1, 0.5, nodeNames.length].map((node) => (avatar.nodePosition(node) ?? avatar.nodeRotation(node)) === undefined),
       message,
     };
     for (const one of [plain, avatar]) one.free();
@@ -1612,7 +1688,7 @@ await test(
   (found) => {
     assert.deepEqual(found.extras, { outfit: "winter", steps: [1, 2] });
     assert.ok(found.bones && found.far < 1e-5 && found.same);
-    assert.deepEqual([...found.nodes, ...found.none], Array(9).fill(true));
+    assert.deepEqual([...found.nodes, ...found.none], Array(10).fill(true));
     assert.match(found.message, /readBones needs room for \d+ numbers and not 5/);
   },
 );

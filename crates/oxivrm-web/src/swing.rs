@@ -1,29 +1,50 @@
 //! Hair and clothes that swing, and what they bump into.
 
-use oxivrm::{Shape, glam::Vec3};
+use oxivrm::{Bone, Shape, Vrm, glam::Vec3};
 use wasm_bindgen::prelude::*;
 
 use crate::{
     Avatar, error,
-    values::{get, list, number, object, three},
+    values::{get, list, number, object, place, three},
 };
 
 /// Swinging hair and clothes. A strand is a bone and everything that swings below it.
 #[wasm_bindgen]
 impl Avatar {
-    /// The names of the bones that swing, as the file calls them.
+    /// The names of the bones that swing, as the file calls them. Those without a name have "". Their places
+    /// here are the numbers of the strands.
     #[wasm_bindgen(getter, js_name = swingingBones)]
     pub fn swinging_bones(&self) -> Vec<String> {
         let vrm = &self.0.borrow().vrm;
-        vrm.springs.joints().iter().filter_map(|joint| vrm.nodes[joint.node].name.clone()).collect()
+        let name = |joint: &oxivrm::Joint| vrm.nodes[joint.node].name.clone().unwrap_or_default();
+        vrm.springs.joints().iter().map(name).collect()
+    }
+
+    /// For each of `swingingBones`, its place in `nodeNames`.
+    #[cfg(feature = "nodes")]
+    #[wasm_bindgen(getter, js_name = swingingNodes)]
+    pub fn swinging_nodes(&self) -> Vec<u32> {
+        self.0.borrow().vrm.springs.joints().iter().map(|joint| joint.node as u32).collect()
+    }
+
+    /// How many balls, capsules and planes the file has for hair and clothes to bump into, on the avatar's
+    /// own body.
+    #[wasm_bindgen(getter, js_name = colliderCount)]
+    pub fn collider_count(&self) -> usize {
+        self.0.borrow().vrm.springs.colliders.len()
     }
 
     /// `Avatar.getSwing` in index.d.ts.
     #[wasm_bindgen(js_name = getSwing, skip_typescript)]
-    pub fn get_swing(&self, bone: &str) -> JsValue {
+    pub fn get_swing(&self, which: &JsValue) -> JsValue {
         let vrm = &self.0.borrow().vrm;
-        let found = |joint: &&oxivrm::Joint| vrm.nodes[joint.node].name.as_deref() == Some(bone);
-        let Some(joint) = vrm.springs.joints().iter().find(found) else { return JsValue::UNDEFINED };
+        let (joints, name) = (vrm.springs.joints(), which.as_string());
+        let named = || {
+            let name = name.as_deref()?;
+            joints.iter().position(|joint| vrm.nodes[joint.node].name.as_deref() == Some(name))
+        };
+        let Some(found) = place(which, joints.len()).or_else(named) else { return JsValue::UNDEFINED };
+        let joint = &joints[found];
         let settings = joint.settings;
         object([
             ("stiffness", settings.stiffness.into()),
@@ -37,16 +58,11 @@ impl Avatar {
 
     /// `Avatar.setSwing` in index.d.ts.
     #[wasm_bindgen(js_name = setSwing, skip_typescript)]
-    pub fn set_swing(&self, settings: &JsValue, bone: Option<String>) -> Result<bool, JsError> {
+    pub fn set_swing(&self, settings: &JsValue, which: &JsValue) -> Result<bool, JsError> {
         let direction = get(settings, "gravityDirection");
         let direction = direction.map(|d| three(&d)).transpose()?.map(Vec3::from);
         let vrm = &mut self.0.borrow_mut().vrm;
-        let nodes = &vrm.nodes;
-        let is_below = |node: usize| {
-            let mut above = std::iter::successors(Some(node), |node| nodes[*node].parent());
-            bone.is_none() || above.any(|node| nodes[node].name == bone)
-        };
-        let chosen: Vec<bool> = vrm.springs.joints().iter().map(|joint| is_below(joint.node)).collect();
+        let chosen = below(vrm, which);
         for (joint, _) in vrm.springs.settings_mut().zip(&chosen).filter(|(_, chosen)| **chosen) {
             let parts = [
                 ("stiffness", &mut joint.stiffness),
@@ -65,11 +81,11 @@ impl Avatar {
 
     /// `Avatar.nearestStrand` in index.d.ts.
     #[wasm_bindgen(js_name = nearestStrand, skip_typescript)]
-    pub fn nearest_strand(&self, x: f32, y: f32, z: f32) -> JsValue {
+    pub fn nearest_strand(&self, x: f32, y: f32, z: f32, within: &JsValue) -> JsValue {
         let vrm = &self.0.borrow().vrm;
-        let Some((strand, distance)) = vrm.springs.nearest_joint(&vrm.nodes, Vec3::new(x, y, z)) else {
-            return JsValue::UNDEFINED;
-        };
+        let (point, chosen) = (Vec3::new(x, y, z), below(vrm, within));
+        let found = vrm.springs.nearest_joint_among(&vrm.nodes, point, |strand| chosen[strand]);
+        let Some((strand, distance)) = found else { return JsValue::UNDEFINED };
         let name = vrm.nodes[vrm.springs.joints()[strand].node].name.as_deref();
         object([
             ("strand", (strand as u32).into()),
@@ -132,6 +148,30 @@ impl Avatar {
     pub fn settle_swing(&self) {
         self.0.borrow_mut().vrm.springs.settle();
     }
+}
+
+/// For each strand, whether it is the one that is meant or hangs below it: a strand by its number, a VRM
+/// bone, or else a node by its name. Without `which`, all are.
+fn below(vrm: &Vrm, which: &JsValue) -> Vec<bool> {
+    let joints = vrm.springs.joints();
+    if which.is_undefined() || which.is_null() {
+        return vec![true; joints.len()];
+    }
+    let tops: Vec<usize> = match which.as_string() {
+        None => place(which, joints.len()).map(|strand| joints[strand].node).into_iter().collect(),
+        // First, because meshes are often called "head" too.
+        Some(name) => match Bone::from_name(&name).and_then(|bone| vrm.humanoid.node(bone)) {
+            Some(node) => vec![node],
+            None => {
+                let is_named = |node: &usize| vrm.nodes[*node].name.as_ref() == Some(&name);
+                (0..vrm.nodes.len()).filter(is_named).collect()
+            }
+        },
+    };
+    let is_below = |node: usize| {
+        std::iter::successors(Some(node), |node| vrm.nodes[*node].parent()).any(|node| tops.contains(&node))
+    };
+    joints.iter().map(|joint| is_below(joint.node)).collect()
 }
 
 /// Reads an `Obstacle` of index.d.ts.

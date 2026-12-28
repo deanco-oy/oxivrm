@@ -786,8 +786,20 @@ impl SpringBones {
     /// The joint whose bone ends closest to a point in the world, and how far
     /// away that is.
     pub fn nearest_joint(&self, nodes: &Nodes, point: Vec3) -> Option<(usize, f32)> {
+        self.nearest_joint_among(nodes, point, |_| true)
+    }
+
+    /// Like [`SpringBones::nearest_joint`], but only looks at the joints that `among`
+    /// accepts. It gets their places in [`SpringBones::joints`].
+    pub fn nearest_joint_among(
+        &self,
+        nodes: &Nodes,
+        point: Vec3,
+        among: impl Fn(usize) -> bool,
+    ) -> Option<(usize, f32)> {
         let distance = |joint: &Joint| nodes[joint.node].world().transform_point3(joint.end).distance(point);
-        self.joints.iter().map(distance).enumerate().min_by(|a, b| a.1.total_cmp(&b.1))
+        let joints = self.joints.iter().enumerate().filter(|(i, _)| among(*i));
+        joints.map(|(i, joint)| (i, distance(joint))).min_by(|a, b| a.1.total_cmp(&b.1))
     }
 
     /// Changes the speed of joints near a point, for a poke, a pat or a blast.

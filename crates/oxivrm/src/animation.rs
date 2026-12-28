@@ -183,6 +183,62 @@ impl<T: Numbers> Track<T> {
     }
 }
 
+impl<T: Numbers> Track<T> {
+    /// Keeps what is between two times, and begins at 0.
+    fn cut(&mut self, start: f32, end: f32) {
+        let cubic = self.interpolation == Interpolation::Cubic;
+        let last = self.times.len() - 1;
+        // A tangent is a speed here, so a cut piece of a cubic curve is a cubic curve again. The numbers
+        // of a rotation are only normalized after that, so its curve stays exactly the same.
+        let key = |time: f32| -> Vec<T> {
+            if !cubic {
+                return vec![self.sample(time)];
+            }
+            let next = self.times.partition_point(|t| *t <= time);
+            if next == 0 || next > last {
+                let i = if next == 0 { 0 } else { last };
+                let still = T::join(Vec4::ZERO);
+                return vec![still, self.values[i * 3 + 1], still];
+            }
+            let (from, to) = (self.times[next - 1], self.times[next]);
+            let (span, t) = (to - from, (time - from) / (to - from));
+            let [a, out, into, b] =
+                [next * 3 - 2, next * 3 - 1, next * 3, next * 3 + 1].map(|i| self.values[i].split());
+            let (t2, t3) = (t * t, t * t * t);
+            let value = a * (2.0 * t3 - 3.0 * t2 + 1.0)
+                + out * ((t3 - 2.0 * t2 + t) * span)
+                + b * (3.0 * t2 - 2.0 * t3)
+                + into * ((t3 - t2) * span);
+            let speed = (b - a) * (6.0 * (t - t2) / span)
+                + out * (3.0 * t2 - 4.0 * t + 1.0)
+                + into * (3.0 * t2 - 2.0 * t);
+            vec![T::join(speed), T::join(value), T::join(speed)]
+        };
+        let (mut times, mut values) = (Vec::new(), Vec::new());
+        // Before the first key and after the last one, nothing moves and no key is needed.
+        if start >= self.times[0] || end <= self.times[0] {
+            times.push(0.0);
+            values.extend(key(start));
+        }
+        let size = if cubic { 3 } else { 1 };
+        // Of a sudden change right at the end, only what is before it belongs to this piece.
+        let first_at_end = self.times.iter().position(|time| *time == end);
+        let is_inside = |i: usize, time: f32| {
+            time > start
+                && (time < end || time == end && (first_at_end == Some(i) || end == self.times[last]))
+        };
+        for (i, time) in self.times.iter().enumerate().filter(|(i, time)| is_inside(*i, **time)) {
+            times.push(time - start);
+            values.extend_from_slice(&self.values[i * size..(i + 1) * size]);
+        }
+        if end > self.times[0] && end < self.times[last] && first_at_end.is_none() && end > start {
+            times.push(end - start);
+            values.extend(key(end));
+        }
+        (self.times, self.values) = (times, values);
+    }
+}
+
 /// Puts tangents around each value, as [`Interpolation::Cubic`] wants them. Each is
 /// a mean of the speeds before and after the key that never swings past a key.
 fn with_tangents<T: Numbers>(times: &[f32], values: &[T]) -> Vec<T> {
@@ -359,6 +415,58 @@ impl Animation {
         self.gaze.iter_mut().for_each(|track| track.thin(0.001));
         self.hips.iter_mut().for_each(|track| track.thin(0.0005));
         self.faces.iter_mut().for_each(|(_, track)| track.thin(0.002));
+    }
+
+    /// The bones that it moves, or holds in a pose. Those that it leaves alone go on with
+    /// what plays on a lower layer.
+    pub fn bones(&self) -> impl Iterator<Item = Bone> {
+        let turns = |bone: Bone| self.bones.iter().any(|(moved, _)| *moved == bone);
+        let moves = move |bone: &Bone| turns(*bone) || *bone == Bone::Hips && self.hips.is_some();
+        Bone::ALL.into_iter().filter(moves)
+    }
+
+    /// The names of the expressions that it moves.
+    pub fn expressions(&self) -> impl Iterator<Item = &str> {
+        self.faces.iter().map(|(name, _)| name.as_str())
+    }
+
+    /// Keeps only what is between two times in seconds, which then begins at 0. Times in
+    /// [`Animation::extras`] stay as they are, because only the app knows them.
+    pub fn cut(&mut self, start: f32, end: f32) {
+        let within = |time: f32| if time.is_nan() { 0.0 } else { time.clamp(0.0, self.duration) };
+        let start = within(start);
+        let end = within(end).max(start);
+        self.bones.iter_mut().for_each(|(_, track)| track.cut(start, end));
+        self.gaze.iter_mut().for_each(|track| track.cut(start, end));
+        self.hips.iter_mut().for_each(|track| track.cut(start, end));
+        self.faces.iter_mut().for_each(|(_, track)| track.cut(start, end));
+        self.duration = end - start;
+    }
+
+    /// Keeps the hips above one place on the floor, for walks and dances that would leave
+    /// it. They still go up and down, and turn.
+    ///
+    /// With `sway`, only the straight way from the first to the last key is taken out. That
+    /// keeps the weight going from foot to foot, and suits walks that go straight at an
+    /// even speed. What wanders around still does.
+    pub fn stay_in_place(&mut self, sway: bool) {
+        let Some(track) = &mut self.hips else { return };
+        let cubic = track.interpolation == Interpolation::Cubic;
+        let size = if cubic { 3 } else { 1 };
+        let value = |i: usize| track.values[if cubic { i * 3 + 1 } else { i }];
+        let last = track.times.len() - 1;
+        let (first, begin) = (value(0), track.times[0]);
+        let span = track.times[last] - begin;
+        let speed = if span > 0.0 { (value(last) - first) / span } else { Vec3::ZERO };
+        for (i, value) in track.values.iter_mut().enumerate() {
+            let is_tangent = cubic && i % 3 != 1;
+            let line = match is_tangent {
+                true => speed,
+                false => first + speed * (track.times[i / size] - begin),
+            };
+            let kept = if sway { *value - line } else { Vec3::ZERO };
+            *value = Vec3::new(kept.x, value.y, kept.z);
+        }
     }
 
     fn lengthen(&mut self, end: Option<f32>) {

@@ -538,8 +538,11 @@ impl Viewer {
         hit(avatar, Vec3::new(x, y, z), Vec3::new(right, up, back))
     }
 
-    /// Moves the animations of all avatars on. What the page changes afterwards goes on top of them.
-    #[wasm_bindgen(skip_typescript)]
+    /// Moves only the animations of all avatars on by `seconds`, and draws nothing. `frame` does it by itself.
+    ///
+    /// For pages that set the time of animations with `seek`: after `animate(0)`, `boneRotation` and
+    /// `hipsPosition` tell the new pose, before the next picture. It takes back what `adjustBone` and `adjustHips`
+    /// did for this frame, and `events` then has only what this call did.
     pub fn animate(&mut self, seconds: f32) {
         for character in &self.characters {
             character.borrow_mut().animate(seconds);

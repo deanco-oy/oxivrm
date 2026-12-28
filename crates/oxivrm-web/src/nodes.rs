@@ -45,6 +45,12 @@ fn turn(vrm: &mut Vrm, node: usize, rotation: Quat) {
     }
 }
 
+/// Finds a node by its name or its place.
+fn find(nodes: &oxivrm::Nodes, node: &JsValue) -> Option<usize> {
+    let named = |name: String| nodes.iter().position(|node| node.name.as_ref() == Some(&name));
+    place(node, nodes.len()).or_else(|| named(node.as_string()?))
+}
+
 impl Posed {
     /// `vrm` must be as it was loaded.
     pub fn new(vrm: &Vrm) -> Self {
@@ -78,9 +84,14 @@ impl Avatar {
     #[wasm_bindgen(js_name = nodePosition, skip_typescript)]
     pub fn node_position(&self, node: &JsValue) -> Option<Vec<f32>> {
         let nodes = &self.0.borrow().vrm.nodes;
-        let named = |name: String| nodes.iter().position(|node| node.name.as_ref() == Some(&name));
-        let at = place(node, nodes.iter().count()).or_else(|| named(node.as_string()?))?;
-        Some(nodes[at].world().w_axis.truncate().to_array().to_vec())
+        Some(nodes[find(nodes, node)?].world().w_axis.truncate().to_array().to_vec())
+    }
+
+    /// `Avatar.nodeRotation` in index.d.ts.
+    #[wasm_bindgen(js_name = nodeRotation, skip_typescript)]
+    pub fn node_rotation(&self, node: &JsValue) -> Option<Vec<f32>> {
+        let nodes = &self.0.borrow().vrm.nodes;
+        Some(nodes[find(nodes, node)?].world_rotation().to_array().to_vec())
     }
 
     /// Moves the whole skeleton, for pages that have their own animations. For each of `nodeNames`,

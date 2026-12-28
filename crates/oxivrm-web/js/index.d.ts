@@ -577,6 +577,11 @@ declare module "./oxivrm_core.js" {
      * its place in `nodeNames`, as names can repeat. `undefined` if there is none.
      */
     nodePosition(node: string | number): Float32Array | undefined;
+    /**
+     * How a node was turned in the last picture, as `[x, y, z, w]` in the world. This is about the axes that the file
+     * gave it, which differ from avatar to avatar. For a VRM bone, `worldRotation` means the same on all of them.
+     */
+    nodeRotation(node: string | number): Float32Array | undefined;
     // #endif
     // #if materials
     /**
@@ -590,11 +595,14 @@ declare module "./oxivrm_core.js" {
     // #endif
     // #if swing
     /**
-     * Changes how a bone from `swingingBones` and everything below it swings, or all bones without
-     * a name. Returns whether there is one. Use `getSwing` first to change it by a factor.
+     * Changes how a part and everything below it swings, or all without `which`. That is a strand by its number,
+     * which is its place in `swingingBones`, or a VRM bone, such as "head" for all hair, or else a node by its name
+     * in the file. A name that repeats means all of them. Returns whether anything swings there. Use `getSwing`
+     * first to change it by a factor.
      */
-    setSwing(settings: Swing, bone?: string): boolean;
-    getSwing(bone: string): Required<Swing> | undefined;
+    setSwing(settings: Swing, which?: string | number): boolean;
+    /** How a strand swings, by its number or its name in `swingingBones`. */
+    getSwing(which: string | number): Required<Swing> | undefined;
     /** Changes how much hair and clothes feel when the avatar moves. What is left out stays. */
     setSwingMotion(settings: SwingMotion): void;
     /**
@@ -605,9 +613,9 @@ declare module "./oxivrm_core.js" {
     setObstacles(obstacles: Obstacle[]): void;
     /**
      * The strand of hair or clothes that ends closest to a point in the world, for `holdStrand`,
-     * and how many meters away that is.
+     * and how many meters away that is. With `within`, only of what `setSwing` would change with it.
      */
-    nearestStrand(x: number, y: number, z: number): { strand: number; bone?: string; distance: number } | undefined;
+    nearestStrand(x: number, y: number, z: number, within?: string | number): { strand: number; bone?: string; distance: number } | undefined;
     // #endif
     /**
      * Adds an expression, or replaces the one with this name. `morphs` are names from

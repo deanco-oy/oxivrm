@@ -283,3 +283,91 @@ fn long_recordings_keep_their_time() {
     let late = |time| shown(&still, &recording, time).expressions.weight("late");
     assert_eq!((late(1000.0), late(1700.0), late(1900.0)), (Some(0.0), Some(0.0), Some(1.0)));
 }
+
+#[test]
+fn a_cut_piece_moves_like_the_whole() {
+    let Some(avatar) = load(SAMPLE_B) else { return };
+    for curve in [Curve::Linear, Curve::Smooth, Curve::Step] {
+        let mut whole = Animation::default();
+        let keys = [0.0, 0.8, -0.5, 1.2, 0.3].into_iter().enumerate().map(|(i, v)| (0.5 + i as f32 * 0.5, v));
+        let turn = |angle| Quat::from_rotation_y(angle) * Quat::from_rotation_x(angle / 2.0);
+        whole.set_bone(Bone::Head, curve, keys.clone().map(|(time, angle)| (time, turn(angle))));
+        whole.set_expression("happy", curve, keys.clone());
+        whole.set_hips(curve, keys.clone().map(|(time, v)| (time, Vec3::new(v, 1.0, time))));
+        whole.duration = 3.0;
+        // Between keys, on keys, before the first and after the last one.
+        for (start, end) in
+            [(0.7, 1.8), (1.0, 2.0), (0.0, 0.3), (0.2, 0.9), (2.2, 2.9), (2.6, 3.0), (0.0, 3.0)]
+        {
+            let mut piece = whole.clone();
+            piece.cut(start, end);
+            assert!((piece.duration - (end - start)).abs() < 1e-6);
+            // The last moment is left out, because `Step` changes there.
+            for i in 0..50 {
+                let time = (end - start) * (i as f32 + 0.5) / 50.0;
+                let (a, b) = (shown(&avatar, &whole, start + time), shown(&avatar, &piece, time));
+                let name = format!("{curve:?} from {start} to {end} at {time}");
+                let angle = a.humanoid.rotation(Bone::Head).angle_between(b.humanoid.rotation(Bone::Head));
+                assert!(angle < 2e-3, "{name}: {angle}");
+                let weight = |vrm: &Vrm| vrm.expressions.weight("happy").unwrap();
+                assert!((weight(&a) - weight(&b)).abs() < 1e-4, "{name}");
+                assert!(a.humanoid.hips_position().distance(b.humanoid.hips_position()) < 1e-4, "{name}");
+            }
+            assert_eq!(Animation::from_slice(&piece.to_vrma()).unwrap().duration, piece.duration);
+        }
+    }
+}
+
+#[test]
+fn a_cut_ends_before_a_sudden_change() {
+    let Some(avatar) = load(SAMPLE_B) else { return };
+    let mut jump = Animation::default();
+    jump.set_expression("happy", Curve::Linear, [(0.0, 0.2), (1.0, 0.2), (1.0, 0.9), (2.0, 0.9)]);
+    let (mut before, mut after) = (jump.clone(), jump.clone());
+    before.cut(f32::NEG_INFINITY, 1.0);
+    after.cut(1.0, f32::INFINITY);
+    let weight = |animation, time| shown(&avatar, animation, time).expressions.weight("happy").unwrap();
+    assert!((weight(&before, 1.0) - 0.2).abs() < 1e-5 && (weight(&after, 0.0) - 0.9).abs() < 1e-5);
+    before.cut(0.8, 0.2);
+    assert_eq!(before.duration, 0.0);
+}
+
+#[test]
+fn a_walk_can_stay_in_place() {
+    let Some(avatar) = load(SAMPLE_B) else { return };
+    let height = avatar.humanoid.rest_position(Bone::Hips).unwrap().y;
+    for curve in [Curve::Linear, Curve::Smooth] {
+        let mut walk = Animation::default();
+        let swing = |i: u32| if i % 2 == 0 { 0.03 } else { -0.03 };
+        let up = |i: u32| 1.0 + swing(i);
+        walk.set_hips(curve, (0..=4).map(|i| (i as f32 * 0.5, Vec3::new(swing(i), up(i), i as f32 * 0.6))));
+        assert_eq!(walk.bones().collect::<Vec<_>>(), [Bone::Hips]);
+        let (mut still, mut swaying) = (walk.clone(), walk.clone());
+        still.stay_in_place(false);
+        swaying.stay_in_place(true);
+        let mut most = 0.0f32;
+        for i in 0..=40 {
+            let time = i as f32 * 0.05;
+            let at = |animation| shown(&avatar, animation, time).humanoid.hips_position() / height;
+            let (a, b, c) = (at(&walk), at(&still), at(&swaying));
+            assert!((a.y - b.y).abs() < 1e-5 && (a.y - c.y).abs() < 1e-5);
+            assert!(b.x.abs() < 1e-5 && b.z.abs() < 1e-5);
+            // It starts and stops softly with `Smooth`, so that much of the way stays.
+            assert!(c.z.abs() < if curve == Curve::Linear { 1e-4 } else { 0.1 }, "{curve:?} {time}: {c}");
+            most = most.max((a.x - 0.03 - c.x).abs());
+        }
+        assert!(most < 1e-4, "the sway changed by {most}");
+    }
+    Animation::default().stay_in_place(true);
+}
+
+#[test]
+fn an_animation_tells_what_it_moves() {
+    let mut animation = raise();
+    animation.set_expression("happy", Curve::Linear, [(0.0, 1.0)]);
+    let bones: Vec<Bone> = animation.bones().collect();
+    assert!(bones.contains(&Bone::LeftUpperArm) && !bones.contains(&Bone::Hips));
+    animation.set_hips(Curve::Linear, [(0.0, Vec3::Y)]);
+    assert_eq!(animation.bones().next(), Some(Bone::Hips));
+    assert_eq!(animation.expressions().collect::<Vec<_>>(), ["happy"]);
+}

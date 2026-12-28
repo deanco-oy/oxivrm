@@ -175,6 +175,9 @@ fn a_grabbed_joint_reaches_and_swings_back() {
         let (joint, depth) = has_child.map(|(i, j)| (i, above(j.node))).max_by_key(|x| x.1).unwrap();
         let start = end(&vrm, joint);
         assert_eq!(vrm.springs.nearest_joint(&vrm.nodes, start).unwrap().0, joint, "{name}");
+        let other = vrm.springs.nearest_joint_among(&vrm.nodes, start, |other| other != joint);
+        assert!(other.is_some_and(|(other, _)| other != joint), "{name}");
+        assert_eq!(vrm.springs.nearest_joint_among(&vrm.nodes, start, |_| false), None, "{name}");
         let mut top = vrm.springs.joints()[joint].node;
         for _ in 0..depth {
             top = vrm.nodes[top].parent().unwrap();

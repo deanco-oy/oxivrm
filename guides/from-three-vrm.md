@@ -107,6 +107,7 @@ files for WebGPU out of it.
 | both for many bones, in every frame | `avatar.readBones(numbers)`, in the order of `avatar.bones` |
 | `getRawBoneNode("leftHand").add(mug)` | `avatar.boneObject("leftHand").add(mug)`, with `oxivrm/three` |
 | `vrm.scene.getObjectByName("tail").getWorldPosition(...)`, `.parent` | `avatar.nodePosition("tail")`, `avatar.nodeParents` |
+| `vrm.scene.getObjectByName("tail").getWorldQuaternion(...)` | `avatar.nodeRotation("tail")` |
 | `getNormalizedBoneNode("hips").position` | `avatar.adjustHips(x, y, z)`, which moves them from where they are |
 | `vrm.humanoid.setNormalizedPose(pose)` | `avatar.setBone` for each bone |
 | `vrm.humanoid.autoUpdateHumanBones = false`, then moving the raw bones | `avatar.poseNodes(values)` for the whole skeleton |
@@ -158,6 +159,10 @@ In three-vrm only the eyes move. Here the head follows them. `avatar.setFollow(f
 | `action.setLoop(LoopOnce)` | `{ repeat: "once" }`, or `"hold"` for `clampWhenFinished` |
 | `action.timeScale`, `action.time` | `avatar.setSpeed(speed, layer)`, `avatar.seek(seconds, layer)` |
 | `mixer.addEventListener("finished", ...)` | `avatar.events` after a frame |
+| `clip.tracks`, to see what it moves | `motion.bones`, `motion.expressions` |
+| `AnimationUtils.subclip(...)` | `motion.cut(start, end)`, in seconds |
+| code of your own that keeps a walk in place | `motion.inPlace()` |
+| `mixer.setTime(seconds)`, `mixer.update(0)` | `avatar.setSpeed(0, layer)`, `avatar.seek(seconds, layer)`, and `viewer.animate(0)` to read the pose before the picture |
 | code of your own that reads FBX for avatars | `loadMotion("walk.fbx")` |
 
 ### Hair and clothes
@@ -165,7 +170,7 @@ In three-vrm only the eyes move. Here the head follows them. `avatar.setFollow(f
 | three-vrm | oxivrm |
 | --- | --- |
 | `vrm.springBoneManager.joints` | `avatar.swingingBones`, the names |
-| `joint.settings.stiffness`, `gravityPower`, `gravityDir`, `dragForce`, `hitRadius` | `avatar.setSwing({ stiffness, gravity, gravityDirection, drag, radius }, bone)` |
+| `joint.settings.stiffness`, `gravityPower`, `gravityDir`, `dragForce`, `hitRadius` | `avatar.setSwing({ stiffness, gravity, gravityDirection, drag, radius }, which)`, by name, by place in `swingingBones`, or `"head"` for all hair |
 | `vrm.springBoneManager.reset()` | nothing to call after loading or `place`, or `avatar.settleSwing()` to let everything hang still at once |
 | `new VRMSpringBoneCollider(...)`, added to `joint.colliderGroups` | `avatar.setObstacles([{ point, normal }])`, or balls and capsules, for all of them, in the world |
 | code of your own that keeps hair calm while the avatar walks | `avatar.setSwingMotion({ travel: 0.25 })` |
