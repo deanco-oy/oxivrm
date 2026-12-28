@@ -18,7 +18,7 @@ const MARGIN: f32 = 4.0;
 /// ones then stop working, so take these again after each picture.
 #[derive(Clone, Copy)]
 pub struct Apart<'a> {
-    /// Linear light, multiplied by the opacity. With `is_encoded`, sRGB colors instead: divide them by
+    /// `Rgba16Float`. Linear light, multiplied by the opacity. With `is_encoded`, sRGB colors instead: divide them by
     /// the opacity before you turn them into linear light.
     pub color: &'a TextureView,
     /// As [`Style::web_mixing`](crate::Style::web_mixing) says.
@@ -165,6 +165,14 @@ impl Renderer {
     #[doc(hidden)]
     pub fn leave_apart_depth(&mut self, leave: bool) {
         self.leaves_depth = leave;
+    }
+
+    /// Whether your picture shows colors above 1 like 1, because it has no film curve or glow. Then
+    /// [`Renderer::render_apart`] can save time and memory: with
+    /// [`Style::web_mixing`](crate::Style::web_mixing), [`Apart::color`] is `Rgba8Unorm` as long as there are
+    /// no props. Off by default. Say so before [`Renderer::prepare_for`].
+    pub fn clamp_apart_colors(&mut self, clamps: bool) {
+        self.clamps = clamps;
     }
 
     /// Draws the avatars into textures of their own, for an engine that puts them into its picture

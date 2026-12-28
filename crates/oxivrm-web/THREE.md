@@ -100,6 +100,7 @@ materials and `customDepthMaterial`. These parts are not documented, and may cha
 - `renderer.backend.state.currentDrawbuffers`, kept over `resetState` where there is no WebGPU
 - `renderer.state.buffers.depth`, to switch a reversed depth buffer on again after `resetState`
 - `isDepthTexture` on an `ExternalTexture`
+- `renderer.getRenderTarget()` within `onBeforeRender`, to see whether the picture can show more than usual colors
 - for `avatars.receiveShadow`: `renderer.shadowMap.render` within `Scene.onAfterRender`, `isPointLightShadow` against the
   blur of a `VSMShadowMap`, `Camera._reversedDepth`, and the WebGL texture in `renderer.properties`
 

@@ -49,6 +49,9 @@ pub struct Viewer {
     /// What the page draws itself: an object with `behind` and `front`.
     #[cfg(feature = "layers")]
     layers: Option<JsValue>,
+    /// As `clampColors` said.
+    #[cfg(feature = "share")]
+    clamps: bool,
     /// The key for the next avatar or prop.
     next: u32,
     characters: Vec<Rc<RefCell<Character>>>,
@@ -318,6 +321,8 @@ impl Viewer {
             lamps: None,
             #[cfg(feature = "layers")]
             layers: None,
+            #[cfg(feature = "share")]
+            clamps: false,
             next: 0,
             characters: Vec::new(),
             #[cfg(feature = "props")]
@@ -363,6 +368,8 @@ impl Viewer {
     pub fn replace_gpu(&mut self, gpu: Gpu) {
         gpu.show();
         self.gpu = gpu;
+        #[cfg(feature = "share")]
+        self.gpu.renderer.clamp_apart_colors(self.clamps);
         let surroundings = self.reflections.as_ref().and_then(|r| r.on(&self.gpu));
         self.gpu.renderer.set_surroundings(surroundings);
         self.characters.iter().for_each(|c| c.borrow_mut().model = None);
@@ -855,6 +862,16 @@ impl Viewer {
     #[wasm_bindgen(js_name = setStyle, skip_typescript)]
     pub fn set_style(&mut self, style: &JsValue) -> Result<(), JsError> {
         restyle(style, &mut self.scene.style, &mut self.scene.glow)
+    }
+
+    /// For `frameApart`: whether your picture shows colors above 1 like 1, because it has no film curve or
+    /// glow. Then the colors take half as much memory with the style `webMixing`, and the graphics card has
+    /// less to do. Off by default. Say so before you load avatars.
+    #[cfg(feature = "share")]
+    #[wasm_bindgen(js_name = clampColors)]
+    pub fn clamp_colors(&mut self, clamps: bool) {
+        self.clamps = clamps;
+        self.gpu.renderer.clamp_apart_colors(clamps);
     }
 
     /// `Viewer.setLayers` in index.d.ts.

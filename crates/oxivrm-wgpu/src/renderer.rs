@@ -38,6 +38,8 @@ use crate::{
 };
 
 pub(crate) const COLOR: TextureFormat = TextureFormat::Rgba16Float;
+/// For pictures of encoded colors that need none above 1.
+const SMALL_COLOR: TextureFormat = TextureFormat::Rgba8Unorm;
 pub(crate) const DEPTH: TextureFormat = TextureFormat::Depth32Float;
 /// For shadow maps. Every GPU can blend neighboring lookups of this one. Phones often can't with
 /// 32 bits, and show the pixels of the map. Its steps are finer than the least bias.
@@ -186,6 +188,8 @@ struct Targets {
     has: (bool, bool),
     /// Whether something else can use what the picture is drawn into, such as passes of the app.
     layered: bool,
+    /// Of the colors.
+    format: TextureFormat,
     multisampled: Option<TextureView>,
     color: TextureView,
     depth: TextureView,
@@ -197,6 +201,28 @@ struct Targets {
     finish_group: wgpu::BindGroup,
     bytes: u64,
     _memory: Memory,
+}
+
+/// What draws avatars into a picture of one format.
+struct Pictured {
+    /// Drawn before the picture, so that hidden parts are never shaded. For
+    /// single-sided materials, then for double-sided ones.
+    first: [Early; 2],
+    /// By [`Blending`], then by double-sided or not.
+    surface: [[Lazy<RenderPipeline>; 2]; 4],
+    outline: [Lazy<RenderPipeline>; 4],
+    /// Cut-out parts after the early depth pass: first what they cover fully,
+    /// then their soft edges. By double-sided or not.
+    inside: [Lazy<RenderPipeline>; 2],
+    soft_edge: [Lazy<RenderPipeline>; 2],
+}
+
+impl Pictured {
+    fn all(&self) -> impl Iterator<Item = &Lazy<RenderPipeline>> {
+        let early = self.first.iter().flat_map(|early| [&early.solid, &early.cutout]);
+        let shaded = self.surface.iter().flatten().chain(&self.outline).chain(&self.inside);
+        early.chain(shaded).chain(&self.soft_edge)
+    }
 }
 
 /// Draws avatars. Make one per output format and keep it.
@@ -218,16 +244,11 @@ pub struct Renderer {
     post_layout: BindGroupLayout,
     shadow: Early,
     depth: Early,
-    /// Drawn before the picture, so that hidden parts are never shaded. For
-    /// single-sided materials, then for double-sided ones.
-    first: [Early; 2],
-    /// By [`Blending`], then by double-sided or not.
-    surface: [[Lazy<RenderPipeline>; 2]; 4],
-    outline: [Lazy<RenderPipeline>; 4],
-    /// Cut-out parts after the early depth pass: first what they cover fully,
-    /// then their soft edges. By double-sided or not.
-    inside: [Lazy<RenderPipeline>; 2],
-    soft_edge: [Lazy<RenderPipeline>; 2],
+    pictured: Pictured,
+    /// The same for [`SMALL_COLOR`].
+    small: Pictured,
+    /// Whether [`Renderer::render_apart`] may leave out what is above 1.
+    clamps: bool,
     bright: Lazy<RenderPipeline>,
     shrink: Lazy<RenderPipeline>,
     grow: Lazy<RenderPipeline>,
@@ -380,7 +401,6 @@ struct AvatarPipelines {
     layouts: [wgpu::PipelineLayout; 2],
     /// Whether they move the vertices too.
     moves: bool,
-    color: TextureFormat,
 }
 
 /// How a part mixes with what is behind it. Solid parts have their own pipelines, because
@@ -436,6 +456,8 @@ struct Kind {
     part: Part,
     /// Whether to keep what is in front of the near plane.
     unclipped: bool,
+    /// The format of the picture, if there is one in the same pass.
+    color: TextureFormat,
 }
 
 impl AvatarPipelines {
@@ -464,7 +486,7 @@ impl AvatarPipelines {
             true => [vertex_buffer(PLACE_SIZE, &place)],
         };
         let target =
-            |blend, write_mask| Some(wgpu::ColorTargetState { format: self.color, blend, write_mask });
+            |blend, write_mask| Some(wgpu::ColorTargetState { format: kind.color, blend, write_mask });
         let inside = kind.part == Part::Inside;
         let target = match kind.blending {
             None => kind.unseen.then(|| target(None, wgpu::ColorWrites::empty())),
@@ -598,7 +620,6 @@ impl Renderer {
             shader: avatar_shader,
             layouts: [avatar_layout, depth_layout],
             moves: posing.drawn().is_some(),
-            color,
         });
         let make = |kind: Kind| {
             let shared = shared.clone();
@@ -620,6 +641,7 @@ impl Renderer {
                     depth,
                     part,
                     unclipped,
+                    color,
                 })
             };
             Early { solid: make(solid, None), cutout: make(cutout, Some(fragment)) }
@@ -628,7 +650,7 @@ impl Renderer {
             |solid, cutout, compare, cull, samples| early_with(solid, cutout, compare, cull, samples, false);
         // Depth is reversed: 1 is near and 0 is far, which keeps it precise at any distance.
         let compare = CompareFunction::GreaterEqual;
-        let surface = |blending, part| {
+        let surface = |blending, part, color| {
             [Some(wgpu::Face::Back), None].map(|cull| {
                 let (vertex, fragment) = ("surface_vertex", Some("surface_fragment"));
                 make(Kind {
@@ -642,10 +664,11 @@ impl Renderer {
                     depth: DEPTH,
                     part,
                     unclipped: false,
+                    color,
                 })
             })
         };
-        let outline = Blending::ALL.map(|blending| {
+        let outline = |blending, color| {
             let (vertex, fragment, cull) =
                 ("outline_vertex", Some("outline_fragment"), Some(wgpu::Face::Front));
             let (blending, part) = (Some(blending), Part::All);
@@ -660,8 +683,36 @@ impl Renderer {
                 depth: DEPTH,
                 part,
                 unclipped: false,
+                color,
             })
-        });
+        };
+        let pictured = |color| Pictured {
+            first: [Some(wgpu::Face::Back), None].map(|cull| {
+                let make = |vertex, fragment| {
+                    make(Kind {
+                        vertex,
+                        fragment: Some(fragment),
+                        blending: None,
+                        unseen: true,
+                        cull,
+                        compare,
+                        samples,
+                        depth: DEPTH,
+                        part: Part::All,
+                        unclipped: false,
+                        color,
+                    })
+                };
+                Early {
+                    solid: make("surface_depth", "nothing"),
+                    cutout: make("surface_vertex", "cutout_core"),
+                }
+            }),
+            surface: Blending::ALL.map(|blending| surface(blending, Part::All, color)),
+            inside: surface(Blending::Cutout, Part::Inside, color),
+            soft_edge: surface(Blending::Cutout, Part::SoftEdge, color),
+            outline: Blending::ALL.map(|blending| outline(blending, color)),
+        };
 
         let screen_layout = pipeline_layout(&[Some(&post_layout)]);
         let post = |entry: &'static str, format, blend| {
@@ -762,30 +813,9 @@ impl Renderer {
             white: white(device, queue),
             shadow: early("shadow_depth", ("shadow_vertex", "cutout"), CompareFunction::LessEqual, None, 1),
             depth: early("surface_depth", ("surface_vertex", "cutout"), compare, None, 1),
-            first: [Some(wgpu::Face::Back), None].map(|cull| {
-                let make = |vertex, fragment| {
-                    make(Kind {
-                        vertex,
-                        fragment: Some(fragment),
-                        blending: None,
-                        unseen: true,
-                        cull,
-                        compare,
-                        samples,
-                        depth: DEPTH,
-                        part: Part::All,
-                        unclipped: false,
-                    })
-                };
-                Early {
-                    solid: make("surface_depth", "nothing"),
-                    cutout: make("surface_vertex", "cutout_core"),
-                }
-            }),
-            surface: Blending::ALL.map(|blending| surface(blending, Part::All)),
-            inside: surface(Blending::Cutout, Part::Inside),
-            soft_edge: surface(Blending::Cutout, Part::SoftEdge),
-            outline,
+            pictured: pictured(color),
+            small: pictured(SMALL_COLOR),
+            clamps: false,
             bright: post("bright", COLOR, None),
             shrink: post("shrink", COLOR, None),
             grow: post("grow", COLOR, Some(wgpu::BlendState { color: sum, alpha: sum })),
@@ -831,6 +861,7 @@ impl Renderer {
     fn needed(&self, scene: &Scene, materials: &[Material]) -> Vec<&Lazy<RenderPipeline>> {
         let (style, fine) = (&scene.style, self.quality != Quality::Low);
         let first = self.visible_first(style);
+        let pictured = if self.is_small(style) { &self.small } else { &self.pictured };
         let mut needed = Vec::new();
         needed.extend((!self.is_apart).then_some(&self.finish));
         if scene.glow.strength > 0.0 && fine && !self.is_apart {
@@ -842,18 +873,18 @@ impl Renderer {
                 let early = [
                     (style.shadows && fine, &self.shadow),
                     (self.is_apart && !self.leaves_depth || has_rim(scene) && fine, &self.depth),
-                    (first, &self.first[sided]),
+                    (first, &pictured.first[sided]),
                 ];
                 let early = early.into_iter().filter(|(wanted, _)| *wanted);
                 needed.extend(early.map(|(_, e)| if material.cutout { &e.cutout } else { &e.solid }));
             }
             if first && blending == Blending::Cutout {
-                needed.push(&self.inside[sided]);
-                needed.extend(style.extras.then_some(&self.soft_edge[sided]));
+                needed.push(&pictured.inside[sided]);
+                needed.extend(style.extras.then_some(&pictured.soft_edge[sided]));
             } else {
-                needed.push(&self.surface[blending as usize][sided]);
+                needed.push(&pictured.surface[blending as usize][sided]);
             }
-            needed.extend(material.outline.then_some(&self.outline[blending as usize]));
+            needed.extend(material.outline.then_some(&pictured.outline[blending as usize]));
         }
         needed.sort_by_key(|pipeline| std::ptr::from_ref(*pipeline));
         needed.dedup_by_key(|pipeline| std::ptr::from_ref(*pipeline));
@@ -875,12 +906,17 @@ impl Renderer {
         self.posing.prepare();
     }
 
+    /// Whether other engines get this style in [`SMALL_COLOR`].
+    fn is_small(&self, style: &crate::Style) -> bool {
+        self.is_apart && self.clamps && style.web_mixing && self.host.is_none()
+    }
+
     fn all(&self) -> impl Iterator<Item = &Lazy<RenderPipeline>> {
-        let early = [&self.shadow, &self.depth, &self.first[0], &self.first[1]];
+        let early = [&self.shadow, &self.depth];
         let early = early.into_iter().flat_map(|early| [&early.solid, &early.cutout]);
         let screen = [&self.bright, &self.shrink, &self.grow, &self.finish];
-        let avatars = self.surface.iter().flatten().chain(&self.outline).chain(&self.inside);
-        early.chain(screen).chain(avatars).chain(&self.soft_edge)
+        let small = self.clamps.then_some(&self.small);
+        early.chain(screen).chain(self.pictured.all()).chain(small.into_iter().flat_map(Pictured::all))
     }
 
     /// Does the same as [`prepare_for`](Self::prepare_for), but throws the pipelines away.
@@ -974,6 +1010,7 @@ impl Renderer {
         whole: (u32, u32),
         has: (bool, bool),
         layered: bool,
+        format: TextureFormat,
     ) -> Targets {
         let usage = TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING;
         // What only one pass needs takes no memory on GPUs that draw in tiles.
@@ -982,7 +1019,7 @@ impl Renderer {
             false => TextureUsages::RENDER_ATTACHMENT,
         };
         let samples = self.quality.samples();
-        let color = texture(device, size, COLOR, 1, usage);
+        let color = texture(device, size, format, 1, usage);
         let scene_depth = has.0.then(|| texture(device, size, DEPTH, 1, usage));
         let levels = if has.1 { GLOW_LEVELS } else { 0 };
         let glow_size = |k: u32| ((whole.0 >> k).max(1), (whole.1 >> k).max(1));
@@ -1011,9 +1048,10 @@ impl Renderer {
         ];
         let pixels = size.0 as u64 * size.1 as u64;
         let glow_bytes: u64 = (1..=levels).map(|k| glow_size(k).0 as u64 * glow_size(k).1 as u64 * 8).sum();
-        let own = if samples > 1 { pixels * samples as u64 * 12 } else { pixels * 4 };
+        let per_color = if format == SMALL_COLOR { 4 } else { 8 };
+        let own = if samples > 1 { pixels * samples as u64 * (per_color + 4) } else { pixels * 4 };
         let depth = texture(device, size, DEPTH, samples, in_pass);
-        let multisampled = (samples > 1).then(|| texture(device, size, COLOR, samples, in_pass));
+        let multisampled = (samples > 1).then(|| texture(device, size, format, samples, in_pass));
         let owned = [&color, &depth].into_iter().chain(&scene_depth).chain(&multisampled).chain(&glow);
         let memory = self.keeper.keep(owned.map(Owned::from));
         Targets {
@@ -1021,6 +1059,7 @@ impl Renderer {
             whole,
             has,
             layered,
+            format,
             frame_group: group(device, &self.frame_layout, &frame[..self.posing.frame_bindings()]),
             post_groups: std::iter::once(&color).chain(&glow).map(|v| post(v, &self.white)).collect(),
             finish_group: post(&color, glow.first().unwrap_or(&self.white)),
@@ -1029,7 +1068,7 @@ impl Renderer {
             color,
             scene_depth,
             glow,
-            bytes: pixels * if has.0 { 12 } else { 8 } + own + glow_bytes,
+            bytes: pixels * (per_color + if has.0 { 4 } else { 0 }) + own + glow_bytes,
             _memory: memory,
         }
     }
@@ -1143,11 +1182,16 @@ impl Renderer {
         let leaves_depth =
             self.leaves_depth && view.is_none() && !rim && props.is_empty() && self.quality.samples() > 1;
         let layered = layers.is_some() || leaves_depth;
-        let fits = |t: &Targets| (t.size, t.whole, t.has, t.layered) == (size, whole, has, layered);
+        // Props and lines are only made for the usual colors.
+        let is_small = view.is_none() && self.is_small(style) && props.is_empty() && self.lines.is_none();
+        let format = if is_small { SMALL_COLOR } else { COLOR };
+        let fits = |t: &Targets| {
+            (t.size, t.whole, t.has, t.layered, t.format) == (size, whole, has, layered, format)
+        };
         if !self.targets.as_ref().is_some_and(fits) {
             // Free the old ones first, so that a change does not need both at once.
             self.targets = None;
-            self.targets = Some(self.make_targets(device, size, whole, has, layered));
+            self.targets = Some(self.make_targets(device, size, whole, has, layered, format));
         }
         let Some(targets) = &self.targets else { return cut };
         let mut room = self.room.take();
@@ -1466,6 +1510,7 @@ impl Renderer {
         });
         self.draw_in(
             &mut pass,
+            if targets.format == SMALL_COLOR { &self.small } else { &self.pictured },
             &targets.frame_group,
             visible_first,
             scene,
@@ -1482,6 +1527,7 @@ impl Renderer {
     fn draw_in(
         &self,
         pass: &mut wgpu::RenderPass,
+        pictured: &Pictured,
         frame_group: &wgpu::BindGroup,
         visible_first: bool,
         scene: &Scene,
@@ -1490,7 +1536,7 @@ impl Renderer {
         (props, room): (&[&Model], Option<&Room>),
     ) {
         if visible_first {
-            let first = [(Some(false), &self.first[0]), (Some(true), &self.first[1])];
+            let first = [(Some(false), &pictured.first[0]), (Some(true), &pictured.first[1])];
             Self::draw_depth(pass, &first, avatars, frame_group);
         }
         let room = room.zip(self.room_pipelines.get());
@@ -1516,10 +1562,10 @@ impl Renderer {
                 for (part, material) in avatar.visible(*level, *own).filter(|(_, m)| wanted(m)) {
                     let (blending, sided) = (Blending::of(material) as usize, material.double_sided as usize);
                     pass.set_pipeline(match step {
-                        Step::Surface if visible_first && material.cutout => &self.inside[sided],
-                        Step::Surface => &self.surface[blending][sided],
-                        Step::SoftEdge => &self.soft_edge[sided],
-                        Step::Outline => &self.outline[blending],
+                        Step::Surface if visible_first && material.cutout => &pictured.inside[sided],
+                        Step::Surface => &pictured.surface[blending][sided],
+                        Step::SoftEdge => &pictured.soft_edge[sided],
+                        Step::Outline => &pictured.outline[blending],
                     });
                     pass.set_bind_group(1, &material.group, &[]);
                     avatar.draw(pass, &mut bound, Needs::All, &part);
@@ -1562,10 +1608,10 @@ impl Renderer {
             for (part, material) in avatar.visible(*level, *own).filter(|(_, m)| m.blend) {
                 let blending = Blending::of(material) as usize;
                 pass.set_bind_group(1, &material.group, &[]);
-                pass.set_pipeline(&self.surface[blending][material.double_sided as usize]);
+                pass.set_pipeline(&pictured.surface[blending][material.double_sided as usize]);
                 avatar.draw(pass, &mut bound, Needs::All, &part);
                 if material.outline {
-                    pass.set_pipeline(&self.outline[blending]);
+                    pass.set_pipeline(&pictured.outline[blending]);
                     avatar.draw(pass, &mut bound, Needs::All, &part);
                 }
             }

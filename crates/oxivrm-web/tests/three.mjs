@@ -144,6 +144,27 @@ const tests = [
     near(mixed, usual, 2);
     assert.ok(changed < 2000 && same < 20, `${changed} points changed, then ${same}`);
   }],
+  ["has smaller colors with webMixing until a picture needs more", () => {
+    avatars.viewer.setStyle({ webMixing: true });
+    const bytes = () => avatars.viewer.gpuBytes;
+    const [small, less] = [look("small"), bytes()];
+    const target = new T.WebGLRenderTarget(W, H, { type: T.HalfFloatType });
+    const { clamped } = avatars;
+    renderer.setRenderTarget(target);
+    renderer.render(scene, camera);
+    renderer.setRenderTarget(null);
+    target.dispose();
+    const [large, more] = [look("large"), bytes()];
+    avatars.viewer.setStyle({ webMixing: false });
+    look();
+    return { clamped, after: avatars.clamped, share: less / more, changed: changes(small, large) };
+  }, ({ clamped, after, share, changed }, kind) => {
+    const isSmall = kind === "webgl" || kind === "only";
+    assert.equal(clamped, isSmall);
+    assert.ok(!after && (isSmall ? share < 0.9 : share === 1));
+    // Only edges of what is brighter than white.
+    assert.ok(changed < 100, `${changed} points changed`);
+  }],
   ["hides behind things and hides them", () => {
     const front = box([0.6, 0.1, 0.1], [0, 1, 0.5], "#ff0000");
     const back = box([3, 0.1, 0.1], [0, 1.1, -0.5], "#0000ff");

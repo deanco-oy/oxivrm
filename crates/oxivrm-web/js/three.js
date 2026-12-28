@@ -379,6 +379,14 @@ function follow(avatar, bone, object) {
   object.quaternion.fromArray(avatar.worldRotation(bone)).premultiply(turn);
 }
 
+/** Whether what is drawn now shows colors above 1 like 1. */
+function clamps(renderer) {
+  const target = renderer.getRenderTarget();
+  const isUsual = renderer.toneMapping === THREE.NoToneMapping && (target?.texture.type ?? THREE.UnsignedByteType) === THREE.UnsignedByteType;
+  // A WebGPURenderer mostly draws into something else first.
+  return isUsual && !renderer.isWebGPURenderer;
+}
+
 export class Avatars extends THREE.Group {
   /** Use `createAvatars`. */
   constructor(renderer, viewer, picture) {
@@ -400,9 +408,20 @@ export class Avatars extends THREE.Group {
       mesh.raycast = () => {};
       this.add(mesh);
     }
+    this.clamps = true;
+    this.clamp();
+    // Only here three.js tells what it draws into, such as the pictures of an EffectComposer.
+    picture.meshes[0].onBeforeRender = () => (this.clamps &&= clamps(renderer));
+  }
+
+  /** Smaller colors save power. Once a picture needed more, it keeps them, because others take time to make. */
+  clamp() {
+    this.clamps &&= clamps(this.renderer);
+    if (this.clamped !== this.clamps) this.viewer.clampColors((this.clamped = this.clamps));
   }
 
   async load(source, options) {
+    this.clamp();
     const avatar = await this.viewer.load(source, options);
     const scene = new THREE.Group();
     scene.name = avatar.name;
@@ -497,6 +516,7 @@ export class Avatars extends THREE.Group {
   }
 
   update(seconds, camera, afterAnimations) {
+    this.clamp();
     const { picture, renderer } = this;
     const hide = () => picture.meshes.forEach((mesh) => (mesh.visible = false));
     // Someone may stand on something that moves.

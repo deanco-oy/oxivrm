@@ -611,7 +611,16 @@ impl Renderer {
         });
         part(&mut pass);
         let props = (&[][..], None);
-        self.draw_in(&mut pass, frame_group, visible_first, picture.scene, picture.view_proj, &seen, props);
+        self.draw_in(
+            &mut pass,
+            &self.pictured,
+            frame_group,
+            visible_first,
+            picture.scene,
+            picture.view_proj,
+            &seen,
+            props,
+        );
     }
 }
 

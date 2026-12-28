@@ -119,7 +119,10 @@ export interface View {
 
 /** Avatars without a canvas. The textures are the core's own: read them before the next frame. */
 export interface Apart {
-  /** Linear colors, multiplied with their alpha, in `rgba16float`. sRGB colors if `isEncoded`. */
+  /**
+   * Linear colors, multiplied with their alpha, in `rgba16float`. sRGB colors if `isEncoded`, which can be in
+   * `rgba8unorm` after `clampColors`.
+   */
   color: GPUTexture | WebGLTexture;
   /** Whether the style has `webMixing`. Divide the colors by their alpha before you turn them into linear ones. */
   isEncoded: boolean;
