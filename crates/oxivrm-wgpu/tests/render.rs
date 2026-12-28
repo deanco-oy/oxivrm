@@ -1013,7 +1013,7 @@ fn body_shadows_leave_the_head_alone() {
 }
 
 #[test]
-fn a_neck_can_do_without_the_body_shadow() {
+fn a_neck_can_do_without_the_shadows_of_the_head() {
     let Some(mut s) = setup(Quality::High) else { return };
     let Some(bytes) = samples::avatar(samples::SAMPLE_B) else { return };
     let gltf = Gltf::from_slice(&bytes).unwrap();
@@ -1023,10 +1023,10 @@ fn a_neck_can_do_without_the_body_shadow() {
     let (neck, head) = (place(Bone::Neck), place(Bone::Head));
     let middle = (neck + head) / 2.0;
     let mut scene = Scene { camera: Camera::look_at(middle + Vec3::Z * 0.8, middle), ..Scene::default() };
-    // Without the shadow of the hair on the face, the neck must still get the usual shadow.
     for head_shadows in [true, false] {
         scene.style.head_shadows = head_shadows;
-        let mut draw = |strength: f32, body_shadow| {
+        let mut draw = |strength: f32, shadows, body_shadow| {
+            scene.style.shadows = shadows;
             let loader = s.renderer.loader(&s.gpu.0, &s.gpu.1).neck_shadow(strength);
             let mut avatar = loader.load(&gltf, &vrm).unwrap();
             avatar.update(&s.gpu.1, &vrm, 0.0);
@@ -1039,8 +1039,9 @@ fn a_neck_can_do_without_the_body_shadow() {
             picture
         };
         let shadow = Some(BodyShadow { color: [0.0; 3], softness: 0.016 });
-        let (off, full) = (draw(1.0, None), draw(1.0, shadow));
-        let (half, none) = (draw(0.5, shadow), draw(0.0, shadow));
+        let (off, full) = (draw(1.0, false, None), draw(1.0, true, shadow));
+        let (half, none) = (draw(0.5, true, shadow), draw(0.0, true, shadow));
+        let (sharp, sharp_none) = (draw(1.0, true, None), draw(0.0, true, None));
         let light = |picture: &[[u8; 4]]| -> u32 {
             picture.iter().map(|p| u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2])).sum()
         };
@@ -1049,7 +1050,20 @@ fn a_neck_can_do_without_the_body_shadow() {
         let (x, y) = (SIZE.0 / 2, SIZE.1 / 2);
         assert_eq!(at(&none, x, y), at(&off, x, y), "nothing is left on the neck");
         assert!(at(&full, x, y)[0] < at(&off, x, y)[0], "it was dark there");
+        assert_eq!(at(&sharp_none, x, y), at(&off, x, y), "nor of the usual shadow");
+        assert!(at(&sharp, x, y)[0] < at(&off, x, y)[0], "which was there too");
     }
+    // Something else in the way of the light still counts.
+    let mut avatar = s.renderer.loader(&s.gpu.0, &s.gpu.1).neck_shadow(0.0).load(&gltf, &vrm).unwrap();
+    avatar.update(&s.gpu.1, &vrm, 0.0);
+    let (mut above, mut roof) = s.avatar(&box_with(toon([1.0; 4], json!({}))));
+    above.nodes.placement.translation = middle + scene.lighting.direction.normalize() * 2.0;
+    above.nodes.placement.scale = 0.5;
+    above.update(0.0);
+    roof.update(&s.gpu.1, &above, 0.0);
+    scene.style = Style { shadows: true, ..Style::default() };
+    let mut middle_of = |avatars: &[&Avatar]| at(&s.draw(&scene, avatars), SIZE.0 / 2, SIZE.1 / 2);
+    assert!(middle_of(&[&avatar, &roof])[1] + 15 < middle_of(&[&avatar])[1], "a roof still shades it");
 }
 
 #[test]

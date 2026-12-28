@@ -26,9 +26,10 @@ switched off.
 - `style.body_shadow = Some(BodyShadow::default())` adds wide, soft, tinted shadows to neck, skin and clothes, for
   avatars that look flat because their own shade colors are close to the lit ones. Head and hair stay clean.
   Switching it on also cleans up the soft edges of cut-out fur, hair and clothes, so fur can look a little fuller.
-  `loader.neck_shadow(0.0)` leaves out the neck of the avatars that this loader loads, and 0.5 halves the shadow there.
 - `style.head_shadows = false` keeps the shadows of hair and hats off the face. Hair still shades the neck, and a roof
   or somebody else still shades the face.
+- `loader.neck_shadow(0.0)` keeps the shadows of an avatar's own head off its neck, for avatars that look better with
+  a bright one. 0.5 halves them. It holds for all that this loader loads, and includes `body_shadow`.
 - `style.film = Some(1.0)` replaces the default color curve with the ACES film curve, as fitted by Stephen Hill
   ([licenses]).
 

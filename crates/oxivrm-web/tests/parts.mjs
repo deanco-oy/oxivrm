@@ -712,7 +712,7 @@ await test(
 );
 
 await test(
-  "the neck of an avatar can do without the wide shadow",
+  "the neck of an avatar can do without the shadows of its head",
   async () => {
     const pictures = [];
     avatar.place(9, 0, 0); // out of the picture

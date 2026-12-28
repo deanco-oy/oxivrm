@@ -116,7 +116,7 @@ avatar.turnNode("tail", x, y, z, w);                       // parts that are no 
 avatar.poseNodes(numbers);                                 // or the whole skeleton, if your page animates it
 
 viewer.setStyle({ bodyShadow: true, film: 1 });            // or headShadows: false, for faces without shadows of hair
-await viewer.load(file, { neckShadow: 0 });                // this avatar's neck does without bodyShadow, 0.5 is half
+await viewer.load(file, { neckShadow: 0 });                // no shadow of its head on this avatar's neck, 0.5 is half
 viewer.setStyle({ from: "web" });                          // the look of the usual web libraries, with their light values
 viewer.setStyle({ webMixing: true });                      // see-through blush and lashes are exactly as strong as there
 

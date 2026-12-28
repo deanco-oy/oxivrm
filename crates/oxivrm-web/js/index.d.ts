@@ -174,8 +174,9 @@ export interface AvatarOptions extends LoadOptions {
   touch?: boolean;
   // #endif
   /**
-   * How much of the style's `bodyShadow` falls on the neck, from 0 for none to 1, the default. The rest of the body
-   * keeps it. For avatars that look better with a bright neck.
+   * How much shadow of the avatar itself, such as that of its head, falls on the neck, from 0 for none to 1, the
+   * default. That goes for `shadows` and `bodyShadow`. Rooms and others still shade it, and the rest of the body
+   * keeps its shadows. For avatars that look better with a bright neck.
    */
   neckShadow?: number;
 }

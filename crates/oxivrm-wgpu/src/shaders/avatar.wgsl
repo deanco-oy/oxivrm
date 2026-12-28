@@ -53,7 +53,10 @@ const NORMAL_MAP = 16u;
 const DOUBLE_SIDED = 32u;
 const OUTLINE_SCREEN = 64u;
 const SHADE_IS_COLOR = 128u; // the shade texture is the color texture
-const NECK_APART = 256u; // the neck has less of the wide body shadow
+const NECK_APART = 256u; // the neck has less shadow
+// How far from a neck everything still belongs to its own avatar, in meters: from the collar
+// through the head and its hair.
+const NECK_REACH = 0.45;
 
 // Whether this pipeline draws cut-out parts. Solid ones must not contain a
 // discard, because it stops GPUs from skipping hidden pixels early.
@@ -111,8 +114,8 @@ struct VertexOut {
   @location(0) world: vec3f,
   @location(1) normal: vec3f,
   @location(2) uv: vec4f,
-  // 0 for the head and what hangs from it, 1 for the rest, soft along the chin. Then the same for
-  // the wide body shadow, which an avatar can have less of on its neck.
+  // 0 for the head and what hangs from it, 1 for the rest, soft along the chin. Then the same times
+  // how much of its own shadows stays, which is less on some necks.
   @location(3) body: vec2f,
 };
 
@@ -355,6 +358,36 @@ fn lamp_shadow(light: Light, world: vec3f, normal: vec3f, skipped: f32) -> f32 {
   return lit / 9.0;
 }
 
+fn crisp(open: f32, sharp: bool) -> f32 { return select(open, smoothstep(0.3, 0.7, open), sharp); }
+
+// How far a part of an avatar looks past itself for shadows, and how much of that counts on its neck,
+// where it looks farther.
+struct Skip { near: f32, neck: f32 };
+
+// How much of the main light arrives. Looking for shadows from a point closer to the light skips what
+// is in between.
+fn key_open(world: vec3f, normal: vec3f, sharp: bool, skip: Skip) -> f32 {
+  let l = frame.key_direction.xyz;
+  var open = 1.0;
+  if (skip.neck < 1.0) { open = crisp(shadow_at(world + l * skip.near, normal, sharp), sharp); }
+  if (skip.neck > 0.0) {
+    let past = world + l * NECK_REACH * material.uv_motion.w;
+    open = mix(open, crisp(shadow_at(past, normal, sharp), sharp), skip.neck);
+  }
+  return open;
+}
+
+// The same for a lamp.
+fn lamp_open(light: Light, world: vec3f, normal: vec3f, sharp: bool, skip: Skip) -> f32 {
+  var open = 1.0;
+  if (skip.neck < 1.0) { open = crisp(lamp_shadow(light, world, normal, skip.near), sharp); }
+  if (skip.neck > 0.0) {
+    let past = lamp_shadow(light, world, normal, NECK_REACH * material.uv_motion.w);
+    open = mix(open, crisp(past, sharp), skip.neck);
+  }
+  return open;
+}
+
 // A wide, soft shadow for the body, which also falls on what faces away from the light.
 fn body_shadow_at(world: vec3f, normal: vec3f) -> f32 {
   let light = frame.key_direction.xyz;
@@ -429,7 +462,7 @@ fn reflected(s: Surface, n: vec3f, v: vec3f, l: vec3f) -> vec3f {
   return (s.diffuse + specular * fresnel) * nl;
 }
 
-fn pbr(color: vec3f, uv: vec4f, world: vec3f, smooth_n: vec3f, n: vec3f, v: vec3f, shadow: f32, ambient: vec3f, skipped: f32) -> vec3f {
+fn pbr(color: vec3f, uv: vec4f, world: vec3f, smooth_n: vec3f, n: vec3f, v: vec3f, shadow: f32, ambient: vec3f, skip: Skip) -> vec3f {
   let map = textureSample(surface_t, surface_s, at(uv, T_SURFACE));
   let metallic = material.surface.x * map.b;
   let rough = clamp(material.surface.y * map.g, 0.08, 1.0);
@@ -440,7 +473,7 @@ fn pbr(color: vec3f, uv: vec4f, world: vec3f, smooth_n: vec3f, n: vec3f, v: vec3
   for (var i = 0u; i < u32(frame.shadow.w); i++) {
     let light = frame.lights[i];
     let ray = ray_from(light, world);
-    let lit = ray.strength * lamp_shadow(light, world, smooth_n, skipped);
+    let lit = ray.strength * lamp_open(light, world, smooth_n, false, skip);
     out += reflected(surface, n, v, ray.direction) * light.color.rgb * lit;
   }
   if (frame.surroundings.x > 0.0) { return out + ambient * diffuse + mirrored(f0, rough, n, v); }
@@ -530,20 +563,19 @@ fn shade(in: VertexOut, front: bool, outline: bool) -> vec4f {
   let ambient_here = mix(frame.ground.rgb, frame.sky.rgb, 0.5 + 0.5 * n.y);
   let ambient_even = 0.5 * (frame.ground.rgb + frame.sky.rgb);
   let shadowed = frame.shadow.x > 0.5 && !outline;
-  // Looking for shadows from a point closer to the light skips what is in between.
-  let skipped = frame.style.w * smoothstep(0.0, 0.25, 1.0 - in.body.x) * material.uv_motion.w;
-  let lifted = in.world + l * skipped;
+  let near = frame.style.w * smoothstep(0.0, 0.25, 1.0 - in.body.x) * material.uv_motion.w;
+  let skip = Skip(near, in.body.x - in.body.y);
 
   if (!has(TOON)) {
     var shadow = 1.0;
-    if (shadowed) { shadow = shadow_at(lifted, smooth_n, false); }
-    return vec4f(pbr(base.rgb, uv, in.world, smooth_n, n, v, shadow, ambient_here, skipped) + emission, base.a);
+    if (shadowed) { shadow = key_open(in.world, smooth_n, false, skip); }
+    return vec4f(pbr(base.rgb, uv, in.world, smooth_n, n, v, shadow, ambient_here, skip) + emission, base.a);
   }
 
   var lit = ramp(dot(n, l) + shift);
   if (shadowed && lit > 0.0) {
-    let shadow = shadow_at(lifted, smooth_n, extras);
-    if (extras) { lit = min(lit, smoothstep(0.3, 0.7, shadow)); } else { lit *= shadow; }
+    let open = key_open(in.world, smooth_n, extras, skip);
+    if (extras) { lit = min(lit, open); } else { lit *= open; }
   }
   let key = frame.key_color.rgb;
   let ambient = mix(ambient_here, ambient_even, material.matcap.w);
@@ -555,8 +587,7 @@ fn shade(in: VertexOut, front: bool, outline: bool) -> vec4f {
     let facing = dot(n, ray.direction);
     var received = light.color.rgb * ray.strength;
     if (light.color.w > 0.5 && !outline && facing > -0.1) {
-      let open = lamp_shadow(light, in.world, smooth_n, skipped);
-      if (extras) { received *= smoothstep(0.3, 0.7, open); } else { received *= open; }
+      received *= lamp_open(light, in.world, smooth_n, extras, skip);
     }
     if (extras) { // tints the side it hits, and leaves the painted shade colors of the rest alone
       let hit = smoothstep(-0.1, 0.35, facing) * received;

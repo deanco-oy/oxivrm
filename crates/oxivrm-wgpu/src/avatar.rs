@@ -368,8 +368,8 @@ fn body_share(on_head: f32, near_neck: bool) -> f32 {
     1.0 - share * share
 }
 
-/// Two shares of 4 bits each: `body`, and how much of the wide body shadow falls on the vertex. The
-/// neck gets less of it. The chin belongs to the head already.
+/// Two shares of 4 bits each: `body`, and the same times how much shadow of the avatar itself falls on the
+/// vertex, which is less on the neck. The chin belongs to the head already.
 fn with_neck_shadow(body: u8, neck: f32, strength: f32) -> u8 {
     let body = f32::from(body) / 255.0;
     let shadow = body * (1.0 - (1.0 - strength) * neck.clamp(0.0, 1.0));
@@ -1346,7 +1346,7 @@ impl Builder {
         }
     }
 
-    /// Changes how much of the wide body shadow falls on the neck. See [`Loader::neck_shadow`].
+    /// Changes how much shadow of the avatar itself falls on the neck. See [`Loader::neck_shadow`].
     ///
     /// The shadow of the chin often reaches the chest, and what is left of it there would look like
     /// a stain. So the change ends softly around the lower end of the neck, and not where the
@@ -1687,8 +1687,10 @@ impl Loader {
         Self { submits: false, ..self }
     }
 
-    /// How much of [`Style::body_shadow`](crate::Style::body_shadow) falls on the neck, from 0
-    /// for none to 1, the default. The rest of the body keeps it.
+    /// How much shadow of the avatar itself, such as that of its head, falls on the neck, from 0
+    /// for none to 1, the default. That goes for [`Style::shadows`](crate::Style::shadows) and
+    /// [`Style::body_shadow`](crate::Style::body_shadow). Rooms and other avatars still shade it,
+    /// apart from what is closer than its own hair, and the rest of the body keeps its shadows.
     ///
     /// For avatars that look better with a bright neck. Clones of a loader share everything
     /// else, so each avatar can have its own: `loader.clone().neck_shadow(0.0).load(&gltf, &vrm)`.
