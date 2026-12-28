@@ -370,10 +370,11 @@ impl Viewer {
         file: js_sys::Uint8Array,
         extras: bool,
         touch: bool,
+        neck_shadow: f32,
     ) -> Result<Loading, JsError> {
         let gltf = open(&file)?;
         let vrm = Vrm::from_gltf(&gltf).map_err(error)?;
-        let loader = self.gpu.renderer.loader(&self.gpu.device, &self.gpu.queue);
+        let loader = self.gpu.renderer.loader(&self.gpu.device, &self.gpu.queue).neck_shadow(neck_shadow);
         Ok(Loading::avatar(file, gltf, vrm, loader, &self.gpu, extras, touch))
     }
 

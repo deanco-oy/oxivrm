@@ -173,6 +173,11 @@ export interface AvatarOptions extends LoadOptions {
   /** Prepares it for `pick`, which takes some memory and a moment longer. */
   touch?: boolean;
   // #endif
+  /**
+   * How much of the style's `bodyShadow` falls on the neck, from 0 for none to 1, the default. The rest of the body
+   * keeps it. For avatars that look better with a bright neck.
+   */
+  neckShadow?: number;
 }
 
 /** A bone's name in VRM 1.0, such as "leftHand", or a group of bones. */

@@ -53,6 +53,7 @@ const NORMAL_MAP = 16u;
 const DOUBLE_SIDED = 32u;
 const OUTLINE_SCREEN = 64u;
 const SHADE_IS_COLOR = 128u; // the shade texture is the color texture
+const NECK_APART = 256u; // the neck has less of the wide body shadow
 
 // Whether this pipeline draws cut-out parts. Solid ones must not contain a
 // discard, because it stops GPUs from skipping hidden pixels early.
@@ -110,7 +111,9 @@ struct VertexOut {
   @location(0) world: vec3f,
   @location(1) normal: vec3f,
   @location(2) uv: vec4f,
-  @location(3) body: f32, // 0 for the head and what hangs from it, 1 for the rest, soft along the chin
+  // 0 for the head and what hangs from it, 1 for the rest, soft along the chin. Then the same for
+  // the wide body shadow, which an avatar can have less of on its neck.
+  @location(3) body: vec2f,
 };
 
 fn has(flag: u32) -> bool { return (material.flags.x & flag) != 0u; }
@@ -160,11 +163,17 @@ fn at(uv: vec4f, slot: u32) -> vec2f { return place(pick(uv, slot), slot); }
 fn on_screen(position: vec3f) -> vec4f { return frame.view_proj * vec4f(position, 1.0); }
 fn on_map(position: vec3f) -> vec4f { return frame.light_view_proj * vec4f(position, 1.0); }
 
-fn surface_of(v: Vertex) -> VertexOut {
-  return VertexOut(on_screen(v.position), v.position, unpack_normal(v.normal), v.uv, f32(v.smooth_normal >> 24u) / 255.0);
+// In the top 8 bits: one number for both, or 4 bits for each.
+fn body_of(packed: u32) -> vec2f {
+  let both = vec2f(vec2u(packed >> 28u, (packed >> 24u) & 15u)) / 15.0;
+  return select(vec2f(f32(packed >> 24u) / 255.0), both, has(NECK_APART));
 }
 
-fn shadow_of(v: Vertex) -> VertexOut { return VertexOut(on_map(v.position), v.position, vec3f(0.0), v.uv, 0.0); }
+fn surface_of(v: Vertex) -> VertexOut {
+  return VertexOut(on_screen(v.position), v.position, unpack_normal(v.normal), v.uv, body_of(v.smooth_normal));
+}
+
+fn shadow_of(v: Vertex) -> VertexOut { return VertexOut(on_map(v.position), v.position, vec3f(0.0), v.uv, vec2f(0.0)); }
 
 fn outline_of(in: Vertex) -> VertexOut {
   let extras = frame.style.x > 0.5;
@@ -185,7 +194,7 @@ fn outline_of(in: Vertex) -> VertexOut {
     width *= textureSampleLevel(outline_t, outline_s, at(animate(in.uv), T_OUTLINE), 0.0).g;
   }
   let world = in.position + direction * width;
-  var out = VertexOut(frame.view_proj * vec4f(world, 1.0), world, normal, in.uv, 0.0);
+  var out = VertexOut(frame.view_proj * vec4f(world, 1.0), world, normal, in.uv, vec2f(0.0));
   // A hair behind the surface, for places where the outline has no width.
   out.clip.z = select(out.clip.z - 3e-4 / frame.screen.w, out.clip.z * 0.9999, frame.eye.w > 0.5);
   return out;
@@ -522,7 +531,7 @@ fn shade(in: VertexOut, front: bool, outline: bool) -> vec4f {
   let ambient_even = 0.5 * (frame.ground.rgb + frame.sky.rgb);
   let shadowed = frame.shadow.x > 0.5 && !outline;
   // Looking for shadows from a point closer to the light skips what is in between.
-  let skipped = frame.style.w * smoothstep(0.0, 0.25, 1.0 - in.body) * material.uv_motion.w;
+  let skipped = frame.style.w * smoothstep(0.0, 0.25, 1.0 - in.body.x) * material.uv_motion.w;
   let lifted = in.world + l * skipped;
 
   if (!has(TOON)) {
@@ -573,11 +582,11 @@ fn shade(in: VertexOut, front: bool, outline: bool) -> vec4f {
   let fresnel = saturate(1.0 - dot(n, v) + material.numbers.y);
   rim += material.rim.rgb * pow(fresnel, max(material.numbers.x, 1e-5));
   color += rim * rim_mask * mix(vec3f(1.0), around, material.rim.w);
-  if (shadowed && frame.body_shadow.w > 0.0 && in.body > 0.0) {
+  if (shadowed && frame.body_shadow.w > 0.0 && in.body.y > 0.0) {
     // Strands of fur and hair have the normals of what they grow on, so the light is on that side of
     // them, whichever side the camera sees.
     let outward = select(smooth_n, smooth_n * side, CUTOUT);
-    let dark = (1.0 - body_shadow_at(in.world, outward)) * in.body;
+    let dark = (1.0 - body_shadow_at(in.world, outward)) * in.body.y;
     color *= mix(vec3f(1.0), frame.body_shadow.rgb, dark);
   }
   color += emission;

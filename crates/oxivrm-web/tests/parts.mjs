@@ -712,6 +712,25 @@ await test(
 );
 
 await test(
+  "the neck of an avatar can do without the wide shadow",
+  async () => {
+    const pictures = [];
+    avatar.place(9, 0, 0); // out of the picture
+    viewer.setStyle({ bodyShadow: { color: [0, 0, 0] } });
+    for (const options of [{}, { neckShadow: 1 }, { neckShadow: 0 }]) {
+      const other = await viewer.load("/avatar.vrm", options);
+      pictures.push(look(`neck-${options.neckShadow}`));
+      viewer.remove(other);
+      other.free();
+    }
+    viewer.setStyle({ bodyShadow: false });
+    avatar.place(0, 0, 0);
+    return [changes(pictures[0], pictures[1]), changes(pictures[0], pictures[2])];
+  },
+  ([same, bright]) => assert.ok(same === 0 && bright > 3 && bright < 400),
+);
+
+await test(
   "a page draws behind and in front of the avatar",
   () => {
     if (webgl) {

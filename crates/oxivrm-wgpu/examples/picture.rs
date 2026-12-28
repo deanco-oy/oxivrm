@@ -12,8 +12,7 @@ use oxivrm::{
     glam::{EulerRot, Mat4, Quat, Vec3},
 };
 use oxivrm_wgpu::{
-    Avatar, Background, Camera, Glow, Light, Lighting, Quality, Renderer, RimLight, Scene, Style,
-    Surroundings,
+    Background, Camera, Glow, Light, Lighting, Quality, Renderer, RimLight, Scene, Style, Surroundings,
 };
 use serde_json::{Value, json};
 
@@ -105,7 +104,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         for _ in 0..number(&shot["settle"], 0.0) as u32 {
             vrm.update(1.0 / 60.0);
         }
-        let mut avatar = Avatar::new(&gpu.0, &gpu.1, &renderer, &gltf, &vrm)?;
+        let loader = renderer.loader(&gpu.0, &gpu.1).neck_shadow(number(&shot["neck_shadow"], 1.0));
+        let mut avatar = loader.load(&gltf, &vrm)?;
         avatar.update(&gpu.1, &vrm, number(&shot["time"], 0.0));
         avatar.warnings.iter().chain(&vrm.warnings).for_each(|w| eprintln!("warning: {w}"));
         let size = (number(&shot["w"], 640.0) as u32, number(&shot["h"], 640.0) as u32);

@@ -1013,6 +1013,46 @@ fn body_shadows_leave_the_head_alone() {
 }
 
 #[test]
+fn a_neck_can_do_without_the_body_shadow() {
+    let Some(mut s) = setup(Quality::High) else { return };
+    let Some(bytes) = samples::avatar(samples::SAMPLE_B) else { return };
+    let gltf = Gltf::from_slice(&bytes).unwrap();
+    let mut vrm = Vrm::from_gltf(&gltf).unwrap();
+    vrm.update(0.0);
+    let place = |bone| vrm.nodes[vrm.humanoid.node(bone).unwrap()].world().w_axis.truncate();
+    let (neck, head) = (place(Bone::Neck), place(Bone::Head));
+    let middle = (neck + head) / 2.0;
+    let mut scene = Scene { camera: Camera::look_at(middle + Vec3::Z * 0.8, middle), ..Scene::default() };
+    // Without the shadow of the hair on the face, the neck must still get the usual shadow.
+    for head_shadows in [true, false] {
+        scene.style.head_shadows = head_shadows;
+        let mut draw = |strength: f32, body_shadow| {
+            let loader = s.renderer.loader(&s.gpu.0, &s.gpu.1).neck_shadow(strength);
+            let mut avatar = loader.load(&gltf, &vrm).unwrap();
+            avatar.update(&s.gpu.1, &vrm, 0.0);
+            // The materials are written again, and must not forget it.
+            avatar.update(&s.gpu.1, &vrm, 0.1);
+            let copy = loader.copy(&avatar, &vrm);
+            scene.style.body_shadow = body_shadow;
+            let picture = s.draw(&scene, &[&avatar]);
+            assert_eq!(picture, s.draw(&scene, &[&copy]), "copies have it too");
+            picture
+        };
+        let shadow = Some(BodyShadow { color: [0.0; 3], softness: 0.016 });
+        let (off, full) = (draw(1.0, None), draw(1.0, shadow));
+        let (half, none) = (draw(0.5, shadow), draw(0.0, shadow));
+        let light = |picture: &[[u8; 4]]| -> u32 {
+            picture.iter().map(|p| u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2])).sum()
+        };
+        assert!(light(&full) < light(&half) && light(&half) < light(&none), "less and less");
+        assert!(light(&none) < light(&off), "the chest keeps it");
+        let (x, y) = (SIZE.0 / 2, SIZE.1 / 2);
+        assert_eq!(at(&none, x, y), at(&off, x, y), "nothing is left on the neck");
+        assert!(at(&full, x, y)[0] < at(&off, x, y)[0], "it was dark there");
+    }
+}
+
+#[test]
 fn body_shadows_know_where_fur_grows() {
     let Some(mut s) = setup(Quality::High) else { return };
     // Only the back of the box, seen from inside. The light shines on its other side.

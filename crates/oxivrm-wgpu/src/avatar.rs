@@ -48,6 +48,7 @@ const NORMAL_MAP: u32 = 16;
 const DOUBLE_SIDED: u32 = 32;
 const OUTLINE_SCREEN: u32 = 64;
 const SHADE_IS_COLOR: u32 = 128;
+const NECK_APART: u32 = 256;
 
 /// How much of a movement of its own may be lost when a vertex is moved onto another. The
 /// loss is spread between both, and joints and morphs are rarely at their extremes.
@@ -300,6 +301,15 @@ fn body_share(on_head: f32, near_neck: bool) -> f32 {
     1.0 - share * share
 }
 
+/// Two shares of 4 bits each: `body`, and how much of the wide body shadow falls on the vertex. The
+/// neck gets less of it. The chin belongs to the head already.
+fn with_neck_shadow(body: u8, neck: f32, strength: f32) -> u8 {
+    let body = f32::from(body) / 255.0;
+    let shadow = body * (1.0 - (1.0 - strength) * neck.clamp(0.0, 1.0));
+    let bits = |share: f32| (share * 15.0).round() as u8;
+    bits(body) << 4 | bits(shadow)
+}
+
 /// The most bytes that a buffer of the meshes may take. Small files that use the same data again
 /// and again could fill all memory otherwise.
 pub(crate) fn most_bytes(gltf: &Gltf) -> usize {
@@ -369,8 +379,8 @@ struct Builder {
     faces: Vec<(usize, f32)>,
     /// How much each vertex follows the head or something that hangs from it, such as hair.
     on_head: Vec<f32>,
-    /// Whether each vertex follows the neck at all. True for all if the avatar names no neck.
-    on_neck: Vec<bool>,
+    /// How much each vertex follows the neck. 1 for all if the avatar names no neck.
+    on_neck: Vec<f32>,
     uvs: Vec<[f32; 4]>,
     indices: Vec<u32>,
     first_delta: Vec<u32>,
@@ -744,7 +754,8 @@ impl Builder {
             self.faces.push((node, face));
             let hangs = |k: &usize| hanging[joint[*k] as usize - joints.start];
             self.on_head.push((0..4).filter(hangs).map(|k| weight[k]).sum());
-            self.on_neck.push((0..4).any(|k| weight[k] > 0.0 && is_neck[joint[k] as usize - joints.start]));
+            let follows_neck = |k: &usize| is_neck[joint[*k] as usize - joints.start];
+            self.on_neck.push((0..4).filter(follows_neck).map(|k| weight[k]).sum());
             self.normals.push(normals[i].normalize_or_zero());
             self.vertices.push(Vertex {
                 position: positions[i].to_array(),
@@ -1128,7 +1139,7 @@ impl Builder {
         // Single vertices of a neck may follow only the head and the chest. Their neighbors tell.
         let mut neck = vec![false; sums.len()];
         for (place, on_neck) in place_of.iter().zip(&self.on_neck) {
-            neck[*place as usize] |= on_neck;
+            neck[*place as usize] |= *on_neck > 0.0;
         }
         let mut near_neck = neck.clone();
         for triangle in self.indices.as_chunks::<3>().0 {
@@ -1145,6 +1156,43 @@ impl Builder {
                 normal.normalize_or(Vec3::Y),
                 body_share(self.on_head[i], near_neck[place_of[i] as usize]),
             );
+        }
+    }
+
+    /// Changes how much of the wide body shadow falls on the neck. See [`Loader::neck_shadow`].
+    ///
+    /// The shadow of the chin often reaches the chest, and what is left of it there would look like
+    /// a stain. So the change ends softly around the lower end of the neck, and not where the
+    /// weights do. Arms are left alone, however close the shoulders are.
+    fn set_neck_shadow(&mut self, vrm: &Vrm, strength: f32) {
+        /// How far from its lower end the change begins to fade, and where it ends, in lengths of
+        /// the neck.
+        const FADE: (f32, f32) = (1.2, 2.2);
+        // Avatars can also be loaded in the middle of a movement, with a hand at the chin.
+        let mut vrm = vrm.clone();
+        vrm.humanoid.reset_pose();
+        vrm.update(0.0);
+        let place = |bone| Some(vrm.humanoid.world(&vrm.nodes, bone)?.0);
+        let ends = place(Bone::Neck).zip(place(Bone::Head));
+        let joints: Vec<Mat4> =
+            self.joints.iter().map(|j| vrm.nodes[j.node].world() * j.inverse_bind).collect();
+        let arms = [Bone::LeftUpperArm, Bone::RightUpperArm].map(|bone| vrm.humanoid.node(bone));
+        let on_arm = |j: &Joint| arms.iter().flatten().any(|arm| vrm.nodes.is_ancestor(*arm, j.node));
+        let on_arm: Vec<bool> = self.joints.iter().map(on_arm).collect();
+        for (i, vertex) in self.vertices.iter_mut().enumerate() {
+            let mut neck = self.on_head[i];
+            if let Some((low, high)) = ends {
+                let weights = || vertex.joints.iter().zip(vertex.weights.map(|w| w as f32 / 65535.0));
+                let matrix = weights().map(|(j, w)| joints[*j as usize] * w).fold(Mat4::ZERO, |a, b| a + b);
+                let position = matrix.transform_point3(Vec3::from(vertex.position));
+                let away = position.distance(low) / low.distance(high).max(1e-6);
+                let near = ((FADE.1 - away) / (FADE.1 - FADE.0)).clamp(0.0, 1.0);
+                let arm: f32 = weights().filter(|(j, _)| on_arm[**j as usize]).map(|(_, w)| w).sum();
+                neck = (neck + self.on_neck[i] * 3.0).max(near * near * (3.0 - 2.0 * near) * (1.0 - arm));
+            }
+            let body = (vertex.smooth_normal >> 24) as u8;
+            let shares = with_neck_shadow(body, neck, strength);
+            vertex.smooth_normal = vertex.smooth_normal & 0xff_ffff | u32::from(shares) << 24;
         }
     }
 
@@ -1337,7 +1385,10 @@ impl DrawMaterial {
             let sampler = textures.sampler(texture.map(|t| t.texture));
             (view, sampler)
         });
-        let uniform = uniform(&source, &source, state, [0.0; 3], 1.0, packed);
+        let mut uniform = uniform(&source, &source, state, [0.0; 3], 1.0, packed);
+        if loader.neck_shadow < 1.0 {
+            uniform.flags[0] |= NECK_APART;
+        }
         Self::with_images(device, loader, images, source, uniform, packed)
     }
 
@@ -1415,6 +1466,7 @@ pub struct Loader {
     pub(crate) keeper: Keeper,
     quality: Quality,
     submits: bool,
+    neck_shadow: f32,
     #[cfg(feature = "pack")]
     pack_textures: bool,
     #[cfg(feature = "crowds")]
@@ -1446,6 +1498,16 @@ impl Loader {
     /// images waiting for it take up memory.
     pub fn without_submits(self) -> Self {
         Self { submits: false, ..self }
+    }
+
+    /// How much of [`Style::body_shadow`](crate::Style::body_shadow) falls on the neck, from 0
+    /// for none to 1, the default. The rest of the body keeps it.
+    ///
+    /// For avatars that look better with a bright neck. Clones of a loader share everything
+    /// else, so each avatar can have its own: `loader.clone().neck_shadow(0.0).load(&gltf, &vrm)`.
+    pub fn neck_shadow(self, strength: f32) -> Self {
+        let neck_shadow = if strength.is_nan() { 1.0 } else { strength.clamp(0.0, 1.0) };
+        Self { neck_shadow, ..self }
     }
 
     /// Uploads an avatar for the renderer that this loader came from. The
@@ -1514,6 +1576,7 @@ impl Renderer {
             keeper: self.keeper.clone(),
             quality: self.quality(),
             submits: true,
+            neck_shadow: 1.0,
             #[cfg(feature = "pack")]
             pack_textures: false,
             #[cfg(feature = "crowds")]
@@ -1554,6 +1617,9 @@ impl Avatar {
         let mut built = meshes.built;
         if built.draws.is_empty() {
             return Err(Error::NothingToDraw);
+        }
+        if loader.neck_shadow < 1.0 {
+            built.set_neck_shadow(vrm, loader.neck_shadow);
         }
         let mut textures = Textures::new(device, queue, gltf, loader.quality);
         textures.submits = loader.submits;
@@ -1780,8 +1846,9 @@ impl Avatar {
                     }
                 }
             }
-            let uniform =
+            let mut uniform =
                 uniform(now, &material.source, Some(state), material.motion, scale, material.packed);
+            uniform.flags[0] |= material.uniform.flags[0] & NECK_APART;
             if uniform != material.uniform {
                 queue.write_buffer(&material.buffer, 0, bytes_of(&uniform));
                 material.uniform = uniform;
@@ -1924,6 +1991,19 @@ mod tests {
         assert_eq!([1.0, 0.8, 0.4].map(|on_head| body_share(on_head, false)), [0.0; 3]);
         assert!((0.4..0.6).contains(&body_share(0.17, false)));
         assert_eq!(body_share(0.0, false), 1.0);
+    }
+
+    #[test]
+    fn the_neck_can_have_less_shadow() {
+        let shares = |body, neck, strength| {
+            let both = with_neck_shadow(body, neck, strength);
+            (both >> 4, both & 15)
+        };
+        assert_eq!(shares(255, 1.0, 0.0), (15, 0), "none on the neck, which still is no face");
+        assert_eq!(shares(255, 0.0, 0.0), (15, 15), "all of it on the chest");
+        assert_eq!(shares(255, 1.0, 0.6), (15, 9));
+        assert_eq!(shares(255, 0.4, 0.0), (15, 9), "soft at the collar");
+        assert_eq!(shares(0, 1.0, 0.5), (0, 0), "never any on the face");
     }
 
     #[test]

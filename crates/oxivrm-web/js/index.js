@@ -1042,7 +1042,8 @@ async function load(viewer, source, begin, options) {
 }
 
 Viewer.prototype.load = function (source, options = {}) {
-  return load(this, source, (bytes, first) => reading(() => this.beginAvatar(bytes, first, options.touch === true)), options);
+  const { touch = false, neckShadow = 1 } = options;
+  return load(this, source, (bytes, first) => reading(() => this.beginAvatar(bytes, first, touch === true, neckShadow)), options);
 };
 // #if props
 
