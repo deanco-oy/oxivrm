@@ -1,6 +1,9 @@
 //! Runs Bevy without a window, and checks what it draws. Skips everything if there is no sample
 //! avatar, or no GPU or software renderer. Set `PICTURES` to a folder to keep the pictures.
 
+#[path = "../../oxivrm-wgpu/examples/common/turns.rs"]
+mod turns;
+
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
@@ -44,6 +47,7 @@ fn stage(name: &'static str, plugin: AvatarPlugin) -> Option<Stage> {
         eprintln!("skipped: run scripts/fetch-avatars.sh");
         return None;
     }
+    turns::wait();
     let mut app = App::new();
     app.add_plugins(
         DefaultPlugins

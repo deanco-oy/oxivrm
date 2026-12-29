@@ -541,11 +541,16 @@ fn texture(
 }
 
 #[cfg(test)]
+#[path = "../examples/common/turns.rs"]
+mod turns;
+
+#[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use crate::{Quality, Renderer};
 
     pub fn gpu() -> Option<(wgpu::Device, wgpu::Queue)> {
+        turns::wait();
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
         let required_features = adapter.features() & wgpu::Features::TEXTURE_COMPRESSION_BC;

@@ -1,6 +1,9 @@
 //! A GPU without a window, and reading pictures back from it.
 #![allow(dead_code)]
 
+#[cfg(test)]
+mod turns;
+
 use std::time::Instant;
 
 use oxivrm_wgpu::{Avatar, Background, Lighting, Model, Renderer, Scene, wgpu};
@@ -15,6 +18,8 @@ pub fn gpu() -> Option<(wgpu::Device, wgpu::Queue)> {
 /// Turns on those of the features that the GPU has. With the feature `webgl`, the environment
 /// variable `LIKE_WEBGL` leaves out all that WebGL 2 lacks. Its value `gl` also draws with OpenGL.
 pub fn gpu_with(features: wgpu::Features) -> Option<(wgpu::Device, wgpu::Queue)> {
+    #[cfg(test)]
+    turns::wait();
     let like_webgl = std::env::var("LIKE_WEBGL").ok().filter(|_| cfg!(feature = "webgl"));
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: match like_webgl.as_deref() {
