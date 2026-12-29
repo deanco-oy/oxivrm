@@ -6,7 +6,7 @@ use common::*;
 use oxivrm::{glam::*, *};
 
 const DT: f32 = 1.0 / 60.0;
-const AVATARS: [&str; 3] = [SAMPLE_B, SAMPLE_C, SAMPLE_A];
+const AVATARS: [&str; 3] = [SAMPLE_B, SAMPLE_0X, SAMPLE_A];
 
 fn each(mut test: impl FnMut(&str, f32, Vrm)) {
     for name in AVATARS {
@@ -204,7 +204,7 @@ fn breathing_is_the_same_at_any_frame_rate_and_seeds_differ() {
 
 #[test]
 fn odd_settings_do_no_harm() {
-    let Some(bytes) = avatar(SAMPLE_C) else { return };
+    let Some(bytes) = avatar(SAMPLE_0X) else { return };
     for odd in [f32::NAN, f32::INFINITY, -5.0, 1e9] {
         let mut vrm = Vrm::from_slice(&bytes).unwrap();
         let mut life = Life::default();

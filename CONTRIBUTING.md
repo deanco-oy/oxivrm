@@ -16,7 +16,11 @@ The sample files are not in this repository or in the packages. They have licens
 | [Seed-san] | VirtualCast, Inc. | [VRM Public License 1.0] |
 | [VRM1_Constraint_Twist_Sample], and three [small test files] whose names start with `VRMC_` | pixiv Inc. | [VRM Public License 1.0] |
 | [An animation][sample animation] | pixiv Inc. | [MIT][sample animation license] |
-| Alicia Solid | DWANGO Co., Ltd. | [Rules of its own][Alicia rules], in Japanese. They cover private people and not companies, so it will be replaced |
+
+There is no download of an avatar in VRM 0.x, the older format. Instead, a small program
+(`crates/oxivrm/tests/common/older.rs`) makes `sample-0x.vrm` out of VRM1_Constraint_Twist_Sample, whose license allows
+changes. It lacks the oddities of files from real exporters of that time, so try some of your own too if you change how
+VRM 0.x is read.
 
 Without the avatars, or without a GPU or a software renderer such as Mesa's llvmpipe, the tests that need them fail
 and say so. `SKIP_MISSING=1 cargo test` skips those instead. They then count as passed without checking anything, so
@@ -40,4 +44,3 @@ oxivrm-bevy is a workspace of its own, because Bevy takes minutes to build. `scr
 [VRM Public License 1.0]: https://vrm.dev/licenses/1.0/
 [sample animation]: https://github.com/pixiv/three-vrm/blob/d381848d37a6342b9e4b0c1dc94a91e0d0b95648/packages/three-vrm-animation/examples/models/test.vrma
 [sample animation license]: https://github.com/pixiv/three-vrm/blob/d381848d37a6342b9e4b0c1dc94a91e0d0b95648/LICENSE
-[Alicia rules]: https://3d.nicovideo.jp/alicia/rule.html

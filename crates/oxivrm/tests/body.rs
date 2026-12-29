@@ -18,7 +18,7 @@ fn place(vrm: &Vrm, bone: Bone) -> Vec3 {
 
 #[test]
 fn a_click_finds_the_body_part() {
-    for name in [SAMPLE_A, SAMPLE_B, SAMPLE_C] {
+    for name in [SAMPLE_A, SAMPLE_B, SAMPLE_0X] {
         let Some((mut vrm, body)) = load(name) else { return };
         for (scale, turn) in [(1.0, 0.0), (0.3, 2.0), (2.5, -1.0)] {
             let rotation = Quat::from_rotation_y(turn);

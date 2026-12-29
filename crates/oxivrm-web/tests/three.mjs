@@ -347,7 +347,7 @@ const tests = [
     assert.ok(red[0] > 80 && red[2] < 30 && blue[2] > 80 && blue[0] < 30);
   }],
   ["shows two avatars, and finds the one that a ray hits", async () => {
-    const other = await avatars.load("/avatars/sample-c.vrm", { touch: true });
+    const other = await avatars.load("/avatars/sample-0x.vrm", { touch: true });
     other.scene.position.set(0.9, 0, 0.5);
     look();
     const two = look("two");
@@ -371,7 +371,7 @@ const tests = [
     assert.ok(hits[0][1] && hits[0][2] && hits[1][2]);
   }],
   ["puts shadows where the light leaves them", async () => {
-    const other = await avatars.load("/avatars/sample-c.vrm");
+    const other = await avatars.load("/avatars/sample-0x.vrm");
     avatar.scene.position.set(-0.2, 0, 0.6);
     other.scene.position.set(1.3, 0, -0.4);
     await new Promise(requestAnimationFrame);
@@ -514,7 +514,7 @@ const tests = [
     if (kind !== "webgl") return { skipped: "three.js does not go on without its graphics card" };
     const { createAvatars } = await import(`${folder}/three.js`);
     const others = await createAvatars(renderer);
-    await others.load("/avatars/sample-c.vrm");
+    await others.load("/avatars/sample-0x.vrm");
     let waiting = 2;
     for (const { viewer } of [avatars, others]) viewer.on("restored", () => waiting--);
     const gl = renderer.getContext();
@@ -539,7 +539,7 @@ const tests = [
     const told = [];
     const { error } = console;
     console.error = (text) => told.push(text);
-    await broken.load("/avatars/sample-c.vrm");
+    await broken.load("/avatars/sample-0x.vrm");
     const { getProgramParameter } = gl;
     gl.getProgramParameter = (program, name) => name !== gl.LINK_STATUS && getProgramParameter.call(gl, program, name);
     broken.viewer.setStyle({ bodyShadow: false });
@@ -552,7 +552,7 @@ const tests = [
   ["leaves three.js as it was, also while something loads", async () => {
     const loads = [0, 30, 60].map(async (ms) => {
       await new Promise((resolve) => setTimeout(resolve, ms));
-      return avatars.load("/avatars/sample-c.vrm");
+      return avatars.load("/avatars/sample-0x.vrm");
     });
     const ends = Promise.allSettled(loads);
     await new Promise((resolve) => setTimeout(resolve, 90));

@@ -9,8 +9,8 @@ use std::path::PathBuf;
 pub const SAMPLE_A: &str = "sample-a.vrm";
 /// VRM 1.0, with constraints. Its eyes are bones.
 pub const SAMPLE_B: &str = "sample-b.vrm";
-/// VRM 0.x.
-pub const SAMPLE_C: &str = "sample-c.vrm";
+/// VRM 0.x: sample B, converted by `older.rs`.
+pub const SAMPLE_0X: &str = "sample-0x.vrm";
 pub const MOTION: &str = "sample.vrma";
 
 pub fn avatar(name: &str) -> Option<Vec<u8>> {

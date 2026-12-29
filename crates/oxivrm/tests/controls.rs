@@ -10,7 +10,7 @@ use oxivrm::{
 };
 
 const DT: f32 = 1.0 / 60.0;
-const AVATARS: [&str; 3] = [SAMPLE_B, SAMPLE_C, SAMPLE_A];
+const AVATARS: [&str; 3] = [SAMPLE_B, SAMPLE_0X, SAMPLE_A];
 
 fn load(name: &str) -> Option<Vrm> {
     avatar(name).map(|bytes| Vrm::from_slice(&bytes).unwrap())
@@ -204,7 +204,7 @@ fn miss(vrm: &Vrm, rest: Quat, target: Vec3) -> f32 {
 
 #[test]
 fn eyes_and_head_reach_the_target_together() {
-    for name in [SAMPLE_B, SAMPLE_C] {
+    for name in [SAMPLE_B, SAMPLE_0X] {
         let Some(mut vrm) = load(name) else { return };
         let (eye_rest, head_rest) = (world(&vrm, Bone::LeftEye), world(&vrm, Bone::Head));
         let look = vrm.look_at.as_mut().unwrap();
@@ -293,7 +293,7 @@ fn an_animated_gaze_blends_with_a_target() {
 
 #[test]
 fn the_app_wins_over_an_animated_face_until_it_lets_go() {
-    let Some(mut vrm) = load(SAMPLE_C) else { return };
+    let Some(mut vrm) = load(SAMPLE_0X) else { return };
     for keys in [vec![0.8, 0.8], vec![0.6, 0.8]] {
         let motion = Motion { faces: vec![("happy", keys)], seconds: 0.01, ..Motion::default() }.load();
         let mut animator = Animator::new();
@@ -374,7 +374,7 @@ fn blinking_closes_the_eyes_now_and_then() {
 
 #[test]
 fn setting_a_weight_that_is_already_there_is_harmless() {
-    let Some(bytes) = avatar(SAMPLE_C) else { return };
+    let Some(bytes) = avatar(SAMPLE_0X) else { return };
     let mut vrm = Vrm::from_slice(&bytes).unwrap();
     for (weight, seconds) in [(0.0, 0.0), (0.0, 0.3), (0.5, 0.0), (0.5, 0.0), (0.5, f32::NAN)] {
         assert!(vrm.expressions.fade(Preset::Aa, weight, seconds));

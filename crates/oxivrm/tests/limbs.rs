@@ -6,7 +6,7 @@ use common::*;
 use oxivrm::{glam::*, *};
 
 const DT: f32 = 1.0 / 60.0;
-const AVATARS: [&str; 3] = [SAMPLE_B, SAMPLE_C, SAMPLE_A];
+const AVATARS: [&str; 3] = [SAMPLE_B, SAMPLE_0X, SAMPLE_A];
 const SIZES: [f32; 3] = [0.1, 1.0, 12.0];
 
 /// Every avatar, at every size, turned and away from the origin.

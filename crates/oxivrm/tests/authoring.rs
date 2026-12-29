@@ -7,7 +7,7 @@ use oxivrm::{glam::*, *};
 use serde_json::json;
 
 const DT: f32 = 1.0 / 60.0;
-const AVATARS: [&str; 3] = [SAMPLE_B, SAMPLE_C, SAMPLE_A];
+const AVATARS: [&str; 3] = [SAMPLE_B, SAMPLE_0X, SAMPLE_A];
 const NOW: Play =
     Play { fade: 0.0, speed: 1.0, repeat: Repeat::Hold, mask: Mask::ALL, blend: Blend::Replace };
 
@@ -243,7 +243,7 @@ fn a_recording_shows_what_happened() {
 
 #[test]
 fn a_recording_plays_on_an_avatar_of_another_size() {
-    let (Some(a), Some(b)) = (load(SAMPLE_A), load(SAMPLE_C)) else { return };
+    let (Some(a), Some(b)) = (load(SAMPLE_A), load(SAMPLE_0X)) else { return };
     let mut avatar = a.clone();
     let mut recorder = Recorder::default();
     for frame in 0..30 {

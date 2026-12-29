@@ -550,7 +550,7 @@ fn the_command_line_tool_never_replaces_the_original() {
 #[test]
 fn sample_avatars_shrink_without_loss() {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../avatars");
-    let names = ["sample-c.vrm", "sample-b.vrm", "sample-a.vrm"];
+    let names = ["sample-0x.vrm", "sample-b.vrm", "sample-a.vrm"];
     // Packing images takes a minute without optimization.
     for name in names.iter().take(if cfg!(debug_assertions) { 1 } else { 3 }) {
         let Ok(file) = fs::read(folder.join(name)) else {

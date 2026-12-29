@@ -14,7 +14,7 @@ fn prop(json: Value) -> Result<Prop, Error> {
 }
 
 fn avatars() -> impl Iterator<Item = (&'static str, Gltf, Vrm)> {
-    [common::SAMPLE_A, common::SAMPLE_B, common::SAMPLE_C].into_iter().filter_map(|name| {
+    [common::SAMPLE_A, common::SAMPLE_B, common::SAMPLE_0X].into_iter().filter_map(|name| {
         let gltf = Gltf::from_vec(common::avatar(name)?).unwrap();
         let vrm = Vrm::from_gltf(&gltf).unwrap();
         Some((name, gltf, vrm))

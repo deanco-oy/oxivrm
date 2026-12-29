@@ -6,7 +6,7 @@ mod common;
 use std::sync::Arc;
 
 use common::*;
-use oxivrm::{Animation, Animator, Bone, Play, Vrm, glam::*};
+use oxivrm::{Animation, Animator, Bone, Expression, Play, SpecVersion, Vrm, glam::*};
 use serde_json::Value;
 
 fn golden(name: &str) -> Value {
@@ -91,13 +91,13 @@ fn sample_b() {
 }
 
 #[test]
-fn sample_c() {
-    replay(SAMPLE_C, "sample_c");
+fn sample_0x() {
+    replay(SAMPLE_0X, "sample_0x");
 }
 
 #[test]
 fn animation() {
-    for (file, recording) in [(SAMPLE_B, "sample_b_vrma"), (SAMPLE_C, "sample_c_vrma")] {
+    for (file, recording) in [(SAMPLE_B, "sample_b_vrma"), (SAMPLE_0X, "sample_0x_vrma")] {
         let (Some(bytes), Some(motion)) = (avatar(file), avatar(MOTION)) else { return };
         let golden = golden(recording);
         let mut vrm = Vrm::from_slice(&bytes).unwrap();
@@ -114,4 +114,42 @@ fn animation() {
         vrm.update(0.0);
         check(&vrm, &golden["vrma"], 1e-3, recording);
     }
+}
+
+/// Sample 0x is sample B in the older format, so both have to come out the same.
+#[test]
+fn formats_mean_the_same() {
+    let (Some(old), Some(new)) = (avatar(SAMPLE_0X), avatar(SAMPLE_B)) else { return };
+    let [old, new] = [old, new].map(|bytes| Vrm::from_slice(&bytes).unwrap());
+    assert_eq!((old.version, new.version), (SpecVersion::V0, SpecVersion::V1));
+    assert_eq!(old.materials.len(), new.materials.len());
+    for (old, new) in old.materials.iter().zip(&new.materials) {
+        let (mut old, new) = (old.clone(), new.clone());
+        let (toon, expected) = (old.mtoon.as_mut().unwrap(), new.mtoon.as_ref().unwrap());
+        // These are stored in another way, and change by a rounding error.
+        for (a, b) in [
+            (&mut toon.shading_shift, expected.shading_shift),
+            (&mut toon.shading_toony, expected.shading_toony),
+        ] {
+            assert!((*a - b).abs() < 1e-5, "{}: {a} instead of {b}", new.name);
+            *a = b;
+        }
+        // Only a hint for programs that don't know the toon shader.
+        old.unlit = new.unlit;
+        assert_eq!(old, new);
+    }
+    for (old, new) in old.expressions.list().iter().zip(new.expressions.list()) {
+        assert_eq!((old.preset, old.is_binary), (new.preset, new.is_binary));
+        let morphs =
+            |face: &Expression| face.morphs.iter().map(|m| (m.node, m.index, m.weight)).collect::<Vec<_>>();
+        assert_eq!(morphs(old), morphs(new), "{}", new.name);
+    }
+    let [old, new] = [old, new].map(|vrm| {
+        let look_at = vrm.look_at.unwrap();
+        let eyes = vrm.nodes[vrm.humanoid.node(Bone::Head).unwrap()].world();
+        let ranges = [look_at.inner, look_at.outer, look_at.down, look_at.up];
+        (eyes.transform_point3(look_at.offset_from_head), look_at.kind, ranges, vrm.first_person)
+    });
+    assert!(old.0.distance(new.0) < 1e-5, "the eyes are at {} instead of {}", old.0, new.0);
+    assert_eq!((old.1, old.2, old.3), (new.1, new.2, new.3));
 }

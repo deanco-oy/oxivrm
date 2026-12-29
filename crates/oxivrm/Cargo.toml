@@ -28,6 +28,11 @@ thiserror = "2"
 name = "animation_cost"
 required-features = ["limbs"]
 
+# Makes a sample avatar for the tests. See scripts/fetch-avatars.sh.
+[[example]]
+name = "older"
+path = "tests/common/older.rs"
+
 [[test]]
 name = "life"
 required-features = ["limbs"]

@@ -757,7 +757,7 @@ fn sample_avatars_draw_without_warnings() {
     let files = [
         samples::SAMPLE_A,
         samples::SAMPLE_B,
-        samples::SAMPLE_C,
+        samples::SAMPLE_0X,
         "VRMC_materials_mtoon_UV_Animation_Test.vrm",
         "VRMC_vrm_expressions_isBinary_Overridden.vrm",
     ];
@@ -805,7 +805,7 @@ fn compressed_textures_look_the_same() {
             eprintln!("skipped: the GPU has no {feature:?}");
             continue;
         }
-        for file in [samples::SAMPLE_A, samples::SAMPLE_C] {
+        for file in [samples::SAMPLE_A, samples::SAMPLE_0X] {
             let Some(bytes) = samples::avatar(file) else { continue };
             let gltf = Gltf::from_slice(&bytes).unwrap();
             let [(small, a), (large, b)] = [&mut compressed, &mut plain].map(|s| {
@@ -897,7 +897,7 @@ fn only_the_shown_part_of_a_texture_is_kept() {
 #[test]
 fn images_can_be_prepared_elsewhere() {
     let Some(mut s) = setup(Quality::Medium) else { return };
-    for file in [samples::SAMPLE_C] {
+    for file in [samples::SAMPLE_0X] {
         let Some(bytes) = samples::avatar(file) else { continue };
         // Only what is prepared can be read: the file itself has no images any more.
         let gltf = Gltf::from_slice(&bytes).unwrap();
@@ -950,7 +950,7 @@ fn equal_images_are_uploaded_once() {
 #[test]
 fn rays_hit_what_the_picture_shows() {
     let Some(mut setup) = setup(Quality::Low) else { return };
-    for name in [samples::SAMPLE_A, samples::SAMPLE_B, samples::SAMPLE_C] {
+    for name in [samples::SAMPLE_A, samples::SAMPLE_B, samples::SAMPLE_0X] {
         let Some(bytes) = samples::avatar(name) else { return };
         let gltf = Gltf::from_slice(&bytes).unwrap();
         let (mut vrm, mut avatar) = setup.avatar(&gltf);

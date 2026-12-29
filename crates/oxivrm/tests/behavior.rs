@@ -30,7 +30,7 @@ fn shake(vrm: &mut Vrm, fps: u32) -> (f32, f32) {
 
 #[test]
 fn springs_move_alike_at_any_frame_rate() {
-    for name in [SAMPLE_B, SAMPLE_C, SAMPLE_A] {
+    for name in [SAMPLE_B, SAMPLE_0X, SAMPLE_A] {
         let Some(vrm) = load(name) else { return };
         let results = [30, 60, 144, 240].map(|fps| (fps, shake(&mut vrm.clone(), fps)));
         println!("{name}: {results:.1?}");
@@ -43,7 +43,7 @@ fn springs_move_alike_at_any_frame_rate() {
 
 #[test]
 fn springs_move_alike_at_any_size() {
-    for name in [SAMPLE_B, SAMPLE_C, SAMPLE_A] {
+    for name in [SAMPLE_B, SAMPLE_0X, SAMPLE_A] {
         let Some(vrm) = load(name) else { return };
         let (mean, peak) = shake(&mut vrm.clone(), 60);
         for scale in [0.3, 2.5] {
@@ -75,7 +75,7 @@ fn wind_bends_and_reset_straightens() {
 
 #[test]
 fn eyes_use_the_right_limits() {
-    for name in [SAMPLE_B, SAMPLE_C] {
+    for name in [SAMPLE_B, SAMPLE_0X] {
         let Some(mut vrm) = load(name) else { return };
         let look = vrm.look_at.as_mut().unwrap();
         (look.up.output_scale, look.down.output_scale) = (5.0, 20.0);
@@ -98,7 +98,7 @@ fn eyes_use_the_right_limits() {
 
 #[test]
 fn every_avatar_faces_forward_wherever_it_stands() {
-    for name in [SAMPLE_B, SAMPLE_C, SAMPLE_A] {
+    for name in [SAMPLE_B, SAMPLE_0X, SAMPLE_A] {
         let Some(mut vrm) = load(name) else { return };
         assert!(vrm.humanoid.rest_position(Bone::LeftHand).unwrap().x > 0.3, "{name}");
         let forward = Quat::from_rotation_y(2.0);
@@ -149,7 +149,7 @@ fn a_face_can_take_away_a_part_of_blinks() {
 
 #[test]
 fn layers_crossfade_and_let_go() {
-    let (Some(mut vrm), Some(motion)) = (load(SAMPLE_C), avatar(MOTION)) else { return };
+    let (Some(mut vrm), Some(motion)) = (load(SAMPLE_0X), avatar(MOTION)) else { return };
     let motion = Arc::new(Animation::from_slice(&motion).unwrap());
     let mut animator = Animator::new();
     let arms = Quat::from_rotation_z(-1.0);
@@ -204,7 +204,7 @@ fn broken_files_do_not_panic() {
         random ^= random << 17;
         (random % below as u64) as usize
     };
-    for (name, rounds) in [(small, 1500), (MOTION, 1500), (SAMPLE_C, 60), (SAMPLE_B, 60)] {
+    for (name, rounds) in [(small, 1500), (MOTION, 1500), (SAMPLE_0X, 60), (SAMPLE_B, 60)] {
         let Some(original) = avatar(name) else { return };
         let json = u32::from_le_bytes(original[12..16].try_into().unwrap()) as usize;
         let mut loaded = 0;
