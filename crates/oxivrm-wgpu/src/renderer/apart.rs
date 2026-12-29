@@ -18,8 +18,9 @@ const MARGIN: f32 = 4.0;
 /// ones then stop working, so take these again after each picture.
 #[derive(Clone, Copy)]
 pub struct Apart<'a> {
-    /// `Rgba16Float`. Linear light, multiplied by the opacity. With `is_encoded`, sRGB colors instead: divide them by
-    /// the opacity before you turn them into linear light.
+    /// `Rgba16Float`, or `Rgba8Unorm` after [`Renderer::clamp_apart_colors`]. Linear light, multiplied by the
+    /// opacity. With `is_encoded`, sRGB colors instead: divide them by the opacity before you turn them into
+    /// linear light.
     pub color: &'a TextureView,
     /// As [`Style::web_mixing`](crate::Style::web_mixing) says.
     pub is_encoded: bool,

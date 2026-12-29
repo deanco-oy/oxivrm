@@ -244,9 +244,9 @@ DRIVER=WebKitWebDriver BROWSER=MiniBrowser xvfb-run node tests/parts.mjs --webgl
 
 `dist/demo.html` is a viewer in a single file. Open it with a double click and drop an avatar on it.
 
-The download is 610 KB with Brotli, or 1.1 MB in browsers without WebGPU, which get the folder `webgl` instead. A page
+The download is 640 KB with Brotli, or 1.2 MB in browsers without WebGPU, which get the folder `webgl` instead. A page
 that needs less can leave parts out: `node build.mjs --features=limbs,props` builds only the ones it names, and
-`--features=` none, which makes 400 KB.
+`--features=` none, which makes 420 KB.
 
 | Feature | Adds | Size |
 | --- | --- | --- |

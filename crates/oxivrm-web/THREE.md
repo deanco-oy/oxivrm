@@ -43,11 +43,11 @@ for a `WebGPURenderer`.
 
 oxivrm draws with the graphics connection of three.js: with the WebGPU device of a `WebGPURenderer`, or in the WebGL 2
 context of a `WebGLRenderer`. Its picture and its depth are textures on the same graphics card, and three.js reads them
-there. **Nothing is copied**, and only the part of the picture that the avatars cover is drawn at all. A rectangle in the
+there. **No picture goes through the page**, and only the part of the picture that the avatars cover is drawn at all. A rectangle in the
 scene shows that part, pixel by pixel at the depth of the avatars. So things in front hide them, they hide things behind
 them, and glass, fog, tone mapping and effects after the scene treat them like other objects.
 
-A page downloads only what its renderer needs: 610 KB with a `WebGPURenderer`, and 1.1 MB with a `WebGLRenderer` or
+A page downloads only what its renderer needs: 640 KB with a `WebGPURenderer`, and 1.2 MB with a `WebGLRenderer` or
 where there is no WebGPU. If yours only has a `WebGLRenderer`, import `oxivrm/webgl/three` instead: then the files for
 WebGPU, and `three/webgpu`, don't end up on your server either.
 
@@ -72,7 +72,13 @@ Avatars look like with other viewers for three.js: without a rim light, film col
   It grows with the number of objects. Things in a hand are there one picture later.
 - These shadows turn an avatar's own shade colors on, so they are faint where those are close to the lit ones, as in
   three.js itself. `avatars.viewer.setStyle({ bodyShadow: true })` makes them clearer.
-- Shadows need medium or high quality.
+- Shadows need medium or high quality. They are drawn anew once an avatar has moved by a pixel or two, not in every
+  picture. With `avatars.receiveShadow` or props, they are.
+- With `setStyle({ webMixing: true })`, avatars take half as much memory for their colors as long as nothing brighter
+  than white is needed. That holds for a `WebGLRenderer` that draws straight to the screen, with `NoToneMapping` or
+  `ACESFilmicToneMapping`. `avatars.clamped` tells whether it is so. If your page has an `EffectComposer` with
+  `HalfFloatType`, which is its default, set `avatars.clamps = false` right after `createAvatars`. Otherwise the first
+  picture finds out, and the next one takes longer.
 - `avatars.update` takes one camera. Draw with a second one after another `update(0, other)`. WebXR doesn't work.
 - `update` draws in the size of the current render target, or of the canvas without one. Set the target first if it has
   another size.

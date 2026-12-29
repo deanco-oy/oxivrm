@@ -17,7 +17,7 @@ Stay with three-vrm if you
 - need WebXR, or shadows of other objects on avatars with a `WebGPURenderer`. With a `WebGLRenderer`,
   `avatars.receiveShadow = true` switches those on,
 - care about power more than about memory, see below,
-- need the smallest download: oxivrm takes 610 KB with Brotli, or 400 KB with only the basics, or
+- need the smallest download: oxivrm takes 640 KB with Brotli, or 420 KB with only the basics, or
 - depend on it in Safari or on phones today. oxivrm [has not been tested there yet](../README.md#where-it-was-tried).
 
 What to expect was measured in one app so far, with WebGL 2 on a desktop PC with an NVIDIA GeForce RTX 2080: with oxivrm

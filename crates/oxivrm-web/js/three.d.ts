@@ -45,6 +45,17 @@ export class Avatars extends Group {
    * drawn into one more shadow map. Does nothing yet with a `WebGPURenderer`.
    */
   receiveShadow: boolean;
+  /**
+   * Whether the avatars may be drawn with smaller colors, which saves power and graphics memory. `true` at first. It
+   * becomes `false` by itself, and stays so, once a picture needs colors brighter than white, such as for an
+   * `EffectComposer`. Setting it to `false` right after `createAvatars` spares such a page the change.
+   */
+  clamps: boolean;
+  /**
+   * Whether they are drawn that way if the style has `webMixing`. Only with a `WebGLRenderer`, and with
+   * `NoToneMapping` or `ACESFilmicToneMapping`.
+   */
+  readonly clamped: boolean;
   /** Loads a VRM avatar and shows it. */
   load(source: Source, options?: AvatarOptions): Promise<SceneAvatar>;
   /**

@@ -3,7 +3,7 @@
 All crates and the web package have the same version number. Until 1.0, a new second number (0.1 to 0.2) can rename or
 remove things, and a new third number (0.1.0 to 0.1.1) does not.
 
-## 0.1.0, 28 December 2026
+## 0.1.0, 29 December 2026
 
 The first version.
 
@@ -18,7 +18,8 @@ The first version.
   WebGL 2 in browsers without it. Optional helpers aim and turn the camera, and an element `<vrm-avatar>` needs no code.
   Avatars can stand in the scene of another 3D library, which shares its graphics connection. With
   `avatars.receiveShadow`, objects of that scene shade them, and the style `webMixing` mixes see-through parts as such
-  libraries do. Errors have codes. Pages that only want WebGL import `oxivrm/webgl`.
+  libraries do. There, `avatars.clamps` allows smaller colors with `webMixing`, which save power, and `avatars.clamped`
+  tells whether they are in use. Errors have codes. Pages that only want WebGL import `oxivrm/webgl`.
   With a beginner guide, live examples, and a guide for moving an existing page.
 - **oxivrm-convert**: turns FBX, BVH, glTF and VMD animations into `.vrma`.
 - **oxivrm-lipsync**: mouth shapes from speech, live or recorded.
