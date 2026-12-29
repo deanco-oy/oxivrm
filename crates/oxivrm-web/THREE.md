@@ -87,8 +87,9 @@ Avatars look like with other viewers for three.js: without a rim light, film col
 - Things that avatars hold with `cup.hold` are drawn, but have no depth of their own and cast no shadows in the scene, and
   oxivrm then draws the whole picture. Add an object of three.js to `avatar.boneObject("rightHand")` instead.
 - A page uses either WebGPU or WebGL for all of oxivrm. The first call decides, so call `createAvatars` before `loadMotion`.
-- When the browser takes the graphics card away, avatars come back together with a `WebGLRenderer`. A `WebGPURenderer` does
-  not recover by itself. Make a new one, and new avatars for it.
+- When the browser takes the graphics card away, avatars come back together with a `WebGLRenderer`, also those that you
+  don't call `update` for. `avatars.viewer.on("restored", ...)` tells when they are ready. A `WebGPURenderer` does not
+  recover by itself. Make a new one, and new avatars for it.
 - Freeing everything in the first milliseconds after `load` began can rarely leave the WebGL error INVALID_VALUE, probably
   because a program was still compiling. The picture stays right.
 

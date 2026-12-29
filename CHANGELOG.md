@@ -3,6 +3,12 @@
 All crates and the web package have the same version number. Until 1.0, a new second number (0.1 to 0.2) can rename or
 remove things, and a new third number (0.1.0 to 0.1.1) does not.
 
+## 0.1.1, not released yet
+
+- **oxivrm-web**: viewers that are not drawn come back by themselves after the browser took the graphics card away, so
+  a hidden avatar is ready when a page shows it. Before, that began only with its next picture.
+- **oxivrm-web**: with WebGL 2, no more "Validation Error" lines in the console when the graphics card goes away.
+
 ## 0.1.0, 29 December 2026
 
 The first version.

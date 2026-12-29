@@ -97,7 +97,7 @@ async function prepare([kind, folder]) {
     }
     return found;
   };
-  Object.assign(window, { T, W, H, kind, renderer, scene, camera, sun, sky, box, floor, avatars, look, changes, colorAt, bounds });
+  Object.assign(window, { T, W, H, kind, folder, small, renderer, scene, camera, sun, sky, box, floor, avatars, look, changes, colorAt, bounds });
 }
 
 const near = (one, other, by) => assert.ok(one.every((value, i) => Math.abs(value - other[i]) <= by), `${one} is not ${other}`);
@@ -461,6 +461,94 @@ const tests = [
     look();
     return { events, same: changes(look("back"), usual) };
   }, ({ events, same, skipped }) => skipped || (assert.deepEqual(events, ["lost", "restored"]), assert.ok(same < 30))],
+  // A context knows that it is lost before its canvas tells, and then no program can be made.
+  ["brings hidden avatars back before they are drawn, and says nothing wrong", async () => {
+    if (kind !== "webgl") return { skipped: "three.js does not go on without its graphics card" };
+    const { createAvatars } = await import(`${folder}/three.js`);
+    const hidden = await createAvatars(renderer, { quality: "medium" });
+    await hidden.load("/avatars/sample-a.vrm");
+    /** The hidden avatars, shown instead of the others for a moment. */
+    const show = () => {
+      avatars.visible = false;
+      scene.add(hidden);
+      hidden.update(0, camera);
+      renderer.render(scene, camera);
+      small.drawImage(renderer.domElement, 0, 0, W, H);
+      scene.remove(hidden);
+      avatars.visible = true;
+      return small.getImageData(0, 0, W, H).data;
+    };
+    const before = show();
+    const shown = changes(before, empty);
+    const events = [];
+    for (const event of ["lost", "restored"]) {
+      hidden.viewer.on(event, () => events.push(`${event} hidden`));
+      avatars.viewer.on(event, () => events.push(event));
+    }
+    const lose = renderer.getContext().getExtension("WEBGL_lose_context");
+    // As in three.js.
+    const style = { from: "plain", shadows: true, headShadows: false };
+    avatars.viewer.setStyle({ bodyShadow: false });
+    calls = {};
+    lose.loseContext();
+    avatars.update(0, camera);
+    const programs = calls.linkProgram ?? 0;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    lose.restoreContext();
+    for (let i = 0; i < 400 && events.length < 4; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      avatars.update(0, camera);
+    }
+    avatars.viewer.setStyle(style);
+    const same = changes(look(), usual);
+    const first = changes(show(), before);
+    hidden.dispose();
+    return { events, same, shown, first, programs };
+  }, ({ events, same, shown, first, programs, skipped }) => {
+    if (skipped) return;
+    assert.deepEqual(events.slice(2), ["restored", "restored hidden"]);
+    assert.deepEqual(events.slice(0, 2).sort(), ["lost", "lost hidden"]);
+    assert.ok(same < 30 && shown > 3000 && first < 30 && programs === 0);
+  }],
+  ["says nothing wrong when the graphics card goes in the middle of a picture", async () => {
+    if (kind !== "webgl") return { skipped: "three.js does not go on without its graphics card" };
+    const { createAvatars } = await import(`${folder}/three.js`);
+    const others = await createAvatars(renderer);
+    await others.load("/avatars/sample-c.vrm");
+    let waiting = 2;
+    for (const { viewer } of [avatars, others]) viewer.on("restored", () => waiting--);
+    const gl = renderer.getContext();
+    const lose = gl.getExtension("WEBGL_lose_context");
+    others.viewer.setStyle({ bodyShadow: false });
+    const { linkProgram } = gl;
+    gl.linkProgram = (program) => (lose.loseContext(), linkProgram.call(gl, program));
+    others.update(0, camera);
+    delete gl.linkProgram;
+    const isLost = gl.isContextLost();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    lose.restoreContext();
+    for (let i = 0; i < 400 && waiting; i++) await new Promise((resolve) => setTimeout(resolve, 50));
+    others.dispose();
+    return { isLost, waiting, same: changes(look(), usual) };
+  }, ({ isLost, waiting, same, skipped }) => assert.ok(skipped || (isLost && waiting === 0 && same < 30))],
+  ["still tells what really goes wrong", async () => {
+    if (kind === "webgpu") return { skipped: "the browser tells it" };
+    const { createAvatars } = await import(`${folder}/three.js`);
+    const broken = await createAvatars(renderer);
+    const gl = renderer.getContext?.() ?? renderer.backend.gl;
+    const told = [];
+    const { error } = console;
+    console.error = (text) => told.push(text);
+    await broken.load("/avatars/sample-c.vrm");
+    const { getProgramParameter } = gl;
+    gl.getProgramParameter = (program, name) => name !== gl.LINK_STATUS && getProgramParameter.call(gl, program, name);
+    broken.viewer.setStyle({ bodyShadow: false });
+    broken.update(0, camera);
+    delete gl.getProgramParameter;
+    console.error = error;
+    broken.dispose();
+    return { told: told.filter((text) => text.startsWith("oxivrm: Validation Error")).length };
+  }, ({ told, skipped }) => assert.ok(skipped || told > 0)],
   ["leaves three.js as it was, also while something loads", async () => {
     const loads = [0, 30, 60].map(async (ms) => {
       await new Promise((resolve) => setTimeout(resolve, ms));

@@ -472,8 +472,8 @@ declare module "./oxivrm_core.js" {
     // #endif
     readonly canvas: HTMLCanvasElement;
     /**
-     * Calls `listener` when the browser took the graphics card away, which `frame` notices, and when
-     * everything is back. Returns a function that stops it.
+     * Calls `listener` when the browser took the graphics card away, and when everything is back. That also happens
+     * while nothing is drawn, so what a page hides is ready when it is shown. Returns a function that stops it.
      */
     on(event: "lost" | "restored", listener: () => void): () => void;
     /** Calls `listener` when that happened too often. Nothing is drawn anymore: make a new viewer. */

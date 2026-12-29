@@ -480,6 +480,7 @@ function watchFree({ prototype }) {
     const known = viewers.get(this);
     if (known.isFreed) return;
     known.isFreed = true;
+    urgent.delete(this);
     within(known, () => free.call(this));
     // #if share
     // What still loads must not bind these again, because they are deleted now.
@@ -559,6 +560,7 @@ export async function createViewer(canvas, options = {}) {
   // #endif
   const viewer = within(known, () => new Viewer(canvas, gpu));
   viewers.set(viewer, known);
+  watchLoss(viewer);
   makeAtOnce(viewer);
   return viewer;
 }
@@ -1155,6 +1157,21 @@ async function pageIsVisible() {
   }
 }
 
+/** Viewers that a page draws while they have no graphics card. Those that it hides wait for them. */
+const urgent = new Set();
+
+/** Also a viewer that is not drawn comes back, so that it is ready when it is shown. */
+function watchLoss(viewer) {
+  const known = viewers.get(viewer);
+  // #if share
+  // Only the page can replace such a device, and then it draws.
+  if (known.share?.device) return;
+  // #endif
+  viewer.untilLost().then(() => {
+    if (!known.isFreed && !known.gaveUp && viewer.lost) recover(viewer);
+  });
+}
+
 /** Connects to the graphics card again, and sends it every avatar and prop again. */
 function recover(viewer) {
   const known = viewers.get(viewer);
@@ -1171,6 +1188,7 @@ function recover(viewer) {
         const gpu = await open(known);
         if (known.isFreed) return within(known, () => gpu.free());
         within(known, () => viewer.replaceGpu(gpu));
+        watchLoss(viewer);
         // It counts from the start.
         known.shortages = 0;
         makeAtOnce(viewer);
@@ -1179,6 +1197,9 @@ function recover(viewer) {
         if (known.isFreed) return;
         console.warn("oxivrm: the graphics card does not answer:", error);
         continue;
+      }
+      for (let i = 0; i < 100 && urgent.size && !urgent.has(viewer); i++) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
       }
       for (const [key, { source, begin }] of [...known.sources]) {
         if (known.isFreed) return;
@@ -1196,12 +1217,19 @@ function recover(viewer) {
     console.error(`oxivrm: ${GAVE_UP}, so nothing is drawn anymore`);
     known.gaveUp = true;
     tell(viewer, "gaveUp", failure("gpu-lost", GAVE_UP));
-  })().finally(() => (known.recovering = undefined));
+  })().finally(() => {
+    known.recovering = undefined;
+    urgent.delete(viewer);
+  });
   return known.recovering;
 }
 
 function move(viewer, seconds, afterAnimations) {
-  if (viewer.lost && !viewers.get(viewer).gaveUp) recover(viewer);
+  const { gaveUp, recovering } = viewers.get(viewer);
+  if (!gaveUp && (viewer.lost || recovering)) {
+    urgent.add(viewer);
+    recover(viewer);
+  }
   // #if lipsync
   for (const listener of listeners.values()) listener.hear();
   // #endif

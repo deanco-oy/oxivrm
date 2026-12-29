@@ -1885,6 +1885,24 @@ await test(
   (found) => assert.ok(found.restored && found.same < 30 && found.kept),
 );
 
+await test(
+  "a viewer that is not drawn comes back after a reset",
+  async () => {
+    const before = look();
+    const events = [];
+    const stops = ["lost", "restored"].map((event) => viewer.on(event, () => events.push(event)));
+    reset();
+    for (let i = 0; i < 1200 && events.length < 2; i++) await new Promise((resolve) => setTimeout(resolve, 50));
+    stops.forEach((stop) => stop());
+    // The first picture already has the avatar.
+    return { events, same: changes(before, look()) };
+  },
+  (found) => {
+    assert.deepEqual(found.events, ["lost", "restored"]);
+    assert.ok(found.same < 30);
+  },
+);
+
 // Last, because it makes viewers of its own, with other devices than the tests above use.
 if (pictures) {
   await keepPictures();

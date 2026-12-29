@@ -2,9 +2,10 @@ use std::{
     cell::RefCell,
     rc::Rc,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicU32, Ordering},
     },
+    task::{Poll, Waker},
 };
 
 #[cfg(feature = "share")]
@@ -77,7 +78,7 @@ pub struct Gpu {
     renderer: Renderer,
     #[cfg(all(feature = "share", feature = "webgl"))]
     depth_copy: crate::share::DepthCopy,
-    lost: Arc<AtomicBool>,
+    loss: Arc<Loss>,
     /// How often there was not enough memory for something.
     shortages: Arc<AtomicU32>,
     #[cfg(feature = "webgl")]
@@ -88,6 +89,8 @@ impl Drop for Gpu {
     /// Otherwise the browser gives the memory back when it happens to clean up, which can take minutes.
     /// But others may go on with a device that they share.
     fn drop(&mut self) {
+        // Nobody has to wait for it anymore.
+        self.loss.tell();
         // The device of another library goes on.
         if self.window.is_none() {
             #[cfg(all(feature = "share", feature = "webgl"))]
@@ -124,6 +127,57 @@ fn next_picture() -> js_sys::Promise {
 const IS_WEBGL: bool = cfg!(feature = "webgl");
 const NAME: &str = if IS_WEBGL { "WebGL 2" } else { "WebGPU" };
 
+#[cfg(feature = "webgl")]
+thread_local! {
+    /// The contexts of WebGL by the address of their `Loss`, which has to be `Send` and cannot hold them.
+    static CONTEXTS: RefCell<Vec<(usize, web_sys::WebGl2RenderingContext)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Whether the graphics card is gone.
+#[derive(Default)]
+struct Loss {
+    is_told: AtomicBool,
+    waiting: Mutex<Option<Waker>>,
+}
+
+impl Loss {
+    fn tell(&self) {
+        self.is_told.store(true, Ordering::Relaxed);
+        if let Some(waiting) = self.waiting.lock().ok().and_then(|mut waiting| waiting.take()) {
+            waiting.wake();
+        }
+    }
+
+    /// A context of WebGL knows it some time before its canvas tells, and nothing works in between.
+    fn has_happened(&self) -> bool {
+        #[cfg(feature = "webgl")]
+        if !self.is_told.load(Ordering::Relaxed) {
+            let key = std::ptr::from_ref(self).addr();
+            let is_lost =
+                CONTEXTS.with_borrow(|all| all.iter().any(|(k, gl)| *k == key && gl.is_context_lost()));
+            if is_lost {
+                self.tell();
+            }
+        }
+        self.is_told.load(Ordering::Relaxed)
+    }
+
+    #[cfg(feature = "webgl")]
+    fn ask(self: &Arc<Self>, device: &wgpu::Device) {
+        if let Some(gl) = device.as_webgl_context() {
+            CONTEXTS.with_borrow_mut(|all| all.push((Arc::as_ptr(self).addr(), gl)));
+        }
+    }
+}
+
+#[cfg(feature = "webgl")]
+impl Drop for Loss {
+    fn drop(&mut self) {
+        let key = std::ptr::from_ref(self).addr();
+        CONTEXTS.with_borrow_mut(|all| all.retain(|(k, _)| *k != key));
+    }
+}
+
 /// Notices when a canvas loses the graphics card. With WebGL only the canvas says so.
 #[cfg(feature = "webgl")]
 struct Watch {
@@ -135,11 +189,11 @@ struct Watch {
 impl Watch {
     const EVENT: &str = "webglcontextlost";
 
-    fn new(canvas: HtmlCanvasElement, lost: Arc<AtomicBool>) -> Self {
+    fn new(canvas: HtmlCanvasElement, loss: Arc<Loss>) -> Self {
         let listener = Closure::new(move |event: web_sys::Event| {
             // Otherwise the browser never gives it back.
             event.prevent_default();
-            lost.store(true, Ordering::Relaxed);
+            loss.tell();
         });
         let _ = canvas.add_event_listener_with_callback(Self::EVENT, listener.as_ref().unchecked_ref());
         Self { canvas, listener }
@@ -190,16 +244,22 @@ impl Gpu {
         })?;
         // WebGL has no compute shaders, which work on images.
         let is_real = !IS_WEBGL && adapter.get_info().device_type != wgpu::DeviceType::Cpu;
-        let lost = Arc::new(AtomicBool::new(false));
+        let loss = Arc::new(Loss::default());
+        #[cfg(feature = "webgl")]
+        loss.ask(&device);
         device.set_device_lost_callback({
-            let lost = lost.clone();
-            move |_, _| lost.store(true, Ordering::Relaxed)
+            let loss = loss.clone();
+            move |_, _| loss.tell()
         });
         let shortages = Arc::new(AtomicU32::new(0));
         // Without this, wgpu crashes with WebGL. With WebGPU the browser reports them all by itself.
         let on_error: Arc<dyn wgpu::UncapturedErrorHandler> = Arc::new({
-            let shortages = shortages.clone();
+            let (shortages, loss) = (shortages.clone(), loss.clone());
             move |error: wgpu::Error| {
+                // Without a graphics card nothing can be made, which says nothing about what was asked for.
+                if IS_WEBGL && loss.has_happened() {
+                    return;
+                }
                 if matches!(error, wgpu::Error::OutOfMemory { .. }) {
                     shortages.fetch_add(1, Ordering::Relaxed);
                 }
@@ -234,7 +294,7 @@ impl Gpu {
             renderer.leave_apart_depth(true);
         }
         #[cfg(feature = "webgl")]
-        let watch = canvas.map(|canvas| Watch::new(canvas, lost.clone()));
+        let watch = canvas.map(|canvas| Watch::new(canvas, loss.clone()));
         Ok(Self {
             device,
             queue,
@@ -243,7 +303,7 @@ impl Gpu {
             renderer,
             #[cfg(all(feature = "share", feature = "webgl"))]
             depth_copy: Default::default(),
-            lost,
+            loss,
             shortages,
             #[cfg(feature = "webgl")]
             _watch: watch,
@@ -339,7 +399,22 @@ impl Viewer {
     /// Whether the graphics card was reset, so that nothing can be drawn anymore.
     #[wasm_bindgen(getter, skip_typescript)]
     pub fn lost(&self) -> bool {
-        self.gpu.lost.load(Ordering::Relaxed)
+        self.gpu.loss.has_happened()
+    }
+
+    /// Resolves when that has happened to this connection, or when it was replaced.
+    #[wasm_bindgen(js_name = untilLost, skip_typescript)]
+    pub fn until_lost(&self) -> js_sys::Promise {
+        let loss = self.gpu.loss.clone();
+        wasm_bindgen_futures::future_to_promise(std::future::poll_fn(move |context| {
+            if loss.is_told.load(Ordering::Relaxed) {
+                return Poll::Ready(Ok(JsValue::UNDEFINED));
+            }
+            if let Ok(mut waiting) = loss.waiting.lock() {
+                *waiting = Some(context.waker().clone());
+            }
+            Poll::Pending
+        }))
     }
 
     /// The longest side that a picture can have, in pixels.
@@ -615,7 +690,7 @@ impl Viewer {
             self.scene.first_person = shown().position(|c| c.key == key);
         }
 
-        if self.gpu.lost.load(Ordering::Relaxed) {
+        if self.gpu.loss.has_happened() {
             return Ok(JsValue::UNDEFINED);
         }
         let Gpu {
