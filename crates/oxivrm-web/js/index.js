@@ -1150,11 +1150,25 @@ async function contextIsBack(canvas) {
 }
 // #endif
 
-/** Phones may refuse the graphics card to pages in the background, and nobody sees those. */
 async function pageIsVisible() {
   while (document.hidden) {
     await new Promise((resolve) => document.addEventListener("visibilitychange", resolve, { once: true }));
   }
+}
+
+/**
+ * Waits until connecting again makes sense, and returns whether the page is in the background then.
+ * Phones take the graphics card from such pages because they need its memory, so there it waits for
+ * the page to be seen. Others get one try each time that they are hidden, in case it is taken again.
+ */
+async function mayConnect(known) {
+  if (document.hidden && !known.hasTried && !matchMedia("(pointer: coarse)").matches) {
+    known.hasTried = true;
+    document.addEventListener("visibilitychange", () => (known.hasTried = false), { once: true });
+    return true;
+  }
+  await pageIsVisible();
+  return false;
 }
 
 /** Viewers that a page draws while they have no graphics card. Those that it hides wait for them. */
@@ -1180,7 +1194,7 @@ function recover(viewer) {
     // Seconds. The browser may need a while until it has a graphics card again.
     for (const wait of [0, 1, 3, 10, 30]) {
       await new Promise((resolve) => setTimeout(resolve, wait * 1000));
-      await pageIsVisible();
+      let isHidden = await mayConnect(known);
       try {
         // #if webgl
         await contextIsBack(known.canvas);
@@ -1201,7 +1215,8 @@ function recover(viewer) {
       for (let i = 0; i < 100 && urgent.size && !urgent.has(viewer); i++) {
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
-      for (const [key, { source, begin }] of [...known.sources]) {
+      const files = [...known.sources];
+      for (const [key, { source, begin }] of files) {
         if (known.isFreed) return;
         if (viewer.lost) break;
         try {
@@ -1209,6 +1224,13 @@ function recover(viewer) {
           within(known, () => viewer.renew(key, loading));
         } catch (error) {
           if (known.isFreed) return;
+          if (isHidden) {
+            // A computer that wakes up may have no network yet. When someone looks, it probably has.
+            isHidden = false;
+            await pageIsVisible();
+            files.push([key, { source, begin }]);
+            continue;
+          }
           console.warn("oxivrm: a file cannot be read again, so it stays invisible:", error);
         }
       }

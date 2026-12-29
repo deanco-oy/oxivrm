@@ -1903,6 +1903,64 @@ await test(
   },
 );
 
+await test(
+  "a page in the background comes back, and on phones when it is seen",
+  async () => {
+    const wait = (time) => new Promise((resolve) => setTimeout(resolve, time));
+    const before = look();
+    let count = 0;
+    const stop = viewer.on("restored", () => count++);
+    const setHidden = (hidden) => {
+      Object.defineProperty(document, "hidden", { value: hidden, configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    };
+    /** How often it came back, once it did or after a time in which it could have. */
+    const counted = async (wanted, most = 60000) => {
+      for (let time = 0; time < most && count < wanted; time += 50) await wait(50);
+      return count;
+    };
+    const { matchMedia, fetch } = window;
+    const start = performance.now();
+    setHidden(true);
+    reset();
+    const counts = [await counted(1)];
+    const same = [changes(before, look())];
+    const enough = (performance.now() - start) * 2 + 1000;
+    // Once is enough while nobody looks.
+    reset();
+    counts.push(await counted(2, enough));
+    setHidden(false);
+    counts.push(await counted(2));
+    // A phone.
+    window.matchMedia = () => ({ matches: true });
+    setHidden(true);
+    reset();
+    counts.push(await counted(3, enough));
+    setHidden(false);
+    counts.push(await counted(3));
+    window.matchMedia = matchMedia;
+    // Without a network.
+    let refused = 0;
+    window.avatar = (viewer.remove(avatar), avatar.free(), await viewer.load("/avatar.vrm"));
+    const again = look();
+    window.fetch = async () => (refused++, Promise.reject(new TypeError("no network")));
+    setHidden(true);
+    reset();
+    counts.push(await counted(4, enough));
+    window.fetch = fetch;
+    setHidden(false);
+    counts.push(await counted(4));
+    same.push(changes(again, look()));
+    delete document.hidden;
+    stop();
+    return { counts, same, refused };
+  },
+  ({ counts, same, refused }) => {
+    assert.deepEqual(counts, [1, 1, 2, 2, 3, 3, 4]);
+    assert.ok(refused === 1 && same.every((points) => points < 30));
+  },
+);
+
 // Last, because it makes viewers of its own, with other devices than the tests above use.
 if (pictures) {
   await keepPictures();

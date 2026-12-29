@@ -310,12 +310,14 @@ build stops if a library has a license that is not known to fit.
 - With WebGPU, Edge on Windows kept about 0.7 MB of graphics memory for each avatar that was loaded, also after `free()`, in
   a test with 60 loads. The browser seems to keep it for images. A page that changes avatars hundreds of times can reload
   now and then, which should give it back, but that was not measured.
-- Browsers take the graphics card away at times, such as when its driver is updated or a phone runs out of memory. When
-  people see the page again, the viewer loads all files again by itself, and avatars go on where they were. So keep
-  files reachable at their addresses, or give their content to `load`, which remembers it. A viewer that is not drawn
-  comes back too, after those that are, so a hidden avatar is ready when you show it. `viewer.on("lost", ...)`,
-  `"restored"` and `"gaveUp"` tell the page. In a test with Firefox 162 on Linux, the browser itself then stopped
-  showing the page's pictures even after a reload, also with a page that does not use this library.
+- Browsers take the graphics card away at times, such as when its driver is updated or a phone runs out of memory. The
+  viewer then loads all files again by itself, and avatars go on where they were. On computers, that also happens once
+  while the page is in a background tab. On phones and tablets it waits until people see the page again, because these
+  take the graphics card away to save memory. So keep files reachable at their addresses, or give their content to
+  `load`, which remembers it. A viewer that is not drawn comes back too, after those that are, so a hidden avatar is
+  ready when you show it. `viewer.on("lost", ...)`, `"restored"` and `"gaveUp"` tell the page. In a test with Firefox
+  162 on Linux, the browser itself then stopped showing the page's pictures even after a reload, also with a page that
+  does not use this library.
 
 [oxivrm]: https://github.com/deanco-oy/oxivrm/blob/main/README.md
 [oxivrm-wgpu]: https://github.com/deanco-oy/oxivrm/blob/main/crates/oxivrm-wgpu/README.md
