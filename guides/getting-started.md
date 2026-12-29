@@ -9,8 +9,9 @@ For apps in Rust, start with the [main readme] instead.
 
 - **An avatar**: a `.vrm` file, of VRM 1.0 or 0.x. You can make one with an avatar editor, or take one of the [samples of
   the format]. Avatars have a license of their own, so look at it before you publish a page with one.
-- **oxivrm for the web**: it is not on npm yet, so [build it] and use the folder `dist`. In the code below, write
-  `./dist/index.js` in place of `oxivrm`, and `./dist/camera.js` in place of `oxivrm/camera`.
+- **oxivrm for the web**: `npm install oxivrm`. Without a bundler, put the folder `node_modules/oxivrm/dist` next to your
+  page. In the code below, write `./dist/index.js` in place of `oxivrm`, and `./dist/camera.js` in place of
+  `oxivrm/camera`. You can also [build it] yourself.
 - **A web server**, also on your own computer, because browsers do not let pages from the disk load modules. With a
   bundler, you have one. Without, `npx serve` will do, or `python3 -m http.server`, which is `python -m http.server` on Windows.
 

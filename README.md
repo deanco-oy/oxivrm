@@ -30,15 +30,15 @@ cargo run --release -p oxivrm-wgpu --example viewer -- avatar.vrm dance.vrma    
 For web pages, follow the [beginner guide], or copy one of the [examples for pages]. The rest of this page is
 about apps in Rust.
 
-In an app of your own, add what you need to `Cargo.toml`:
+In an app of your own, add what you need:
 
-```toml
-oxivrm = { git = "https://github.com/deanco-oy/oxivrm", tag = "v0.1.1" }
-oxivrm-wgpu = { git = "https://github.com/deanco-oy/oxivrm", tag = "v0.1.1" }   # only if it should draw them too
+```sh
+cargo add oxivrm
+cargo add oxivrm-wgpu      # only if it should draw the avatars too
 ```
 
-oxivrm is not on crates.io or npm yet. Whatever has its name there is not from this project. Leave `tag` out for the
-newest code. [Take only what you need](#take-only-what-you-need) shows how to build less.
+For code that is not released yet, write `{ git = "https://github.com/deanco-oy/oxivrm", branch = "next" }` in
+`Cargo.toml` in place of the version. [Take only what you need](#take-only-what-you-need) shows how to build less.
 
 Then load an avatar and move it:
 
@@ -214,16 +214,9 @@ Within a crate, Cargo features are parts that you can switch off. A part that is
 needs. This is the smallest app that shows and animates avatars, on Vulkan:
 
 ```toml
-[dependencies.oxivrm]
-git = "https://github.com/deanco-oy/oxivrm"
-tag = "v0.1.1"
-default-features = false
-
-[dependencies.oxivrm-wgpu]
-git = "https://github.com/deanco-oy/oxivrm"
-tag = "v0.1.1"
-default-features = false
-features = ["vulkan"]
+[dependencies]
+oxivrm = { version = "0.1", default-features = false }
+oxivrm-wgpu = { version = "0.1", default-features = false, features = ["vulkan"] }
 ```
 
 | Feature | Crate | Adds | Program | Web page |

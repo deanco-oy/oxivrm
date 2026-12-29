@@ -1,7 +1,6 @@
 {
   "name": "oxivrm",
   "version": "0.1.1",
-  "private": true,
   "description": "Shows VRM avatars on web pages, with Rust, WebGPU and WebGL 2",
   "license": "MIT OR Apache-2.0",
   "type": "module",

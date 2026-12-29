@@ -5,6 +5,8 @@ remove things, and a new third number (0.1.0 to 0.1.1) does not.
 
 ## 0.1.1, 29 December 2026
 
+The first version on crates.io and npm.
+
 - **oxivrm-web**: viewers that are not drawn come back by themselves after the browser took the graphics card away, so
   a hidden avatar is ready when a page shows it. Before, that began only with its next picture. On computers, pages in
   background tabs no longer wait until people see them.
@@ -31,8 +33,6 @@ The first version.
 - **oxivrm-convert**: turns FBX, BVH, glTF and VMD animations into `.vrma`.
 - **oxivrm-lipsync**: mouth shapes from speech, live or recorded.
 - **oxivrm-doctor**: checks, repairs and losslessly shrinks avatar files.
-
-The crates and the web package are only in this repository so far, not on crates.io or npm.
 
 It was tested on a single graphics card so far. The readme lists [where it was tried].
 
