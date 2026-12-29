@@ -148,19 +148,29 @@ const tests = [
     avatars.viewer.setStyle({ webMixing: true });
     const bytes = () => avatars.viewer.gpuBytes;
     const [small, less] = [look("small"), bytes()];
+    // The same curve is in the core, so it stays small. Mixed after the curve, edges look a little different.
+    renderer.toneMapping = T.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.05;
+    const [film, filmBytes] = [look("film"), bytes()];
+    const wasClamped = avatars.clamped;
     const target = new T.WebGLRenderTarget(W, H, { type: T.HalfFloatType });
     const { clamped } = avatars;
     renderer.setRenderTarget(target);
     renderer.render(scene, camera);
     renderer.setRenderTarget(null);
     target.dispose();
+    const largeFilm = look("largeFilm");
+    renderer.toneMapping = T.NoToneMapping;
+    renderer.toneMappingExposure = 1;
     const [large, more] = [look("large"), bytes()];
     avatars.viewer.setStyle({ webMixing: false });
     look();
-    return { clamped, after: avatars.clamped, share: less / more, changed: changes(small, large) };
-  }, ({ clamped, after, share, changed }, kind) => {
+    return { clamped, after: avatars.clamped, share: less / more, changed: changes(small, large),
+      film: { clamped: wasClamped, same: filmBytes === less, changed: changes(film, largeFilm), curve: changes(film, small) } };
+  }, ({ clamped, after, share, changed, film }, kind) => {
     const isSmall = kind === "webgl" || kind === "only";
     assert.equal(clamped, isSmall);
+    assert.ok(film.clamped === isSmall && film.same && film.changed < 800 && film.curve > 3000, JSON.stringify(film));
     assert.ok(!after && (isSmall ? share < 0.9 : share === 1));
     // Only edges of what is brighter than white.
     assert.ok(changed < 100, `${changed} points changed`);

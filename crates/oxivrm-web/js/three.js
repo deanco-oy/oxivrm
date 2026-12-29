@@ -98,7 +98,7 @@ function pictureMaterial() {
     fog: true,
     uniforms: THREE.UniformsUtils.merge([
       THREE.UniformsLib.fog,
-      { color: { value: null }, encoded: { value: 0 }, depth: { value: null }, corners: { value: new THREE.Vector4() },
+      { color: { value: null }, encoded: { value: 0 }, filmed: { value: 0 }, depth: { value: null }, corners: { value: new THREE.Vector4() },
         reach: { value: new THREE.Vector2() }, fallback: { value: 1 } },
     ]),
     vertexShader: /* glsl */ `
@@ -111,6 +111,7 @@ function pictureMaterial() {
     fragmentShader: /* glsl */ `
       uniform sampler2D color;
       uniform float encoded; // whether its colors are sRGB
+      uniform float filmed; // 1 if they have the film curve already, and 2 if they should not
       uniform highp sampler2D depth;
       uniform vec2 reach; // the closest distance, and 0, or how deep the picture is without perspective
       uniform float fallback;
@@ -134,7 +135,7 @@ function pictureMaterial() {
       }
       void main() {
         vec4 seen = texture2D(color, place);
-        if (seen.a <= 0.0) discard;
+        if (seen.a <= 0.0 || filmed > 1.5) discard;
         ivec2 size = textureSize(depth, 0);
         float found = near_by(ivec2(place * vec2(size)), size - 1);
         float z = reach.y == 0.0 ? -reach.x / found : (found - 1.0) * reach.y - reach.x;
@@ -151,7 +152,9 @@ function pictureMaterial() {
           shown = mix(pow((shown + 0.055) / 1.055, vec3(2.4)), shown / 12.92, vec3(lessThanEqual(shown, vec3(0.04045))));
         }
         gl_FragColor = vec4(shown, seen.a);
-        #include <tonemapping_fragment>
+        #ifdef TONE_MAPPING
+          if (filmed < 0.5) gl_FragColor.rgb = toneMapping(gl_FragColor.rgb);
+        #endif
         #include <colorspace_fragment>
         #ifdef USE_FOG
           float vFogDepth = -z;
@@ -379,10 +382,17 @@ function follow(avatar, bone, object) {
   object.quaternion.fromArray(avatar.worldRotation(bone)).premultiply(turn);
 }
 
-/** Whether what is drawn now shows colors above 1 like 1. */
+/** The exposure of the film curve that the core has too, if what is drawn now gets it. */
+function filmOf(renderer) {
+  return renderer.toneMapping === THREE.ACESFilmicToneMapping ? renderer.toneMappingExposure : undefined;
+}
+
+/** Whether what is drawn now shows colors above 1 like 1, apart from that film curve. */
 function clamps(renderer) {
   const target = renderer.getRenderTarget();
-  const isUsual = renderer.toneMapping === THREE.NoToneMapping && (target?.texture.type ?? THREE.UnsignedByteType) === THREE.UnsignedByteType;
+  // three.js has film curves only on the screen.
+  const isKnown = renderer.toneMapping === THREE.NoToneMapping || (!target && filmOf(renderer) !== undefined);
+  const isUsual = isKnown && (target?.texture.type ?? THREE.UnsignedByteType) === THREE.UnsignedByteType;
   // A WebGPURenderer mostly draws into something else first.
   return isUsual && !renderer.isWebGPURenderer;
 }
@@ -411,13 +421,20 @@ export class Avatars extends THREE.Group {
     this.clamps = true;
     this.clamp();
     // Only here three.js tells what it draws into, such as the pictures of an EffectComposer.
-    picture.meshes[0].onBeforeRender = () => (this.clamps &&= clamps(renderer));
+    picture.meshes[0].onBeforeRender = () => {
+      this.clamps &&= clamps(renderer);
+      // The next picture is right. Until then nothing is better than the film curve twice.
+      if (!this.clamps && this.film !== undefined) picture.set("filmed", 2);
+    };
   }
 
   /** Smaller colors save power. Once a picture needed more, it keeps them, because others take time to make. */
   clamp() {
     this.clamps &&= clamps(this.renderer);
-    if (this.clamped !== this.clamps) this.viewer.clampColors((this.clamped = this.clamps));
+    const film = this.clamps ? filmOf(this.renderer) : undefined;
+    if (this.clamped === this.clamps && this.film === film) return;
+    Object.assign(this, { clamped: this.clamps, film });
+    this.viewer.clampColors(this.clamps, film);
   }
 
   async load(source, options) {
@@ -558,6 +575,7 @@ export class Avatars extends THREE.Group {
     const [right, down] = [x + seen.size[0] / width, y + seen.size[1] / height];
     picture.set("color", this.wrap("color", seen.color, false));
     picture.set("encoded", Number(seen.isEncoded));
+    if (!renderer.isWebGPURenderer) picture.set("filmed", Number(seen.hasFilm));
     picture.set("depth", this.wrap("depth", seen.depth, true));
     picture.set("corners", new THREE.Vector4(x * 2 - 1, 1 - y * 2, right * 2 - 1, 1 - down * 2));
     picture.set("reach", new THREE.Vector2(near, parallel ? 1000 : 0));

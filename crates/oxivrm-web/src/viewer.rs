@@ -52,6 +52,8 @@ pub struct Viewer {
     /// As `clampColors` said.
     #[cfg(feature = "share")]
     clamps: bool,
+    #[cfg(feature = "share")]
+    film: Option<f32>,
     /// The key for the next avatar or prop.
     next: u32,
     characters: Vec<Rc<RefCell<Character>>>,
@@ -323,6 +325,8 @@ impl Viewer {
             layers: None,
             #[cfg(feature = "share")]
             clamps: false,
+            #[cfg(feature = "share")]
+            film: None,
             next: 0,
             characters: Vec::new(),
             #[cfg(feature = "props")]
@@ -369,7 +373,10 @@ impl Viewer {
         gpu.show();
         self.gpu = gpu;
         #[cfg(feature = "share")]
-        self.gpu.renderer.clamp_apart_colors(self.clamps);
+        {
+            self.gpu.renderer.clamp_apart_colors(self.clamps);
+            self.gpu.renderer.film_apart_colors(self.film);
+        }
         let surroundings = self.reflections.as_ref().and_then(|r| r.on(&self.gpu));
         self.gpu.renderer.set_surroundings(surroundings);
         self.characters.iter().for_each(|c| c.borrow_mut().model = None);
@@ -867,12 +874,14 @@ impl Viewer {
 
     /// For `frameApart`: whether your picture shows colors above 1 like 1, because it has no film curve or
     /// glow. Then the colors take half as much memory with the style `webMixing`, and the graphics card has
-    /// less to do. Off by default. Say so before you load avatars.
+    /// less to do. Off by default. Say so before you load avatars. `film` is the exposure of the film curve in
+    /// your picture, if it is the ACES curve. The colors then get it here, and `hasFilm` says so.
     #[cfg(feature = "share")]
     #[wasm_bindgen(js_name = clampColors)]
-    pub fn clamp_colors(&mut self, clamps: bool) {
-        self.clamps = clamps;
+    pub fn clamp_colors(&mut self, clamps: bool, film: Option<f32>) {
+        (self.clamps, self.film) = (clamps, film);
         self.gpu.renderer.clamp_apart_colors(clamps);
+        self.gpu.renderer.film_apart_colors(film);
     }
 
     /// `Viewer.setLayers` in index.d.ts.

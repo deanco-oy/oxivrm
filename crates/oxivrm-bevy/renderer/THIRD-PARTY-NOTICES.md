@@ -6,7 +6,7 @@ needs, has [notices of its own](https://github.com/deanco-oy/oxivrm/blob/main/cr
 
 ## ltc_code
 
-The film curve and its color matrices (`film` in `src/shaders/post.wgsl`), from <https://github.com/selfshadow/ltc_code>.
+The film curve and its color matrices (`film` in `src/shaders/film.wgsl`), from <https://github.com/selfshadow/ltc_code>.
 
 ```text
 Copyright (c) 2017, Eric Heitz, Jonathan Dupuy, Stephen Hill and David Neubelt.

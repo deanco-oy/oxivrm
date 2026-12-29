@@ -256,6 +256,8 @@ pub struct Renderer {
     small: Pictured,
     /// Whether [`Renderer::render_apart`] may leave out what is above 1.
     clamps: bool,
+    /// The exposure of the film curve that it may then apply.
+    apart_film: Option<f32>,
     bright: Lazy<RenderPipeline>,
     shrink: Lazy<RenderPipeline>,
     grow: Lazy<RenderPipeline>,
@@ -620,9 +622,13 @@ impl Renderer {
                 immediate_size: 0,
             })
         };
-        let avatar_shader =
-            posing::shader(device, "avatar.wgsl", include_str!("shaders/avatar.wgsl"), posing::WEBGL_AVATAR);
-        let post_shader = device.create_shader_module(wgpu::include_wgsl!("shaders/post.wgsl"));
+        let avatar_shader = posing::shader(device, "avatar.wgsl", posing::AVATAR, posing::WEBGL_AVATAR);
+        let post_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("post.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(include_str!("shaders/post.wgsl"), include_str!("shaders/film.wgsl")).into(),
+            ),
+        });
         let avatar_layout = pipeline_layout(&[Some(&frame_layout), Some(&material_layout), posing.drawn()]);
         let depth_layout = pipeline_layout(&[Some(&frame_layout), None, posing.drawn()]);
         let shared = Arc::new(AvatarPipelines {
@@ -832,6 +838,7 @@ impl Renderer {
             pictured: pictured(color),
             small: pictured(SMALL_COLOR),
             clamps: false,
+            apart_film: None,
             bright: post("bright", COLOR, None),
             shrink: post("shrink", COLOR, None),
             grow: post("grow", COLOR, Some(wgpu::BlendState { color: sum, alpha: sum })),
@@ -1280,6 +1287,9 @@ impl Renderer {
             surroundings: self.reflected(),
             ..FrameUniform::new(scene, view_proj, whole, near, shadow_size, (shadows, rim))
         };
+        if let (true, Some(exposure)) = (is_small, self.apart_film) {
+            frame.key_direction.w = 1.0 + exposure.max(1e-4);
+        }
         self.write_lamps(queue, &lamps, &mut frame);
         if let Some(room) = room.as_mut().filter(|_| !lamps.is_empty()) {
             self.fit_room_lamps(device, queue, &lamps, room);

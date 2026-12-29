@@ -23,6 +23,9 @@ pub struct Apart<'a> {
     pub color: &'a TextureView,
     /// As [`Style::web_mixing`](crate::Style::web_mixing) says.
     pub is_encoded: bool,
+    /// Whether the film curve of [`Renderer::film_apart_colors`] is in the colors, so that you must not
+    /// apply it again.
+    pub has_film: bool,
     /// `Depth32Float`, 1 at the camera's `near` and 0 where there is nothing. Outlines and
     /// see-through parts are not in it.
     pub depth: &'a TextureView,
@@ -175,6 +178,14 @@ impl Renderer {
         self.clamps = clamps;
     }
 
+    /// The exposure of the film curve that your picture has, if it is the one of
+    /// [`Style::film`](crate::Style::film). Where [`Renderer::clamp_apart_colors`] makes the colors smaller,
+    /// they then get the curve while avatars are drawn, before see-through parts are mixed, as web viewers
+    /// do. [`Apart::has_film`] says whether they have it.
+    pub fn film_apart_colors(&mut self, exposure: Option<f32>) {
+        self.apart_film = exposure;
+    }
+
     /// Draws the avatars into textures of their own, for an engine that puts them into its picture
     /// and uses the same `device`, so that nothing has to be copied. Only the part of the picture
     /// that they cover is drawn. `size` is the size of the whole picture, and the camera should be
@@ -203,6 +214,7 @@ impl Renderer {
         Some(Apart {
             color: &targets.color,
             is_encoded: scene.style.web_mixing,
+            has_film: targets.format == SMALL_COLOR && self.apart_film.is_some(),
             depth: targets.scene_depth.as_ref()?,
             depth_source: self.left_depth.then_some(&targets.depth),
             origin: cut?.origin,

@@ -37,6 +37,10 @@ const WEBGL_MORPHS: &str =
     concat!(include_str!("shaders/pose_webgl.wgsl"), "\n", include_str!("shaders/morphs.wgsl"));
 
 /// What takes the place of the marked parts of avatar.wgsl on WebGL.
+/// Draws avatars.
+pub(crate) const AVATAR: &str =
+    concat!(include_str!("shaders/avatar.wgsl"), include_str!("shaders/film.wgsl"));
+
 pub(crate) const WEBGL_AVATAR: &str =
     concat!(include_str!("shaders/normals.wgsl"), "\n", include_str!("shaders/avatar_webgl.wgsl"));
 
@@ -456,7 +460,7 @@ mod tests {
     #[test]
     fn shaders_work_with_the_line_ends_of_windows() {
         let shaders = [
-            (include_str!("shaders/avatar.wgsl"), WEBGL_AVATAR),
+            (AVATAR, WEBGL_AVATAR),
             (include_str!("shaders/prop.wgsl"), include_str!("shaders/prop_webgl.wgsl")),
         ];
         for (source, other) in shaders {

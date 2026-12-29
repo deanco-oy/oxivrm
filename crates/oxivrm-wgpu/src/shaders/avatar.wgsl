@@ -655,7 +655,9 @@ fn shade(in: VertexOut, front: bool, outline: bool) -> vec4f {
 // The color to mix with what is behind it, multiplied by its opacity.
 fn layer(c: vec3f, alpha: f32) -> vec4f {
   if (frame.key_direction.w > 0.5) {
-    let light = max(c, vec3f(0.0));
+    var light = max(c, vec3f(0.0));
+    // More than 1 is the exposure of a film curve on top.
+    if (frame.key_direction.w > 1.0) { light = film(light * (frame.key_direction.w - 1.0)); }
     return vec4f(select(1.055 * pow(light, vec3f(1.0 / 2.4)) - 0.055, light * 12.92, light <= vec3f(0.0031308)) * alpha, alpha);
   }
   return vec4f(c * alpha, alpha);
