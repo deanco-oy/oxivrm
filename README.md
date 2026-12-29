@@ -1,21 +1,66 @@
-# oxivrm
+<p align="center">
+  <img src="https://raw.githubusercontent.com/deanco-oy/oxivrm/main/media/banner.webp" width="100%" alt="oxivrm: VRM avatars in Rust, for any engine. One avatar in four kinds of light: night, neon, sunset and day.">
+</p>
 
-VRM avatars in Rust, for any engine. Loads VRM 0.x and 1.0 models and `.vrma` animations, and moves them:
-humanoid pose, expressions, eye direction, constraints and spring bones.
+<p align="center">
+  <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-4a5a9a" alt="License: MIT or Apache 2.0"></a>
+</p>
 
-Animations in other formats, such as FBX, become `.vrma` with [oxivrm-convert].
-[oxivrm-doctor] checks, repairs and losslessly shrinks avatar files.
+<p align="center">
+  <a href="#start">Start</a> ·
+  <a href="https://github.com/deanco-oy/oxivrm/blob/main/guides/rust.md">Rust guide</a> ·
+  <a href="https://github.com/deanco-oy/oxivrm/blob/main/guides/getting-started.md">Web pages</a> ·
+  <a href="https://github.com/deanco-oy/oxivrm/blob/main/crates/oxivrm-bevy/README.md">Bevy</a> ·
+  <a href="#where-it-was-tried">Where it was tried</a> ·
+  <a href="https://github.com/deanco-oy/oxivrm/blob/main/CHANGELOG.md">Changelog</a>
+</p>
 
-oxivrm does not draw anything itself. After each `update` you read the world matrices, morph weights and
-material values and give them to your renderer. [oxivrm-wgpu] is a ready-made one.
-In the [Bevy](https://bevy.org) game engine, use [oxivrm-bevy].
-For web pages, [oxivrm-web] has a JavaScript interface to both.
+oxivrm loads VRM 0.x and 1.0 avatars and `.vrma` animations, and brings them to life: pose, expressions, eyes, hair and
+clothes. Draw them with your own renderer, or with the one that comes along. It runs in desktop apps, in [Bevy] games
+and on web pages.
+
+<table>
+  <tr>
+    <td width="33%" valign="top">
+      <img src="https://raw.githubusercontent.com/deanco-oy/oxivrm/main/media/moods.webp" width="100%" alt="An avatar with long purple hair smiles and blinks while the light changes from day to sunset, neon and night">
+      <b>Light that sets a mood</b><br>Toon shading, soft faces, rim light and glow. Day, sunset, neon and night fade into each other.
+    </td>
+    <td width="33%" valign="top">
+      <img src="https://raw.githubusercontent.com/deanco-oy/oxivrm/main/media/physics.webp" width="100%" alt="The same avatar turns. Lines show the springs in her hair and the shapes they bump into, which light up red when touched">
+      <b>Hair and clothes that swing</b><br>Wind, pokes and grabs. Draw the springs as lines to see why they move the way they do.
+    </td>
+    <td width="33%" valign="top">
+      <img src="https://raw.githubusercontent.com/deanco-oy/oxivrm/main/media/reach.webp" width="100%" alt="She stands with one foot on a step and follows a moving ball with her hand, eyes and head">
+      <b>Hands and feet that reach</b><br>Hands follow a target, feet stay planted on stairs and slopes, and eyes lead the head.
+    </td>
+  </tr>
+  <tr>
+    <td width="33%" valign="top">
+      <img src="https://raw.githubusercontent.com/deanco-oy/oxivrm/main/media/room.webp" width="100%" alt="She stands in a bedroom in front of a desk and holds a mug">
+      <b>Rooms and things to hold</b><br>Any glTF model can be a room, a hat or a mug. Lamps cast shadows.
+    </td>
+    <td width="33%" valign="top">
+      <img src="https://raw.githubusercontent.com/deanco-oy/oxivrm/main/media/crowd.webp" width="100%" alt="A hundred of her in rows at sunset">
+      <b>Crowds</b><br>A hundred avatars in one picture. Those far away can use simpler meshes.
+    </td>
+    <td width="33%" valign="top">
+      <b>And also</b><br>
+      Animations that blend<br>
+      Faces, blinking and gaze<br>
+      Lip sync from sound<br>
+      Breathing and glances<br>
+      Clicks and touches<br>
+      FBX, BVH and VMD import<br>
+      A file checker<br><br>
+      <a href="https://github.com/deanco-oy/oxivrm/blob/main/guides/rust.md">See how each one works</a>
+    </td>
+  </tr>
+</table>
+
+Everything above was drawn by oxivrm itself. The avatar is ours, and [the code's license doesn't cover her](#license).
 
 > Version 0.1. It works, but names and functions can still change between versions. The [changelog] lists what changed.
->
 > It was tested on a single graphics card so far, see [Where it was tried](#where-it-was-tried).
-
-oxivrm is an independent project. It is not official, and not connected to the VRM Consortium.
 
 ## Start
 
@@ -37,8 +82,7 @@ oxivrm = { git = "https://github.com/deanco-oy/oxivrm", tag = "v0.1.0" }
 oxivrm-wgpu = { git = "https://github.com/deanco-oy/oxivrm", tag = "v0.1.0" }   # only if it should draw them too
 ```
 
-oxivrm is not on crates.io or npm yet. Whatever has its name there is not from this project. Leave `tag` out for the
-newest code. [Take only what you need](#take-only-what-you-need) shows how to build less.
+[Take only what you need](#take-only-what-you-need) shows how to build less.
 
 Then load an avatar and move it:
 
@@ -66,148 +110,23 @@ for node in avatar.nodes.iter().filter(|n| n.mesh.is_some()) {
 }
 ```
 
-### Hair and clothes
+The [Rust guide] goes on from here: hair and clothes, animations, hands and feet, faces, rooms, and clicks.
 
-```rust
-let springs = &mut avatar.springs;
-springs.gusts = 0.8;                             // the wind comes and goes
-springs.stiffness_scale = 1.3;                   // a little stiffer, on every joint
-springs.max_speed = 1.5;                         // stay calm while the avatar is dragged around
-springs.max_fade_speed = 0.8;                    // swing more during quick fades (0.5 by default)
-springs.push(hand, 0.15, Vec3::Z * 2.0);         // poke whatever is near
-springs.obstacles = vec![Shape::Sphere { offset: hand, radius: 0.04, inside: false }];
-if let Some((joint, _)) = springs.nearest_joint(&avatar.nodes, mouse) {
-    springs.grab(joint, mouse);                  // until springs.release(joint)
-}
-```
+## Which part do I need?
 
-Motion is nearly the same at every frame rate and avatar size. `avatar.settle_springs()` lets a new avatar appear
-with its hair already hanging, and `JointSettings::pose` and `weight` mix in an animation.
-
-To see why hair or clothes move the way they do, draw the springs, colliders and limits as lines. Whatever touches turns
-red:
-
-```rust
-lines.clear();
-PhysicsView::default().lines(&avatar.springs, &avatar.nodes, &mut lines); // from, to and color, in the world
-```
-
-### Animation
-
-- Each layer plays one animation. Playing another there moves over smoothly from whatever is shown, even in the
-  middle of an earlier transition. Loops that do not meet themselves are smoothed too.
-- `Mask` limits an animation to parts of the body, and `Blend::Add` puts small movements such as breathing on top of
-  any pose. `animator.events()` tells you when an animation loops or ends.
-- `Animation::extras` holds what an app stored in the file, such as the times of events.
-- Bones that the avatar lacks pass their movement on to the bones below them.
-
-### Making animations
-
-```rust
-let mut nod = Animation::default();
-nod.set_bone(Bone::Head, Curve::Smooth, [(0.0, Quat::IDENTITY), (0.3, down), (0.8, Quat::IDENTITY)]);
-nod.set_expression(Preset::Happy, Curve::Smooth, [(0.0, 0.0), (0.4, 1.0), (0.8, 0.0)]);
-std::fs::write("nod.vrma", nod.to_vrma())?;
-
-let mut recorder = Recorder::default();
-recorder.record(dt, &avatar);                            // after every avatar.update(dt)
-let recording = recorder.finish();                       // an Animation like any other
-```
-
-A few smooth keys are enough for a gesture. `Recorder` takes what the avatar shows, whatever moved it, and the result
-plays on every other avatar too. `set_hips` and `set_gaze` move the body and the eyes. Hair, clothes and walking through
-the world with `Placement` are not recorded. Other programs that read `.vrma` can play the saved files.
-
-### Feet and hands
-
-```rust
-avatar.limbs.feet = Some(Feet::default());              // no sliding, and a step when left behind
-avatar.limbs.reach(Limb::RightHand, Goal::at(cup), 0.5);
-avatar.limbs.reach(Limb::LeftHand, Goal::on(Limb::LeftHand, table, Vec3::Y, forward), 0.5);
-avatar.limbs.follow(Limb::RightHand, Goal::at(cup));    // while the cup moves
-avatar.limbs.release(Limb::RightHand, 0.5);
-avatar.update_on(dt, |foot| Some(Ground { point: floor_under(foot), normal: Vec3::Y })); // stairs and slopes
-```
-
-These work on top of any animation, and fit themselves to the avatar's proportions and size. The back bends for what the
-arms alone do not reach. For a chair, play a sitting animation, move the hips to the seat with `limbs.shift`, and set
-`Feet::sink` to 0.
-
-### Life without an animation
-
-```rust
-avatar.life = Some(Life::new(7));                        // breathing, weight shifts and small glances
-avatar.expressions.blinking = Some(Blinking::new(7));    // give each avatar its own seed
-```
-
-It goes on top of any pose or animation, and the feet stay where they are. `Life` has a knob for each part, for how fast
-the avatar breathes, and a `strength` that fades it all in and out.
-
-### Face and gaze
-
-```rust
-avatar.expressions.fade(Preset::Happy, 1.0, 0.3);       // replaces what animations say ...
-avatar.expressions.release(Preset::Happy, 0.3);         // ... until you hand it back
-avatar.expressions.blinking = Some(Blinking::default());
-avatar.expressions.mouth.follow(&cues, audio_position); // lip sync from timed mouth shapes
-if let Some(look_at) = &mut avatar.look_at {
-    look_at.follow = Some(Follow::default());           // eyes first, then the head
-}
-```
-
-For face tracking, or for shapes that no expression uses, move the morphs yourself. You can also add expressions, which
-work like those from the file:
-
-```rust
-for morph in avatar.expressions.morphs() { println!("{:?}", morph.name) }
-avatar.expressions.set_morph("jawOpen", 0.4);           // replaces what expressions say, until you set `None`
-avatar.expressions.add(Expression { name: "pout".into(), morphs, ..Expression::default() });
-```
-
-Many faces switch blinking off while they show. `expression.override_blink = Override::Partly(0.3)`, on what
-`expressions.get_mut("angry")` returns, takes away only 30% of a blink instead.
-
-For lip sync from sound, live or recorded, add [oxivrm-lipsync]. Blinking and head
-turning are off until you switch them on.
-
-If you draw the avatar, read the file once with `Gltf::from_vec`, give that to `Vrm::from_gltf` and to your renderer,
-and drop it after uploading the meshes and images to the GPU.
-
-Every avatar faces +Z, whatever its version. Problems in a file that can be worked around are listed in
-`avatar.warnings` instead of failing the load.
-
-### Rooms, and things to hold or wear
-
-`Prop` loads any glTF model without an avatar. `prop.follow(&avatar, &mount)` keeps it in a hand, on the head or on any
-other bone: `Mount::grip` and `Mount::on_head` fit themselves to each avatar, and `Mount::keep` picks something up from
-where it is. `prop.animate(dt)` plays the animations in the file, such as an opening door.
-[oxivrm-wgpu][oxivrm-wgpu rooms and props] draws props together with avatars.
-
-### Clicks and touches
-
-```rust
-let body = Body::new(&gltf, &avatar);                            // once, before dropping the file
-if let Some(hit) = body.hit(&avatar.nodes, eye, direction) {     // the ray through the mouse
-    println!("{:?} at {}", hit.bone, hit.position);              // Some(Head) at [0.02, 1.41, 0.09]
-}
-```
-
-`Body` follows the real meshes in the current pose, down to single strands of hair (`hit.node`), and takes 1 to 2 MB for
-a typical avatar. In oxivrm-wgpu, `camera.ray(mouse, size)` gives the ray.
-
-## Take only what you need
-
-Each crate does one job, so leave out the ones you do not use:
+Each crate does one job, so leave out the ones you do not use. All of them build on the first.
 
 | Crate | What it is for |
 | --- | --- |
-| `oxivrm` | loads and moves avatars; the others build on it |
+| `oxivrm` | loads and moves avatars, and draws nothing itself: after each `update` you read matrices, morph weights and material values |
 | [oxivrm-wgpu] | draws them |
 | [oxivrm-lipsync] | mouth shapes from sound |
 | [oxivrm-convert] | animations in FBX, BVH, glTF and VMD |
 | [oxivrm-web] | web pages |
 | [oxivrm-bevy] | avatars in Bevy games; nothing else here needs Bevy |
 | [oxivrm-doctor] | a tool that checks, repairs and shrinks files |
+
+## Take only what you need
 
 Within a crate, Cargo features are parts that you can switch off. A part that is off is not compiled at all. All but
 `webgl` are on by default, so that everything works at first and you can remove parts once you know what your app
@@ -225,6 +144,9 @@ tag = "v0.1.0"
 default-features = false
 features = ["vulkan"]
 ```
+
+<details>
+<summary><b>All features and what they add to the size</b></summary>
 
 | Feature | Crate | Adds | Program | Web page |
 | --- | --- | --- | --- | --- |
@@ -250,6 +172,8 @@ WebP images themselves. More than half of the desktop size is wgpu.
 - Everything else has no switch because it would save next to nothing. Rust leaves out functions that you never call,
   such as `Body`, `Prop` and `Recorder`, and the renderer prepares for rooms and props only once you draw the first one.
 
+</details>
+
 ## Where it was tried
 
 | | Tested | Not tested |
@@ -264,35 +188,26 @@ well: name the graphics card, the system and its version.
 
 ## Tests
 
-```sh
-scripts/fetch-avatars.sh   # sample avatars, which have licenses of their own and are not in this repository
-cargo test
-```
-
-Without the avatars, or without a GPU or a software renderer such as Mesa's llvmpipe, the tests that need them fail
-and say so. `SKIP_MISSING=1 cargo test` skips those instead. They then count as passed without checking anything, so
-don't use it to find out whether oxivrm works. One test of compressed textures needs a GPU of a phone, and is always
-skipped elsewhere.
-
-`tests/parity.rs` compares oxivrm with
-recordings of another VRM implementation. In the recordings, four things are corrected that oxivrm does differently on
-purpose:
-
-- Spring bones keep their length while the avatar moves.
-- Eyes aim from where the head is now, not from where it was in the frame before.
-- Eyes that are bones use the limits for up and down the right way around.
-- The gravity direction of VRM 0.x spring bones is converted from the left-handed axes of that format, as its
-  official importer does.
-
-oxivrm-bevy is a workspace of its own, because Bevy takes minutes to build. `scripts/check-bevy.sh` tests it.
+Want to change oxivrm itself? [CONTRIBUTING.md] shows how to run the tests. Apps that use oxivrm don't need them.
 
 The behavior follows the [VRM specification](https://github.com/vrm-c/vrm-specification).
 
 ## License
 
-Licensed under either of [Apache License, Version 2.0] or [MIT license], at your option.
-Some parts are adapted from other projects, whose licenses are in the notices of
-[oxivrm] and [oxivrm-wgpu][oxivrm-wgpu notices].
+**The code** is under the [MIT license] or the [Apache License, Version 2.0], whichever you prefer. You can use it in free
+and in paid apps. Ship the notices of [oxivrm] and [oxivrm-wgpu][oxivrm-wgpu notices] with your program, as some parts
+are adapted from other projects.
+
+**The avatar in the pictures** is not under these licenses. She is an original character, her
+maker keeps the rights to her, and her file is not in this repository. You may show the pictures unchanged when you
+write about oxivrm. Please don't use her for anything else.
+
+**Your own avatars** have licenses of their own too. Check them before you show or share one. Free ones to start with are
+in the [samples of the VRM specification].
+
+**The logo** can be used to refer to oxivrm. Its letters are set in Outfit, under the SIL Open Font License 1.1.
+
+oxivrm is an independent project. It is not official, and not connected to the VRM Consortium.
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in oxivrm by you, as
 defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
@@ -304,10 +219,13 @@ defined in the Apache-2.0 license, shall be dual licensed as above, without any 
 [oxivrm-bevy]: https://github.com/deanco-oy/oxivrm/blob/main/crates/oxivrm-bevy/README.md
 [oxivrm-web]: https://github.com/deanco-oy/oxivrm/blob/main/crates/oxivrm-web/README.md
 [oxivrm-lipsync]: https://github.com/deanco-oy/oxivrm/blob/main/crates/oxivrm-lipsync/README.md
-[oxivrm-wgpu rooms and props]: https://github.com/deanco-oy/oxivrm/blob/main/crates/oxivrm-wgpu/README.md#rooms-and-props
 [Apache License, Version 2.0]: https://github.com/deanco-oy/oxivrm/blob/main/LICENSE-APACHE
 [MIT license]: https://github.com/deanco-oy/oxivrm/blob/main/LICENSE-MIT
 [oxivrm]: https://github.com/deanco-oy/oxivrm/blob/main/crates/oxivrm/THIRD-PARTY-NOTICES.md
 [oxivrm-wgpu notices]: https://github.com/deanco-oy/oxivrm/blob/main/crates/oxivrm-wgpu/THIRD-PARTY-NOTICES.md
 [beginner guide]: https://github.com/deanco-oy/oxivrm/blob/main/guides/getting-started.md
 [examples for pages]: https://github.com/deanco-oy/oxivrm/tree/main/crates/oxivrm-web/examples
+[Bevy]: https://bevy.org
+[Rust guide]: https://github.com/deanco-oy/oxivrm/blob/main/guides/rust.md
+[samples of the VRM specification]: https://github.com/vrm-c/vrm-specification/tree/master/samples
+[CONTRIBUTING.md]: https://github.com/deanco-oy/oxivrm/blob/main/CONTRIBUTING.md

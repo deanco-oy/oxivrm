@@ -70,4 +70,9 @@ It was trained from scratch by [tools/lipsync-training] on recordings from
 [Montreal Forced Aligner](https://montreal-forced-aligner.readthedocs.io) and its English and Japanese models
 (CC BY 4.0). The recordings themselves are not part of this repository.
 
+## License
+
+Like all of oxivrm: [Apache 2.0](https://github.com/deanco-oy/oxivrm/blob/main/LICENSE-APACHE) or [MIT](https://github.com/deanco-oy/oxivrm/blob/main/LICENSE-MIT), at your option. Credit for the data behind the model is in the
+[notices](https://github.com/deanco-oy/oxivrm/blob/main/crates/oxivrm-lipsync/THIRD-PARTY-NOTICES.md). Ship them with your program.
+
 [tools/lipsync-training]: https://github.com/deanco-oy/oxivrm/blob/main/tools/lipsync-training/README.md

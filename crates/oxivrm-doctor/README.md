@@ -60,3 +60,7 @@ Exit codes: 0 if no errors are left, 1 if some are, 2 for a wrong command.
 - A file with an extension that the doctor does not know shrinks less, as nothing in it may move.
 - JPEG images stay as they are, unless they are made smaller with `--max-image-size`.
 - Images behind an extension, such as WebP, always stay as they are, as their format must not change.
+
+## License
+
+Like all of oxivrm: [Apache 2.0](https://github.com/deanco-oy/oxivrm/blob/main/LICENSE-APACHE) or [MIT](https://github.com/deanco-oy/oxivrm/blob/main/LICENSE-MIT), at your option. It never changes the license, authors or title of an avatar.
