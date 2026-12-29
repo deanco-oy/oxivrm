@@ -65,6 +65,59 @@ Everything above was drawn by oxivrm itself. The avatar is ours, and [the code's
 > Version 0.1. It works, but names and functions can still change between versions. The [changelog] lists what changed.
 > It was tested on a single graphics card so far, see [Where it was tried](#where-it-was-tried).
 
+## Light on memory
+
+The same page with the same large avatar, once with another VRM engine and once with oxivrm:
+
+| | Another VRM engine | oxivrm |
+| --- | --- | --- |
+| Graphics memory, no room | 612 MB | **279 MB** (54% less) |
+| Graphics memory, with a room | 874 MB | **541 MB** (38% less) |
+| RAM, no room | 1,591 MB | **656 MB** (59% less) |
+| RAM, with a room | 2,173 MB | **1,344 MB** (38% less) |
+
+The avatar plays an animation in all of them. Talking hardly changes these numbers.
+
+<details>
+<summary>All results, also where oxivrm is not better</summary>
+
+Each pair shows the other engine first, then oxivrm:
+
+| | No room | No room, talking | With a room | With a room, talking |
+| --- | --- | --- | --- | --- |
+| Graphics memory, MB | 612 / **279** | 612 / **279** | 874 / **541** | 874 / **541** |
+| RAM, MB | 1,591 / **656** | 1,590 / **664** | 2,173 / **1,344** | 2,170 / **1,341** |
+| Processor, % of one core | **20** / 24 | **20** / 25 | **22** / 26 | **22** / 27 |
+| Seconds until the avatar shows | **1.1** / 1.3 | **1.1** / 1.3 | **1.9** / 2.2 | **1.9** / 2.2 |
+| Frames per second | 60 / 60 | 60 / 60 | 60 / 60 | 60 / 60 |
+
+How this was measured:
+
+- On one PC with Windows 11 and an NVIDIA GeForce RTX 2080, in Edge with WebGL 2, on 28 December 2026, a day before
+  version 0.1.0. The numbers are for the whole browser with that one page open, as the middle of three runs. In an
+  earlier test, the browser with the empty page took 118 MB of graphics memory and 333 MB of RAM.
+- The avatar has 370,000 vertices. Both drew it at the same size with shadows and the same animation. The other engine ran
+  in its newest version, with its own helpers for saving memory. Smaller avatars save fewer megabytes.
+- The room takes the same memory in both, so the saving in megabytes stays, and the percentage gets smaller.
+- oxivrm used its normal settings, medium quality. That compresses the avatar's textures, which slightly changes colors
+  in tiny details.
+- A second test counted only what the avatar itself takes, on a computer without a graphics card. 80 avatars with files
+  over 8 MB took 25 MB each with oxivrm and 94 MB with the other engine (medians). At high quality oxivrm doesn't
+  compress, and took 92 MB, about the same.
+
+The power of the graphics card was measured with version 0.1.0 in a desktop app on the same PC:
+
+| | No room | No room, talking | With a room | With a room, talking |
+| --- | --- | --- | --- | --- |
+| Watts | 26.3 / 26.1 | 26.6 / 26.5 | 28.6 / 26.9 | 33.2 / 27.4 |
+
+Don't expect the same elsewhere: on the test page, both took the same power while the avatar stood still, and in some runs
+oxivrm took a few watts more while it talked.
+
+Only one other engine was measured, so all this says nothing about the rest.
+
+</details>
+
 ## Start
 
 See an avatar move. All you need is [Rust](https://rustup.rs) and a `.vrm` file:
