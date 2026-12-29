@@ -49,3 +49,7 @@ The result is an ordinary VRM animation, so other programs that support VRM can 
 
 Animations have licenses of their own, also after converting them. Read the terms before you ship one or pass it
 on.
+
+## License
+
+Like all of oxivrm: [Apache 2.0](https://github.com/deanco-oy/oxivrm/blob/main/LICENSE-APACHE) or [MIT](https://github.com/deanco-oy/oxivrm/blob/main/LICENSE-MIT), at your option.

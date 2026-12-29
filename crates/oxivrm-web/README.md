@@ -316,6 +316,11 @@ build stops if a library has a license that is not known to fit.
   162 on Linux, the browser itself then stopped showing the page's pictures even after a reload, also with a page that
   does not use this library.
 
+## License
+
+Like all of oxivrm: [Apache 2.0](https://github.com/deanco-oy/oxivrm/blob/main/LICENSE-APACHE) or [MIT](https://github.com/deanco-oy/oxivrm/blob/main/LICENSE-MIT), at your option. `dist/THIRD-PARTY-NOTICES.md` lists the licenses of everything that
+is built in: publish it with your page. Avatars have licenses of their own.
+
 [oxivrm]: https://github.com/deanco-oy/oxivrm/blob/main/README.md
 [oxivrm-wgpu]: https://github.com/deanco-oy/oxivrm/blob/main/crates/oxivrm-wgpu/README.md
 [beginner guide]: https://github.com/deanco-oy/oxivrm/blob/main/guides/getting-started.md

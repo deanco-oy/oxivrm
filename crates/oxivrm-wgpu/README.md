@@ -267,6 +267,11 @@ The keys of the viewer are listed at the top of [viewer.rs].
 `cargo test -p oxivrm-wgpu` draws small scenes with known colors, and needs a GPU or a software renderer such as
 Mesa's llvmpipe.
 
+## License
+
+Like all of oxivrm: [Apache 2.0](https://github.com/deanco-oy/oxivrm/blob/main/LICENSE-APACHE) or [MIT](https://github.com/deanco-oy/oxivrm/blob/main/LICENSE-MIT), at your option. Some shaders are adapted from other projects:
+ship these [notices](https://github.com/deanco-oy/oxivrm/blob/main/crates/oxivrm-wgpu/THIRD-PARTY-NOTICES.md) and [those of oxivrm](https://github.com/deanco-oy/oxivrm/blob/main/crates/oxivrm/THIRD-PARTY-NOTICES.md) with your program.
+
 [oxivrm]: https://github.com/deanco-oy/oxivrm/blob/main/README.md
 [licenses]: https://github.com/deanco-oy/oxivrm/blob/main/crates/oxivrm-wgpu/THIRD-PARTY-NOTICES.md
 [Where it was tried]: https://github.com/deanco-oy/oxivrm/blob/main/README.md#where-it-was-tried

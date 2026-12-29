@@ -11,6 +11,8 @@ The first version on crates.io and npm.
   a hidden avatar is ready when a page shows it. Before, that began only with its next picture. On computers, pages in
   background tabs no longer wait until people see them.
 - **oxivrm-web**: with WebGL 2, no more "Validation Error" lines in the console when the graphics card goes away.
+- The readme shows what oxivrm does with pictures and clips. Its longer how-to parts moved to the
+  [Rust guide](guides/rust.md), and how to run the tests to [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## 0.1.0, 29 December 2026
 
