@@ -46,7 +46,7 @@ export class Avatars extends Group {
    */
   receiveShadow: boolean;
   /**
-   * Whether the avatars may be drawn with smaller colors, which saves power and graphics memory. `true` at first. It
+   * Whether the avatars may be drawn with smaller colors, which takes less graphics memory. `true` at first. It
    * becomes `false` by itself, and stays so, once a picture needs colors brighter than white, such as for an
    * `EffectComposer`. Setting it to `false` right after `createAvatars` spares such a page the change.
    */

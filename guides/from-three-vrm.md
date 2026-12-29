@@ -16,13 +16,13 @@ Stay with three-vrm if you
 - replace the materials or shaders of avatars with your own. Colors and settings can change here too,
 - need WebXR, or shadows of other objects on avatars with a `WebGPURenderer`. With a `WebGLRenderer`,
   `avatars.receiveShadow = true` switches those on,
-- care about power more than about memory, see below,
 - need the smallest download: oxivrm takes 640 KB with Brotli, or 420 KB with only the basics, or
 - depend on it in Safari or on phones today. oxivrm [has not been tested there yet](../README.md#where-it-was-tried).
 
 What to expect was measured in one app so far, with WebGL 2 on a desktop PC with an NVIDIA GeForce RTX 2080: with oxivrm
-it used about half the memory and less than half the graphics memory, about the same processor time, and **more** power
-in the graphics card. Your page may differ, so measure it.
+it used a little more than half the memory, less than half the graphics memory, and about the same processor time. The
+graphics card needed about the same power while the avatar stood still, and in some runs a few watts **more** while it
+talked. That is one avatar on one graphics card, so other pages and devices may differ. Measure yours.
 
 ## The same avatar in both
 
