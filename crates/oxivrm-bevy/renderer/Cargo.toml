@@ -1,7 +1,7 @@
 # Keep features and dependencies the same as in crates/oxivrm-wgpu/Cargo.toml, except for wgpu.
 [package]
 name = "oxivrm-wgpu30"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.88"
 description = "oxivrm-wgpu for wgpu 30, which Bevy 0.20 uses"
@@ -44,7 +44,7 @@ webgl = ["wgpu/webgl"]
 bytemuck = { version = "1", features = ["derive"] }
 glam = { version = "0.34", features = ["bytemuck"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
-oxivrm = { version = "0.1.0", path = "../../oxivrm", default-features = false }
+oxivrm = { version = "0.1.1", path = "../../oxivrm", default-features = false }
 thiserror = "2"
 wgpu = { version = "30", default-features = false, features = ["std", "wgsl"] }
 

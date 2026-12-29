@@ -1,6 +1,6 @@
 [package]
 name = "oxivrm"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.85"
 description = "Engine-independent VRM 0.x and 1.0 avatars: loading, expressions, look-at, constraints, spring bones and VRMA animation"

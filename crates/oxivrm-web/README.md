@@ -13,7 +13,7 @@ It is not on npm yet, and whatever has its name there is not from this project. 
 `npm pack` at the end, and install the file that this makes:
 
 ```sh
-npm install ../oxivrm/crates/oxivrm-web/oxivrm-0.1.0.tgz    # wherever your copy of the repository is
+npm install ../oxivrm/crates/oxivrm-web/oxivrm-0.1.1.tgz    # wherever your copy of the repository is
 ```
 
 Or use the folder `dist` as it is, without npm.
@@ -224,13 +224,13 @@ the folder `dist/webgl` is all you need. Use one or the other in a page, not bot
 You need [Rust](https://rustup.rs) and [Node.js](https://nodejs.org).
 
 ```sh
-git clone --branch v0.1.0 https://github.com/deanco-oy/oxivrm
+git clone --branch v0.1.1 https://github.com/deanco-oy/oxivrm
 cd oxivrm/crates/oxivrm-web
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version 0.2.131           # the version of wasm-bindgen in Cargo.lock
 npm install
 npm run build                                              # writes dist/ and prints the sizes
-npm pack                                                   # or this, which also makes oxivrm-0.1.0.tgz for other projects
+npm pack                                                   # or this, which also makes oxivrm-0.1.1.tgz for other projects
 ```
 
 The tests need the sample avatars, which `scripts/fetch-avatars.sh` downloads:

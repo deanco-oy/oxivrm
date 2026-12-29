@@ -33,8 +33,8 @@ about apps in Rust.
 In an app of your own, add what you need to `Cargo.toml`:
 
 ```toml
-oxivrm = { git = "https://github.com/deanco-oy/oxivrm", tag = "v0.1.0" }
-oxivrm-wgpu = { git = "https://github.com/deanco-oy/oxivrm", tag = "v0.1.0" }   # only if it should draw them too
+oxivrm = { git = "https://github.com/deanco-oy/oxivrm", tag = "v0.1.1" }
+oxivrm-wgpu = { git = "https://github.com/deanco-oy/oxivrm", tag = "v0.1.1" }   # only if it should draw them too
 ```
 
 oxivrm is not on crates.io or npm yet. Whatever has its name there is not from this project. Leave `tag` out for the
@@ -216,12 +216,12 @@ needs. This is the smallest app that shows and animates avatars, on Vulkan:
 ```toml
 [dependencies.oxivrm]
 git = "https://github.com/deanco-oy/oxivrm"
-tag = "v0.1.0"
+tag = "v0.1.1"
 default-features = false
 
 [dependencies.oxivrm-wgpu]
 git = "https://github.com/deanco-oy/oxivrm"
-tag = "v0.1.0"
+tag = "v0.1.1"
 default-features = false
 features = ["vulkan"]
 ```

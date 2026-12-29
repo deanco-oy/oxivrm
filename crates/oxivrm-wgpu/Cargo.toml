@@ -1,6 +1,6 @@
 [package]
 name = "oxivrm-wgpu"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.88"
 description = "Draws oxivrm avatars with wgpu: MToon, outlines, soft shadows, rim light, glow and lighting moods"
@@ -39,7 +39,7 @@ webgl = ["wgpu/webgl"]
 bytemuck = { version = "1", features = ["derive"] }
 glam = { version = "0.34", features = ["bytemuck"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
-oxivrm = { version = "0.1.0", path = "../oxivrm", default-features = false }
+oxivrm = { version = "0.1.1", path = "../oxivrm", default-features = false }
 thiserror = "2"
 wgpu = { version = "31", default-features = false, features = ["std", "wgsl"] }
 
@@ -50,7 +50,7 @@ js-sys = "0.3"
 base64 = "0.22"
 bcdec_rs = "0.2"
 texture2ddecoder = "0.1"
-oxivrm = { version = "0.1.0", path = "../oxivrm" }
+oxivrm = { version = "0.1.1", path = "../oxivrm" }
 pollster = "1"
 serde_json = "1"
 winit = "0.30"

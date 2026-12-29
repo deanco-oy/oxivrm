@@ -3607,7 +3607,7 @@ dependencies = [
 
 [[package]]
 name = "oxivrm"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "glam 0.34.4",
@@ -3618,7 +3618,7 @@ dependencies = [
 
 [[package]]
 name = "oxivrm-bevy"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bevy",
  "oxivrm",
@@ -3629,7 +3629,7 @@ dependencies = [
 
 [[package]]
 name = "oxivrm-convert"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "miniz_oxide 0.9.1",
  "oxivrm",
@@ -3638,7 +3638,7 @@ dependencies = [
 
 [[package]]
 name = "oxivrm-wgpu30"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "bcdec_rs",

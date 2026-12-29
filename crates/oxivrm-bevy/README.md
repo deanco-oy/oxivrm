@@ -27,7 +27,7 @@ fn smile(mut avatars: Query<&mut Vrm, Added<Vrm>>) {   // there as soon as the f
 | 0.1 | 0.20 | 30 |
 
 ```toml
-oxivrm-bevy = { git = "https://github.com/deanco-oy/oxivrm", tag = "v0.1.0" }
+oxivrm-bevy = { git = "https://github.com/deanco-oy/oxivrm", tag = "v0.1.1" }
 ```
 
 It is not on crates.io yet.
