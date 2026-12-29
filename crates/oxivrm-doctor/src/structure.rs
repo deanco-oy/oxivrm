@@ -264,7 +264,7 @@ fn remove_dead_images(document: &mut Document, findings: &mut Vec<Finding>, dead
     let is_dead = |v: &Value| number(v).is_none_or(|i| dead.get(i).is_none_or(|dead| *dead));
     for texture in each(&mut document.json, "textures") {
         if let Some(texture) = texture.as_object_mut()
-            && texture.get("source").is_some_and(&is_dead)
+            && texture.get("source").is_some_and(is_dead)
         {
             texture.shift_remove("source");
         }
@@ -293,7 +293,7 @@ fn remove_dead_images(document: &mut Document, findings: &mut Vec<Finding>, dead
             }
         }
         if let Some(meta) = old.get_mut("meta").and_then(Value::as_object_mut)
-            && meta.get("texture").is_some_and(&broken)
+            && meta.get("texture").is_some_and(broken)
         {
             // -1 is how old files say that there is no portrait.
             if meta["texture"] != -1 {
@@ -303,7 +303,7 @@ fn remove_dead_images(document: &mut Document, findings: &mut Vec<Finding>, dead
         }
     }
     if let Some(meta) = document.json.pointer_mut("/extensions/VRMC_vrm/meta").and_then(Value::as_object_mut)
-        && meta.get("thumbnailImage").is_some_and(&is_dead)
+        && meta.get("thumbnailImage").is_some_and(is_dead)
     {
         meta.shift_remove("thumbnailImage");
         lost += 1;
