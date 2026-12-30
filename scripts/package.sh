@@ -11,8 +11,8 @@
 #
 # Packages can only hold files from their own folder. So this works on a copy of the last commit, where each crate gets
 # the licenses, and oxivrm-wgpu30 the source that it shares with oxivrm-wgpu. Cargo finds the right order by itself:
-# oxivrm first, then oxivrm-convert, -lipsync, -wgpu, -wgpu30 and -doctor, and oxivrm-bevy last. oxivrm-web is not among
-# them, because web pages need its JavaScript too.
+# oxivrm first, then oxivrm-convert, -lipsync, -wgpu, -wgpu30 and -doctor, and oxivrm-bevy last. oxivrm-web and
+# oxivrm-unpack are not among them, because web pages need their JavaScript too.
 set -eu
 cd "$(dirname "$0")/.."
 copy=$(mktemp -d)
@@ -38,5 +38,5 @@ if [ "${1:-}" = publish ]; then
   shift
   cargo publish --workspace "$@"
 else
-  cargo package --workspace --exclude oxivrm-web
+  cargo package --workspace --exclude oxivrm-web --exclude oxivrm-unpack
 fi

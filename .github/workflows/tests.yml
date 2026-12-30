@@ -41,6 +41,9 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
       - run: cargo test --workspace --no-fail-fast
+      # Parts that are off by default.
+      - run: cargo test -p oxivrm --all-features --no-fail-fast
+      - run: cargo test -p oxivrm-wgpu --features ktx2,shaders --test packed --test render --no-fail-fast
       # Without what WebGL 2 lacks.
       - run: cargo test -p oxivrm-wgpu --features webgl,shaders --no-fail-fast
         env:
@@ -88,6 +91,8 @@ jobs:
       - run: rustup toolchain install 1.85 1.88 1.97.1 --profile minimal
       - run: cargo +1.85 check -p oxivrm -p oxivrm-convert -p oxivrm-lipsync
       - run: cargo +1.88 check -p oxivrm-wgpu -p oxivrm-doctor
+      - run: cargo +1.88 check -p oxivrm --all-features
+      - run: cargo +1.88 check -p oxivrm-wgpu --features ktx2,shaders
       - run: cargo +1.97.1 check
         working-directory: crates/oxivrm-bevy
 

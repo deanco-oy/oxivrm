@@ -186,8 +186,8 @@ Each crate does one job, so leave out the ones you do not use. All of them build
 ## Take only what you need
 
 Within a crate, Cargo features are parts that you can switch off. A part that is off is not compiled at all. All but
-`draco`, `meshopt`, `ktx2` and `webgl` are on by default, so that nearly everything works at first and you can remove
-parts once you know what your app needs. This is the smallest app that shows and animates avatars, on Vulkan:
+`draco`, `meshopt`, `ktx2`, `shaders` and `webgl` are on by default, so that nearly everything works at first and you can
+remove parts once you know what your app needs. This is the smallest app that shows and animates avatars, on Vulkan:
 
 ```toml
 [dependencies]
@@ -221,8 +221,9 @@ WebP images themselves. More than half of the desktop size is wgpu.
   Windows 10 and newer.
 - Without `jpeg`, `webp` or `ktx2`, such images are left out of the picture, and `Avatar::warnings` says so. Switch these off
   only if you know which avatars your app shows. Leaving out anything else never changes how the rest looks.
-- Without `draco` or `meshopt`, files packed that way do not load, and the error names the missing feature. Web pages
-  need no switch: they download what unpacks these files, and KTX2 images, only when they meet one.
+- Without `draco` or `meshopt`, files packed that way do not load, and the error names the missing feature. `draco`
+  needs Rust 1.88. Web pages need no switch: they download what unpacks these files, and KTX2 images, only when they
+  meet one.
 - Cargo switches a feature on if any crate in your program asks for it, so check your other dependencies too.
 - Everything else has no switch because it would save next to nothing. Rust leaves out functions that you never call,
   such as `Body`, `Prop` and `Recorder`, and the renderer prepares for rooms and props only once you draw the first one.

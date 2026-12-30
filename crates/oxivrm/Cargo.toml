@@ -16,7 +16,7 @@ exclude = ["tests"]
 default = ["limbs"]
 # Feet that stay planted, hands that reach for things, and life without an animation.
 limbs = []
-# Meshes packed with Draco, and buffers packed with meshopt.
+# Meshes packed with Draco, which needs Rust 1.88, and buffers packed with meshopt.
 draco = ["dep:draco-core"]
 meshopt = []
 
