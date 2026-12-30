@@ -79,8 +79,12 @@ export async function readBitmap(file) {
   return open(file);
 }
 
-/** Reads a file and prepares the image for the graphics card. */
-export async function prepare(file, settings) {
+/** Reads a file and prepares the image for the graphics card. `ktx2` reads files that browsers cannot. */
+export async function prepare(file, settings, ktx2) {
+  if (ktx2 && word(file, 1) === "KTX ") {
+    const { width, height, pixels } = await ktx2(file);
+    return preparePixels(width, height, pixels, settings);
+  }
   const isWebp = word(file, 0) === "RIFF" && word(file, 8) === "WEBP";
   // Rust reads PNG files, exactly as they are. Browsers have the other formats built in.
   if (!isWebp && !isJpegFile(file)) return prepareImage(file, settings);

@@ -140,6 +140,16 @@ impl Loading {
         self.jobs.len()
     }
 
+    /// Whether there are images in KTX2 files, which browsers cannot read.
+    #[cfg(feature = "unpack")]
+    #[wasm_bindgen(getter, js_name = hasKtx2)]
+    pub fn has_ktx2(&self) -> bool {
+        let json = &self.gltf.json;
+        let is_ktx2 = |image: &oxivrm::gltf::Image| image.mime_type.as_deref() == Some("image/ktx2");
+        json.images.iter().any(is_ktx2)
+            || json.textures.iter().any(|texture| texture.extensions.contains_key("KHR_texture_basisu"))
+    }
+
     /// The content of an image file.
     pub fn file(&self, index: usize) -> Option<js_sys::Uint8Array> {
         let image = self.jobs.get(index)?.image;

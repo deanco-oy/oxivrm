@@ -72,10 +72,7 @@ pub(crate) fn load(gltf: &Gltf) -> Result<Vrm, Error> {
         loader.warn(format!("unknown VRMC_vrm version {}, read as 1.0", root["specVersion"]));
     }
     if let Some(packing) = gltf.packing() {
-        loader.warn(format!("the meshes cannot be shown: {packing} is not supported"));
-    }
-    if let Some(warning) = gltf.missing_images() {
-        loader.warn(warning);
+        loader.warn(format!("the meshes cannot be shown: this build has no {packing}"));
     }
     let bones = loader.bones(&root["humanoid"]["humanBones"], old);
     let humanoid = Humanoid::new(&loader.nodes, &bones);

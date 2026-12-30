@@ -61,6 +61,61 @@ async function compile(source, signal) {
   return streams ? WebAssembly.compileStreaming(response) : WebAssembly.compile(await response.arrayBuffer());
 }
 
+// #if unpack
+/** Where the files are that unpack avatars, and what is already here of them. */
+let unpackers = {};
+const unpacking = {};
+
+/** Fetches what unpacks `images` or `meshes`. Few avatars need it. */
+function unpacker(kind) {
+  const usual = {
+    images: () => new URL("./unpack_images_bg.wasm", import.meta.url),
+    meshes: () => new URL("./unpack_meshes_bg.wasm", import.meta.url),
+  };
+  if (!unpacking[kind]) {
+    const compiled = (unpacking[kind] = compile(unpackers[kind] ?? usual[kind]()));
+    // A later try may work.
+    compiled.catch(() => (unpacking[kind] = undefined));
+  }
+  return unpacking[kind];
+}
+
+/** Whether the meshes of a file are packed. */
+function isPacked(file) {
+  const view = new DataView(file.buffer, file.byteOffset, file.length);
+  const isGlb = file.length > 20 && view.getUint32(0) === 0x676c5446;
+  // Other files are text, or none that can be packed.
+  if (!isGlb && file[0] !== 0x7b) return false;
+  const text = new TextDecoder().decode(isGlb ? file.subarray(20, 20 + view.getUint32(12, true)) : file);
+  return /"(KHR_draco_mesh|KHR_meshopt|EXT_meshopt)_compression"/.test(text);
+}
+
+/** Unpacks the meshes of a file in a web worker, so that the page keeps moving. */
+async function unpacked(file) {
+  if (!isPacked(file)) return file;
+  const meshes = await unpacker("meshes");
+  let worker;
+  try {
+    const answer = await new Promise((resolve, reject) => {
+      worker = startWorker();
+      worker.onmessage = ({ data }) => resolve(data);
+      worker.onerror = (event) => {
+        event.preventDefault();
+        reject(new Error("web workers do not start here"));
+      };
+      worker.postMessage({ meshes, file });
+    }).catch(async () => {
+      // Some pages do not allow workers.
+      const { unpackMeshes } = await import("./unpack.js");
+      return unpackMeshes(meshes, file).then((plain) => ({ file: plain }), (error) => ({ problem: error.message }));
+    });
+    if (answer.problem) throw failure("bad-file", answer.problem);
+    return answer.file;
+  } finally {
+    worker?.terminate();
+  }
+}
+// #endif
 // #if webgl
 // #if webgpu
 /** What has to draw, if the page says so. */
@@ -87,6 +142,9 @@ async function works() {
 /** Compiles the core that fits the browser. All of a page uses the same. */
 function choose(options) {
   if (options.worker) workerUrl = options.worker;
+  // #if unpack
+  if (options.unpack) unpackers = options.unpack;
+  // #endif
   const stop = new AbortController();
   const usual = () => compile(options.wasm ?? new URL("./oxivrm_core_bg.wasm", import.meta.url), stop.signal);
   // #if webgpu
@@ -649,8 +707,11 @@ async function read(source, { progress, signal, early } = {}) {
 }
 
 export async function loadMotion(source) {
-  const bytes = await read(source);
+  let bytes = await read(source);
   await start({});
+  // #if unpack
+  bytes = await unpacked(bytes);
+  // #endif
   return reading(() => new Motion(bytes));
 }
 
@@ -872,6 +933,15 @@ async function prepareAll(viewer, loading, images, signal) {
   // A large image that comes last would keep everyone waiting.
   images.sort((a, b) => loading.size(b) - loading.size(a));
   const module = await core;
+  let ktx2;
+  let forWorkers = {};
+  // #if unpack
+  if (loading.hasKtx2 && total) {
+    const images = await unpacker("images");
+    forWorkers = { images };
+    ktx2 = async (file) => (await import("./unpack.js")).readKtx2(images, file);
+  }
+  // #endif
   let next = 0;
   let warned = false;
   const inAdvance = [];
@@ -894,7 +964,7 @@ async function prepareAll(viewer, loading, images, signal) {
         for (let index; (index = given.shift() ?? images[next++]) !== undefined; ) {
           await pause();
           try {
-            const image = await prepare(loading.file(index) ?? new Uint8Array(), loading.settings(index));
+            const image = await prepare(loading.file(index) ?? new Uint8Array(), loading.settings(index), ktx2);
             within(viewers.get(viewer), () => loading.add(index, image));
           } catch {
             // Rust reports it as a warning.
@@ -939,7 +1009,7 @@ async function prepareAll(viewer, loading, images, signal) {
         event.preventDefault();
         alone();
       };
-      worker.postMessage({ module });
+      worker.postMessage({ module, ...forWorkers });
       give();
       inAdvance.push(giveMore);
     });
@@ -963,7 +1033,10 @@ async function readAll(viewer, source, begin, options = {}) {
   };
   let loading;
   try {
-    const bytes = await read(source, { ...options, early });
+    let bytes = await read(source, { ...options, early });
+    // #if unpack
+    bytes = await unpacked(bytes);
+    // #endif
     signal?.throwIfAborted();
     loading = within(known, () => begin(bytes));
   } catch (error) {

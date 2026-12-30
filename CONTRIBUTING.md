@@ -36,6 +36,10 @@ corrected that oxivrm does differently on purpose:
 - The gravity direction of VRM 0.x spring bones is converted from the left-handed axes of that format, as its
   official importer does.
 
+The small packed files in `tests/packed` of oxivrm and oxivrm-wgpu, and what they must unpack to, come from the official
+packers and decoders. `tools/packed-samples` makes them (`npm install`, then `node samples.mjs`). Its `avatars.mjs` packs
+whole avatars, to try them out.
+
 oxivrm-bevy is a workspace of its own, because Bevy takes minutes to build. `scripts/check-bevy.sh` tests it.
 
 [Seed-san]: https://github.com/vrm-c/vrm-specification/tree/94e82dd346fa6cf0337c4421728640e5252dd38e/samples/Seed-san

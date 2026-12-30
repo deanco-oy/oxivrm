@@ -186,8 +186,8 @@ Each crate does one job, so leave out the ones you do not use. All of them build
 ## Take only what you need
 
 Within a crate, Cargo features are parts that you can switch off. A part that is off is not compiled at all. All but
-`webgl` are on by default, so that everything works at first and you can remove parts once you know what your app
-needs. This is the smallest app that shows and animates avatars, on Vulkan:
+`draco`, `meshopt`, `ktx2` and `webgl` are on by default, so that nearly everything works at first and you can remove
+parts once you know what your app needs. This is the smallest app that shows and animates avatars, on Vulkan:
 
 ```toml
 [dependencies]
@@ -206,6 +206,8 @@ oxivrm-wgpu = { version = "0.1", default-features = false, features = ["vulkan"]
 | `pack` | oxivrm-wgpu | cutting unused parts out of textures (`Loader::pack_textures`) | 77 KB | 15 KB |
 | `jpeg` | oxivrm-wgpu | JPEG images in avatars | 485 KB | not needed |
 | `webp` | oxivrm-wgpu | WebP images in avatars, which are rare | 235 KB | not needed |
+| `draco`, `meshopt` | oxivrm | meshes packed with Draco or meshopt, which are rare in avatars; off by default | 312 KB, 43 KB | a file of its own |
+| `ktx2` | oxivrm-wgpu | KTX2 images in avatars, which are rare; off by default | 1.3 MB | a file of its own |
 | `vulkan`, `dx12`, `metal`, `gles` | oxivrm-wgpu | the graphics systems of Linux, Windows, macOS and older computers | `gles`: 538 KB | |
 | `webgpu` | oxivrm-wgpu | web pages | | |
 | `webgl` | oxivrm-wgpu | browsers without WebGPU, see [oxivrm-wgpu] | | a file of its own |
@@ -216,8 +218,10 @@ WebP images themselves. More than half of the desktop size is wgpu.
 
 - Keep at least one graphics system for each platform you build for. On Windows, `dx12` alone is enough for
   Windows 10 and newer.
-- Without `jpeg` or `webp`, such images are left out of the picture, and `Avatar::warnings` says so. Switch these off
+- Without `jpeg`, `webp` or `ktx2`, such images are left out of the picture, and `Avatar::warnings` says so. Switch these off
   only if you know which avatars your app shows. Leaving out anything else never changes how the rest looks.
+- Without `draco` or `meshopt`, files packed that way do not load, and the error names the missing feature. Web pages
+  need no switch: they download what unpacks these files, and KTX2 images, only when they meet one.
 - Cargo switches a feature on if any crate in your program asks for it, so check your other dependencies too.
 - Everything else has no switch because it would save next to nothing. Rust leaves out functions that you never call,
   such as `Body`, `Prop` and `Recorder`, and the renderer prepares for rooms and props only once you draw the first one.

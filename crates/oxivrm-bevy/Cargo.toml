@@ -30,6 +30,10 @@ limbs = ["oxivrm/limbs"]
 # Image formats in avatars, besides PNG.
 jpeg = ["oxivrm-wgpu/jpeg"]
 webp = ["oxivrm-wgpu/webp"]
+# Files packed to download faster, which are rare. Off by default.
+draco = ["oxivrm/draco"]
+ktx2 = ["oxivrm-wgpu/ktx2"]
+meshopt = ["oxivrm/meshopt"]
 
 [dependencies]
 bevy = { version = "0.20", default-features = false, features = ["bevy_asset", "bevy_core_pipeline", "bevy_log", "bevy_pbr", "bevy_render", "std"] }

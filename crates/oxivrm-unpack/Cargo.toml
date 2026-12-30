@@ -1,0 +1,30 @@
+[package]
+name = "oxivrm-unpack"
+version = "0.1.1"
+edition = "2024"
+rust-version = "1.88"
+description = "Unpacks avatars on web pages, apart from oxivrm-web, because few files need it"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/deanco-oy/oxivrm"
+# Web pages get it from npm with oxivrm-web.
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+# build.mjs makes a file for each of them, because hardly a page needs both.
+[features]
+default = ["images", "meshes"]
+# KTX2 images.
+images = ["dep:basisu"]
+# Meshes packed with Draco or meshopt.
+meshes = ["dep:oxivrm"]
+
+# Empty on other targets, so that the whole workspace can be built and tested as usual.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+basisu = { version = "0.1.1", optional = true }
+oxivrm = { path = "../oxivrm", default-features = false, features = ["draco", "meshopt"], optional = true }
+wasm-bindgen = "0.2"
+
+[lints.rust]
+missing_docs = "warn"

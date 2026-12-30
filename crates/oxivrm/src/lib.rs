@@ -38,10 +38,14 @@ mod limbs;
 mod load;
 mod look_at;
 mod material;
+#[cfg(feature = "meshopt")]
+mod meshopt;
 mod meta;
 #[cfg_attr(not(feature = "limbs"), allow(dead_code))]
 mod motion;
 mod node;
+#[cfg(any(feature = "draco", feature = "meshopt"))]
+mod packed;
 mod prop;
 mod prop_animation;
 mod record;
@@ -67,6 +71,8 @@ pub use look_at::{Follow, Gaze, LookAt, LookAtKind, RangeMap};
 pub use material::{Alpha, MToon, Material, OutlineWidth, TextureRef};
 pub use meta::{AvatarPermission, CommercialUse, Meta};
 pub use node::{Node, Nodes, Placement};
+#[cfg(any(feature = "draco", feature = "meshopt"))]
+pub use packed::unpack;
 pub use prop::{Mount, Prop, PropLight, PropLightKind};
 pub use prop_animation::PropAnimation;
 pub use record::Recorder;
@@ -90,7 +96,7 @@ pub enum Error {
     #[error("{0} cannot be read: {1}")]
     File(String, String),
     /// The file is packed in a way that this library cannot read.
-    #[error("the file needs {0}, which is not supported")]
+    #[error("the file needs {0}, which this build does not have")]
     Unsupported(String),
     /// A valid glTF without an avatar in it.
     #[error("this glTF is not a VRM avatar")]

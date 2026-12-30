@@ -44,6 +44,7 @@ mod bc7;
 mod blocks;
 mod crowd;
 mod images;
+mod ktx2;
 mod lazy;
 mod memory;
 #[cfg(feature = "pack")]

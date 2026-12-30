@@ -62,9 +62,17 @@ fn expressions_keep_the_strength_of_a_glow() {
 fn packed_avatars_say_what_is_missing() {
     let vrm = load(json!({
         "meshes": [{"primitives": [{"attributes": {}, "extensions": {"KHR_draco_mesh_compression": {}}}]}],
-        "textures": [{"extensions": {"KHR_texture_basisu": {"source": 0}}}],
         "extensions": {"VRMC_vrm": {"specVersion": "1.0"}}}));
-    for what in ["Draco", "KTX2"] {
-        assert!(vrm.warnings.iter().any(|w| w.contains(what)), "{what}: {:?}", vrm.warnings);
+    assert!(vrm.warnings.iter().any(|w| w.contains("Draco")), "{:?}", vrm.warnings);
+}
+
+#[test]
+fn renderers_find_images_that_the_file_lists_apart() {
+    for name in ["KHR_texture_basisu", "EXT_texture_webp"] {
+        let image = json!({"extensions": {name: {"source": 3}}});
+        let both = json!({"source": 1, "extensions": {name: {"source": 3}}});
+        let file = json!({"textures": [image, both]}).to_string();
+        let gltf = oxivrm::Gltf::from_slice(file.as_bytes()).unwrap();
+        assert_eq!([0, 1].map(|i| gltf.json.textures[i].source), [Some(3), Some(1)], "{name}");
     }
 }

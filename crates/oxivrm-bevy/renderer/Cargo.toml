@@ -30,6 +30,8 @@ pack = []
 # Image formats besides PNG.
 jpeg = ["image/jpeg"]
 webp = ["image/webp"]
+# KTX2 images, as Basis Universal packs them.
+ktx2 = ["dep:basisu"]
 
 # Graphics systems. Each only has an effect where it exists.
 dx12 = ["wgpu/dx12"]
@@ -41,6 +43,7 @@ webgpu = ["wgpu/webgpu"]
 webgl = ["wgpu/webgl"]
 
 [dependencies]
+basisu = { version = "0.1.1", optional = true }
 bytemuck = { version = "1", features = ["derive"] }
 glam = { version = "0.34", features = ["bytemuck"] }
 image = { version = "0.25", default-features = false, features = ["png"] }

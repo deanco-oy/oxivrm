@@ -54,9 +54,9 @@ const look = (page) =>
       ),
   );
 
-const hasImages = (file) => {
+const kindsOf = (file) => {
   const bytes = readFileSync(file);
-  return JSON.parse(bytes.subarray(20, 20 + bytes.readUInt32LE(12))).images?.length > 0;
+  return JSON.parse(bytes.subarray(20, 20 + bytes.readUInt32LE(12))).images?.map(({ mimeType }) => mimeType) ?? [];
 };
 
 for (const file of files) {
@@ -131,9 +131,10 @@ for (const file of files) {
       if (files.length < 4) await page.screenshot({ path: join(pictures, `${name}-page.png`) });
     }
     assert.ok(changed > 100, `only ${changed} of ${pixels.length / 4} pixels changed: the avatar is missing`);
-    if (hasImages(file)) {
+    const kinds = kindsOf(file);
+    if (kinds.length > 0) {
       const sent = await page.evaluate(() => window.bitmaps);
-      if (phone || software || webgl) assert.ok(started.length > 0, "no web worker prepared images");
+      if (phone || software || webgl || kinds.includes("image/ktx2")) assert.ok(started.length > 0, "no web worker prepared images");
       else assert.ok(sent > 0, "the graphics card prepared no images");
     }
     if (webgl) assert.ok(await page.evaluate(() => window.programs > 0), "no program was made in the background");

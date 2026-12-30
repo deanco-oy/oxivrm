@@ -235,8 +235,16 @@ const webgl = {
     return scriptOf("webgl-worker");
   },
 };
+const unpack = {
+  get images() {
+    return bytesOf("unpack-images");
+  },
+  get meshes() {
+    return bytesOf("unpack-meshes");
+  },
+};
 const graphics = new URLSearchParams(location.search).get("graphics") ?? undefined;
-const starting = createViewer(canvas, { wasm: bytesOf("wasm"), worker: scriptOf("worker"), webgl, graphics });
+const starting = createViewer(canvas, { wasm: bytesOf("wasm"), worker: scriptOf("worker"), webgl, unpack, graphics });
 starting.then(
   (made) => {
     viewer = made;

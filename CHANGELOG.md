@@ -8,6 +8,11 @@ remove things, and a new third number (0.1.0 to 0.1.1) does not.
 - **oxivrm-web**: avatars in VR. With `oxivrm/three` and a `WebGLRenderer`, they show in headsets through the WebXR of
   three.js, with a picture for each eye. Tried only with a simulated headset. `examples/vr.html` is a complete page. For
   other libraries, `frameApart` takes several cameras that see the same moment.
+- **oxivrm-web**: avatars and rooms packed with Draco, meshopt or KTX2 load like others. What unpacks them is in files
+  of its own, which pages fetch only for such an avatar. The option `unpack` says where they are.
+- **oxivrm**: the features `draco` and `meshopt` read meshes packed that way, and `oxivrm::unpack` makes a plain file
+  of a packed one. **oxivrm-wgpu**: the feature `ktx2` reads KTX2 images. All three are off by default, and
+  **oxivrm-bevy** has them too.
 - **oxivrm-wgpu**: `Renderer::choose_apart_view` keeps the textures of `render_apart` apart for several views.
 
 ## 0.1.1, 29 December 2026

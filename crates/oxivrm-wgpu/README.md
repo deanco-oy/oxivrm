@@ -188,7 +188,8 @@ renderer.render_with_props(&device, &queue, &view, size, &scene, &[&avatar], &[&
   `Style::lamp_shadows` is on, with 2 MB for each lamp at `Quality::Medium`, or 3 MB for one that shines to all sides.
 - `Renderer::set_lines` draws lines in the world, and `Camera::view_projection` helps to draw something of your own.
 
-Not supported: files packed with Draco or meshopt, KTX2 images, light maps, and animated materials. Skinned and morphed
+KTX2 images need the feature `ktx2`, and meshes packed with Draco or meshopt the features `draco` and `meshopt` of
+[oxivrm]. All three are off by default. Not supported: light maps and animated materials. Skinned and morphed
 props keep one shape unless an animation in their file changes it. MToon props have no outline, rim light or matcap.
 
 ## Crowds

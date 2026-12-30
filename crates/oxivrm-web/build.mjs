@@ -41,17 +41,17 @@ const hidden = hide({
 });
 const strip = ["--strip-debug", "--strip-producers", "--strip-target-features"];
 
-/** Writes the core with these features to a folder. */
-const compile = (folder, features) => {
-  const cargo = ["build", "--profile", "web", "-p", "oxivrm-web", "--target", "wasm32-unknown-unknown"];
+/** Writes a crate with these features to a folder. */
+const compile = (folder, features, crate = "oxivrm-web", name = "oxivrm_core") => {
+  const cargo = ["build", "--profile", "web", "-p", crate, "--target", "wasm32-unknown-unknown"];
   // Every browser with WebGPU has these instructions, and those of the last years without it.
   // Folders can have spaces, so these flags are not in RUSTFLAGS, which Cargo splits there.
   const flags = ["-Ctarget-feature=+simd128", ...hidden].join("\x1f");
   run("cargo", [...cargo, ...only(features)], { CARGO_ENCODED_RUSTFLAGS: flags });
   mkdirSync(folder, { recursive: true });
-  const built = join(target, "wasm32-unknown-unknown/web/oxivrm_web.wasm");
-  run("wasm-bindgen", ["--target", "web", "--out-dir", folder, "--out-name", "oxivrm_core", built]);
-  const wasm = join(folder, "oxivrm_core_bg.wasm");
+  const built = join(target, `wasm32-unknown-unknown/web/${crate.replace("-", "_")}.wasm`);
+  run("wasm-bindgen", ["--target", "web", "--out-dir", folder, "--out-name", name, built]);
+  const wasm = join(folder, `${name}_bg.wasm`);
   run(process.execPath, [optimizer, "-Os", ...allowed.map((f) => `--enable-${f}`), ...strip, wasm, "-o", wasm]);
 };
 rmSync(dist, { recursive: true, force: true });
@@ -61,6 +61,14 @@ if (included.includes("webgl")) {
   folders.push(join(dist, "webgl"));
   // A page cannot draw layers of its own there.
   compile(folders[1], [...parts.filter((name) => name !== "layers"), "webgl"]);
+}
+// What unpacks avatars. Pages fetch it only for those that need it.
+const unpackers = included.includes("unpack") ? ["unpack_images", "unpack_meshes"] : [];
+for (const name of unpackers) {
+  compile(dist, [name.replace("unpack_", "")], "oxivrm-unpack", name);
+  for (const end of [".js", "_bg.wasm"]) {
+    if (folders[1]) copyFileSync(join(dist, name + end), join(folders[1], name + end));
+  }
 }
 
 // Pages load three.js and what follows only if they import it.
@@ -75,10 +83,11 @@ for (const folder of folders) {
     writeFileSync(join(folder, file), hasParts ? choose(text, own, [...everything, "webgpu"]) : text);
   }
   copyFileSync(join(here, "js/image.js"), join(folder, "image.js"));
+  if (unpackers.length) copyFileSync(join(here, "js/unpack.js"), join(folder, "unpack.js"));
 }
 const nodes = scripts.includes("three.js") ? ["three-nodes.js"] : [];
 if (nodes.length) copyFileSync(join(here, "js/three-nodes.js"), join(dist, "three-nodes.js"));
-const legal = notices(root, only([...included, "webgpu"]));
+const legal = notices(root, only([...included, "webgpu"]), unpackers.length ? ["oxivrm-web", "oxivrm-unpack"] : ["oxivrm-web"]);
 writeFileSync(join(dist, "THIRD-PARTY-NOTICES.md"), legal);
 for (const file of ["LICENSE-APACHE", "LICENSE-MIT"]) copyFileSync(join(root, file), join(dist, file));
 
@@ -92,13 +101,16 @@ const bundle = async (contents, settings, resolveDir = dist) => {
 // It gets the core from the page and never looks for it itself.
 const define = { "import.meta.url": '""' };
 for (const folder of folders) {
-  const worker = await bundle(readFileSync(join(here, "js/worker.js"), "utf8"), { format: "iife", define }, folder);
+  const text = choose(readFileSync(join(here, "js/worker.js"), "utf8"), included, everything);
+  const worker = await bundle(text, { format: "iife", define }, folder);
   writeFileSync(join(folder, "worker.js"), worker);
 }
 const content = (folder, file, form) => (folder ? readFileSync(join(folder, file), form) : "");
 const inserted = {
   WASM: content(dist, "oxivrm_core_bg.wasm", "base64"),
   WORKER: content(dist, "worker.js", "utf8"),
+  UNPACK_IMAGES: content(unpackers.length && dist, "unpack_images_bg.wasm", "base64"),
+  UNPACK_MESHES: content(unpackers.length && dist, "unpack_meshes_bg.wasm", "base64"),
   WEBGL_WASM: content(folders[1], "oxivrm_core_bg.wasm", "base64"),
   WEBGL_WORKER: content(folders[1], "worker.js", "utf8"),
   NOTICES: legal.replaceAll("</script", "<\\/script"),
@@ -108,14 +120,15 @@ const page = readFileSync(join(here, "demo/demo.html"), "utf8");
 writeFileSync(join(dist, "demo.html"), page.replace(/<!--([A-Z_]+)-->/g, (_, name) => inserted[name]));
 
 // The comments are in the .d.ts files too.
-const written = [...scripts, "oxivrm_core.js", "image.js"];
+const written = [...scripts, "oxivrm_core.js", "image.js", ...(unpackers.length ? ["unpack.js"] : [])];
+written.push(...unpackers.map((name) => `${name}.js`));
 const all = [...written, ...nodes, ...(folders[1] ? written.map((file) => `webgl/${file}`) : [])];
 for (const file of all) {
   const { code } = transformSync(readFileSync(join(dist, file), "utf8"), { minify: true, format: "esm" });
   writeFileSync(join(dist, file), code);
 }
 
-const others = ["oxivrm_core_bg.wasm", "worker.js"];
+const others = ["oxivrm_core_bg.wasm", "worker.js", ...unpackers.map((name) => `${name}_bg.wasm`)];
 for (const file of [...all, ...others, ...(folders[1] ? others.map((file) => `webgl/${file}`) : [])]) {
   const bytes = readFileSync(join(dist, file));
   const kb = (size) => `${(size / 1000).toFixed(0)} KB`;

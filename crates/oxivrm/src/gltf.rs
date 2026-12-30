@@ -327,7 +327,7 @@ pub struct AnimationSampler {
     pub interpolation: Option<String>,
 }
 
-fn component_size(component_type: u32) -> Option<usize> {
+pub(crate) fn component_size(component_type: u32) -> Option<usize> {
     match component_type {
         5120 | 5121 => Some(1),
         5122 | 5123 => Some(2),
@@ -336,7 +336,7 @@ fn component_size(component_type: u32) -> Option<usize> {
     }
 }
 
-fn component_count(kind: &str) -> Option<usize> {
+pub(crate) fn component_count(kind: &str) -> Option<usize> {
     Some(match kind {
         "SCALAR" => 1,
         "VEC2" => 2,
@@ -358,7 +358,7 @@ impl Gltf {
     pub fn from_slice(bytes: &[u8]) -> Result<Self, Error> {
         let chunks = Chunks::of(bytes)?;
         let (json, warnings) = chunks.parse(&bytes[chunks.json.clone()])?;
-        Self::new(json, warnings, bytes[chunks.bin].to_vec(), &mut |_| None)
+        Ok(Self::new(json, warnings, bytes[chunks.bin].to_vec(), &mut |_| None)?.unpack())
     }
 
     /// Reads a file, and the files next to it that it refers to. A `.gltf` usually
@@ -392,7 +392,7 @@ impl Gltf {
         let (json, warnings) = chunks.parse(&bytes[chunks.json.clone()])?;
         bytes.truncate(chunks.bin.end);
         bytes.drain(..chunks.bin.start);
-        Self::new(json, warnings, bytes, &mut read)
+        Ok(Self::new(json, warnings, bytes, &mut read)?.unpack())
     }
 
     /// Like [`Gltf::from_slice`], but keeps your buffer instead of copying it,
@@ -422,7 +422,7 @@ impl Gltf {
         let (json, warnings) = chunks.parse(&json)?;
         let is_outside = json.buffers.first().is_some_and(|buffer| buffer.uri.is_none());
         let outside = is_outside.then(|| Outside { place: chunks.bin, read: Arc::new(read) });
-        Ok(Self { outside, ..Self::new(json, warnings, Vec::new(), &mut |_| None)? })
+        Ok(Self { outside, ..Self::new(json, warnings, Vec::new(), &mut |_| None)? }.unpack())
     }
 
     fn new(
@@ -443,9 +443,11 @@ impl Gltf {
             });
         }
         for texture in &mut json.textures {
-            // Files list the WebP image apart, so that old programs can use another one.
-            let webp = texture.extensions.get("EXT_texture_webp").and_then(|e| e["source"].as_u64());
-            texture.source = texture.source.or(webp.and_then(|i| usize::try_from(i).ok()));
+            // Files list WebP and KTX2 images apart, so that old programs can use another one.
+            for name in ["EXT_texture_webp", "KHR_texture_basisu"] {
+                let other = texture.extensions.get(name).and_then(|e| e["source"].as_u64());
+                texture.source = texture.source.or(other.and_then(|i| usize::try_from(i).ok()));
+            }
         }
         let mut images = HashMap::new();
         for (i, image) in json.images.iter().enumerate().filter(|(_, image)| image.buffer_view.is_none()) {
@@ -458,6 +460,33 @@ impl Gltf {
         Ok(Self { json, warnings, buffers, images, outside: None })
     }
 
+    /// Unpacks the meshes, if this build can.
+    #[cfg_attr(not(any(feature = "draco", feature = "meshopt")), allow(unused_mut))]
+    fn unpack(mut self) -> Self {
+        #[cfg(any(feature = "draco", feature = "meshopt"))]
+        crate::packed::unpack_in(&mut self);
+        self
+    }
+
+    /// Adds a buffer and returns its number.
+    #[cfg(any(feature = "draco", feature = "meshopt"))]
+    pub(crate) fn add_buffer(&mut self, bytes: Vec<u8>) -> usize {
+        self.buffers.push(bytes);
+        self.buffers.len() - 1
+    }
+
+    /// The JSON as it is in the file, except for damage that would stop [`Gltf`] from reading it.
+    #[cfg(any(feature = "draco", feature = "meshopt"))]
+    pub(crate) fn raw_json(file: &[u8]) -> Result<Value, Error> {
+        let json = &file[Chunks::of(file)?.json];
+        let json = json.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(json);
+        let mut json: Value = serde_json::from_str(&String::from_utf8_lossy(json))?;
+        if Root::deserialize(&json).is_err() {
+            repair(&mut json);
+        }
+        Ok(json)
+    }
+
     /// The bytes of a buffer view.
     pub fn buffer_view(&self, index: usize) -> Result<Cow<'_, [u8]>, Error> {
         let (buffer, range) = self.view(index)?;
@@ -468,14 +497,24 @@ impl Gltf {
     fn view(&self, index: usize) -> Result<(usize, Range<usize>), Error> {
         let view = self.json.buffer_views.get(index);
         let view = view.ok_or_else(|| malformed(format!("buffer view {index} does not exist")))?;
-        let size = match &self.outside {
-            Some(outside) if view.buffer == 0 => Some(outside.place.len()),
-            _ => self.buffers.get(view.buffer).map(Vec::len),
-        };
-        let end = view.byte_offset.checked_add(view.byte_length);
-        end.filter(|end| size.is_some_and(|size| *end <= size))
-            .map(|end| (view.buffer, view.byte_offset..end))
+        self.range(view.buffer, view.byte_offset, view.byte_length)
+            .map(|range| (view.buffer, range))
             .ok_or_else(|| malformed(format!("buffer view {index} is out of range")))
+    }
+
+    /// A part of a buffer, if all of it exists.
+    fn range(&self, buffer: usize, start: usize, length: usize) -> Option<Range<usize>> {
+        let size = match &self.outside {
+            Some(outside) if buffer == 0 => outside.place.len(),
+            _ => self.buffers.get(buffer)?.len(),
+        };
+        start.checked_add(length).filter(|end| *end <= size).map(|end| start..end)
+    }
+
+    /// The bytes of a part of a buffer.
+    #[cfg(feature = "meshopt")]
+    pub(crate) fn part(&self, buffer: usize, start: usize, length: usize) -> Option<Cow<'_, [u8]>> {
+        Some(self.bytes(buffer, self.range(buffer, start, length)?))
     }
 
     /// A part of a buffer that exists.
@@ -562,26 +601,26 @@ impl Gltf {
         self.json.accessors.get(accessor).and_then(stored).unwrap_or(0)
     }
 
-    /// The packing that hides the meshes from this reader, if any.
-    pub(crate) fn packing(&self) -> Option<&'static str> {
-        const PACKED: [(&str, &str); 3] = [
-            ("KHR_draco_mesh_compression", "Draco mesh compression"),
-            ("EXT_meshopt_compression", "meshopt compression"),
-            ("KHR_meshopt_compression", "meshopt compression"),
+    /// What this build lacks to unpack the meshes, if anything.
+    pub(crate) fn packing(&self) -> Option<String> {
+        const PACKED: [(&str, &str, &str, bool); 3] = [
+            ("KHR_draco_mesh_compression", "Draco mesh compression", "draco", cfg!(feature = "draco")),
+            ("KHR_meshopt_compression", "meshopt compression", "meshopt", cfg!(feature = "meshopt")),
+            ("EXT_meshopt_compression", "meshopt compression", "meshopt", cfg!(feature = "meshopt")),
         ];
-        let primitives = || self.json.meshes.iter().flat_map(|m| &m.primitives);
-        let used = |name: &str| {
-            primitives().any(|p| p.extensions.contains_key(name))
-                || self.json.buffer_views.iter().any(|v| v.extensions.contains_key(name))
+        // Some files also hold the meshes as usual, for programs like this one.
+        let is_there = |accessor: &usize| {
+            self.json.accessors.get(*accessor).is_some_and(|accessor| accessor.buffer_view.is_some())
         };
-        PACKED.into_iter().find(|(extension, _)| used(extension)).map(|(_, name)| name)
-    }
-
-    /// Says how many textures have no image that can be read, if any.
-    pub(crate) fn missing_images(&self) -> Option<String> {
-        let basis = |t: &&Texture| t.source.is_none() && t.extensions.contains_key("KHR_texture_basisu");
-        let count = self.json.textures.iter().filter(basis).count();
-        (count > 0).then(|| format!("{count} textures are left out: KTX2 images are not supported"))
+        let used = |name: &str| {
+            let mut primitives = self.json.meshes.iter().flat_map(|m| &m.primitives);
+            primitives.any(|p| p.extensions.contains_key(name) && !p.attributes.values().any(is_there))
+                || (0..self.json.buffer_views.len())
+                    .any(|i| self.json.buffer_views[i].extensions.contains_key(name) && self.view(i).is_err())
+        };
+        let (_, name, feature, _) =
+            PACKED.into_iter().find(|(extension, .., known)| !known && used(extension))?;
+        Some(format!("{name} (the feature `{feature}` of oxivrm)"))
     }
 
     /// Reads an unsigned integer accessor, such as mesh or joint indices.

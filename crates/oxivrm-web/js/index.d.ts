@@ -45,6 +45,13 @@ export interface Options {
   wasm?: string | URL | ArrayBuffer | Uint8Array;
   /** Where `worker.js` is. By default next to this file. */
   worker?: string | URL;
+  // #if unpack
+  /**
+   * Where `unpack_images_bg.wasm` and `unpack_meshes_bg.wasm` are, or their content. By default next to this
+   * file. They are fetched only for avatars with KTX2 images, or with meshes packed with Draco or meshopt.
+   */
+  unpack?: { images?: string | URL | ArrayBuffer | Uint8Array; meshes?: string | URL | ArrayBuffer | Uint8Array };
+  // #endif
   /**
    * What compresses images. By default the graphics card, if it can, which shows avatars sooner.
    * In a test with a large avatar, the browser then held on to about 30 MB more of graphics memory.

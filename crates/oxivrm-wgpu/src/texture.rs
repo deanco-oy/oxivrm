@@ -14,7 +14,7 @@ use crate::astc;
 #[cfg(feature = "pack")]
 use crate::pack::Layout;
 use crate::{
-    Quality, bc7, blocks,
+    Quality, bc7, blocks, ktx2,
     memory::{Keeper, Memory, Owned},
 };
 
@@ -173,8 +173,9 @@ impl<'a> Textures<'a> {
     #[cfg(feature = "pack")]
     pub fn size(&self, image: usize) -> Option<(u32, u32)> {
         let bytes = self.gltf.image_bytes(image).ok()?;
-        let reader = image::ImageReader::new(std::io::Cursor::new(&bytes[..])).with_guessed_format();
-        let (mut width, mut height) = reader.ok()?.into_dimensions().ok()?;
+        let reader = || image::ImageReader::new(std::io::Cursor::new(&bytes[..])).with_guessed_format();
+        let size = ktx2::size(&bytes).or_else(|| reader().ok()?.into_dimensions().ok());
+        let (mut width, mut height) = size?;
         if width.min(height) < 64 && single_color(&decode(&bytes).ok()?) {
             return None;
         }
@@ -309,7 +310,7 @@ impl Compression {
 }
 
 impl ImageJob {
-    /// Reads the content of a PNG, JPEG or WebP file. This is the slow part of loading,
+    /// Reads the content of a PNG, JPEG, WebP or KTX2 file. This is the slow part of loading,
     /// and needs nothing but the file.
     pub fn prepare(&self, file: &[u8]) -> Result<ReadyImage, String> {
         self.prepare_packed(file, None)
@@ -487,16 +488,28 @@ impl ReadyImage {
     }
 }
 
-fn decode(file: &[u8]) -> image::ImageResult<image::RgbaImage> {
-    let reader = image::ImageReader::new(std::io::Cursor::new(file)).with_guessed_format()?;
-    let decoder = reader.into_decoder()?;
-    let (width, height) = decoder.dimensions();
+/// The number of pixels, if that many fit into memory.
+fn size_of_image(width: u32, height: u32) -> image::ImageResult<usize> {
     // In 32 bits, as in browsers, the product of the sides could overflow.
     let count = (width as usize).saturating_mul(height as usize);
     if count >= 1 << 27 {
         let kind = image::error::LimitErrorKind::InsufficientMemory;
         return Err(image::ImageError::Limits(image::error::LimitError::from_kind(kind)));
     }
+    Ok(count)
+}
+
+fn decode(file: &[u8]) -> image::ImageResult<image::RgbaImage> {
+    let wrong = || image::ImageError::IoError(std::io::ErrorKind::InvalidData.into());
+    if let Some((width, height)) = ktx2::size(file) {
+        size_of_image(width, height)?;
+        let pixels = ktx2::decode(file).map_err(|e| image::ImageError::IoError(std::io::Error::other(e)))?;
+        return image::RgbaImage::from_raw(width, height, pixels).ok_or_else(wrong);
+    }
+    let reader = image::ImageReader::new(std::io::Cursor::new(file)).with_guessed_format()?;
+    let decoder = reader.into_decoder()?;
+    let (width, height) = decoder.dimensions();
+    let count = size_of_image(width, height)?;
     // The common formats are read in place, because a second copy of a large image adds up.
     let mut pixels = match decoder.color_type() {
         image::ColorType::Rgb8 | image::ColorType::Rgba8 => vec![0; count * 4],
@@ -510,7 +523,6 @@ fn decode(file: &[u8]) -> image::ImageResult<image::RgbaImage> {
             pixels[i * 4..i * 4 + 4].copy_from_slice(&[r, g, b, 255]);
         }
     }
-    let wrong = || image::ImageError::IoError(std::io::ErrorKind::InvalidData.into());
     image::RgbaImage::from_raw(width, height, pixels).ok_or_else(wrong)
 }
 

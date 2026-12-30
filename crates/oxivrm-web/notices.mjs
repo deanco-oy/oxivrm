@@ -1,4 +1,4 @@
-// Collects the licenses of everything that ends up in the .wasm file.
+// Collects the licenses of everything that ends up in the .wasm files.
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -27,12 +27,14 @@ function texts(folder, chosen) {
   return used.map((file) => join(folder, file)).filter((file) => existsSync(file));
 }
 
-export function notices(root, features) {
+export function notices(root, features, crates) {
   const cargo = (args) => execFileSync("cargo", args, { cwd: root, encoding: "utf8", maxBuffer: 1 << 28 });
   const target = ["--target", "wasm32-unknown-unknown"];
   // Macros run while building and are not part of the result.
   const shape = ["-e", "normal,no-proc-macro", "--prefix", "none", "--format", "{p}"];
-  const tree = cargo(["tree", "-p", "oxivrm-web", "--locked", ...target, ...shape, ...features]);
+  const tree = crates
+    .map((crate) => cargo(["tree", "-p", crate, "--locked", ...target, ...shape, ...(crate === "oxivrm-web" ? features : [])]))
+    .join("\n");
   const built = new Set(tree.split("\n").map((line) => line.split(" ").slice(0, 2).join(" ")));
   const { packages } = JSON.parse(cargo(["metadata", "--locked", "--format-version", "1", "--filter-platform", target[1]]));
 
@@ -57,7 +59,7 @@ export function notices(root, features) {
   const files = own.filter(isBuilt).map((name) => join(root, "crates", name, "THIRD-PARTY-NOTICES.md")).filter((f) => existsSync(f));
   const parts = files.map((file) => readFileSync(file, "utf8").trim());
   const intro =
-    "# Libraries in this build\n\nThe .wasm file contains the libraries below, and `oxivrm_core.js` was written by wasm-bindgen.";
+    "# Libraries in this build\n\nThe .wasm files contain the libraries below, and `oxivrm_core.js` and the files named `unpack_` were written by wasm-bindgen.";
   parts.push(intro);
   for (const [text, names] of byText) parts.push(`## ${names.join(", ")}\n\n\`\`\`text\n${text}\n\`\`\``);
   const mine = readFileSync(join(root, "LICENSE-MIT"), "utf8").trim();

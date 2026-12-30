@@ -18,7 +18,7 @@ crate-type = ["cdylib"]
 [features]
 default = [
   "astc", "convert", "layers", "limbs", "lines", "lipsync", "materials", "nodes", "props", "record", "share", "swing",
-  "touch", "webgpu",
+  "touch", "unpack", "webgpu",
 ]
 # Reads FBX, BVH, glTF and VMD animations, besides VRMA.
 convert = ["dep:oxivrm-convert"]
@@ -44,6 +44,9 @@ share = []
 swing = []
 # Finds what part of an avatar is under the mouse.
 touch = []
+# Avatars packed with Draco, meshopt or KTX2. What unpacks them are files of their own, from the
+# crate oxivrm-unpack, which a page fetches only for such an avatar.
+unpack = []
 # Compressed textures on phones and tablets.
 astc = ["oxivrm-wgpu/astc"]
 # What draws. build.mjs makes a file for each of them, because each browser needs only one.

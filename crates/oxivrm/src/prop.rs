@@ -83,7 +83,7 @@ impl Prop {
     pub fn from_gltf(gltf: &Gltf) -> Result<Self, Error> {
         let json = &gltf.json;
         if let Some(packing) = gltf.packing() {
-            return Err(Error::Unsupported(packing.into()));
+            return Err(Error::Unsupported(packing));
         }
         let mut warnings = gltf.warnings.clone();
         let nodes = Nodes::new(gltf, false);
@@ -91,7 +91,6 @@ impl Prop {
         for (material, source) in materials.iter_mut().zip(&json.materials) {
             approximate(material, &source.extensions);
         }
-        warnings.extend(gltf.missing_images());
         let scene = json.scenes.get(json.scene.unwrap_or(0));
         let shown = match scene {
             Some(scene) => {

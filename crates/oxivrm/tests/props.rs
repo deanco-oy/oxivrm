@@ -62,16 +62,6 @@ fn nodes_and_the_whole_prop_can_move() {
 }
 
 #[test]
-fn packed_meshes_are_refused_by_name() {
-    let draco = json!({"meshes": [{"primitives": [{"extensions": {"KHR_draco_mesh_compression": {}}}]}]});
-    let meshopt = json!({"bufferViews": [{"extensions": {"EXT_meshopt_compression": {}}}]});
-    for (file, name) in [(draco, "Draco"), (meshopt, "meshopt")] {
-        let error = prop(file).unwrap_err();
-        assert!(error.to_string().contains(name), "{error}");
-    }
-}
-
-#[test]
 fn a_grip_is_in_the_palm_of_every_avatar() {
     for (name, _, mut vrm) in avatars() {
         let hands = [

@@ -98,12 +98,35 @@ function voice() {
   return wav;
 }
 
+/** The small tube of tools/packed-samples, with a picture in a KTX2 file or its plain pixels. */
+function tube(name, picture) {
+  const file = readFileSync(join(here, "../../oxivrm/tests/packed", name));
+  const length = file.readUInt32LE(12);
+  const json = JSON.parse(file.subarray(20, 20 + length));
+  const image = readFileSync(join(here, "../../oxivrm-wgpu/tests/packed", picture));
+  const bin = Buffer.concat([file.subarray(28 + length), image, Buffer.alloc(-image.length & 3)]);
+  json.bufferViews.push({ buffer: 0, byteOffset: file.length - 28 - length, byteLength: image.length });
+  json.images = [{ bufferView: json.bufferViews.length - 1, mimeType: "image/ktx2" }];
+  json.textures = [{ extensions: { KHR_texture_basisu: { source: 0 } } }];
+  json.materials = [{ doubleSided: true, pbrMetallicRoughness: { baseColorTexture: { index: 0 }, metallicFactor: 0 } }];
+  json.meshes[0].primitives[0].material = 0;
+  json.buffers[0].byteLength = bin.length;
+  const text = Buffer.from(JSON.stringify(json));
+  const padded = Buffer.concat([text, Buffer.alloc(-text.length & 3, " ")]);
+  const word = (...values) => Buffer.from(new Uint32Array(values).buffer);
+  const size = 28 + padded.length + bin.length;
+  return Buffer.concat([word(0x46546c67, 2, size, padded.length, 0x4e4f534a), padded, word(bin.length, 0x004e4942), bin]);
+}
+
 const samples = join(here, "../../../avatars");
 const served = {
   "/": ["text/html", '<!doctype html><canvas id="canvas" width="360" height="480" style="width:360px;height:480px">'],
   "/room.glb": ["model/gltf-binary", boxes([["floor", [0, -0.05, 0], [6, 0.1, 6]], ["table", [0.8, 0.35, 0], [0.5, 0.7, 0.5]], ["lid", [-0.8, 0.5, 0], [0.4, 0.1, 0.4]]], [0, 1.5, 1])],
   "/stick.glb": ["model/gltf-binary", boxes([["stick", [0, 0.1, 0], [0.03, 0.5, 0.03]]])],
   "/speech.wav": ["audio/wav", voice()],
+  ...Object.fromEntries(
+    ["draco", "draco.plain", "meshopt", "meshopt.plain"].map((name) => [`/${name}.glb`, ["model/gltf-binary", tube(`${name}.glb`, "small.ktx2")]]),
+  ),
   "/avatar.vrm": ["model/gltf-binary", readFileSync(join(samples, "sample-a.vrm"))],
   "/dance.vrma": ["model/gltf-binary", readFileSync(join(samples, "sample.vrma"))],
 };
@@ -1117,6 +1140,55 @@ await test(
   },
   (found) => assert.deepEqual(found, { last: 1, rises: true }),
   port,
+);
+
+await test(
+  "packed files look like others, and a page fetches what unpacks them only then",
+  async () => {
+    const fetched = () => performance.getEntriesByType("resource").flatMap(({ name }) => /unpack_\w+\.wasm/.exec(name) ?? []).sort();
+    const before = fetched();
+    viewer.setCamera(0, 0.6, 2, 0, 0.5, 0);
+    const empty = look();
+    const shown = async (name) => {
+      const prop = await viewer.loadProp(`/${name}.glb`);
+      const picture = look(name);
+      const { warnings } = prop;
+      viewer.remove(prop);
+      prop.free();
+      return { picture, warnings };
+    };
+    const found = { before, warnings: [] };
+    for (const name of ["draco", "meshopt"]) {
+      const [packed, plain] = [await shown(name), await shown(`${name}.plain`)];
+      found.warnings.push(...packed.warnings, ...plain.warnings);
+      found[name] = [changes(packed.picture, empty), changes(packed.picture, plain.picture)];
+    }
+    found.after = fetched();
+    // Some pages do not allow workers.
+    const { Worker } = window;
+    window.Worker = function () {
+      throw new Error("no workers");
+    };
+    const alone = await shown("meshopt");
+    window.Worker = Worker;
+    found.alone = [changes(alone.picture, empty), alone.warnings.length];
+    const cut = new Uint8Array(await (await fetch("/draco.glb")).arrayBuffer());
+    const size = new DataView(cut.buffer).getUint32(12, true);
+    cut.fill(0, 28 + size, 2000 + size);
+    found.damaged = await viewer.loadProp(cut).catch(({ code, message }) => [code, message]);
+    viewer.setCamera(0, 0.9, 4, 0, 0.8, 0);
+    return found;
+  },
+  ({ before, after, warnings, draco, meshopt, alone, damaged }) => {
+    assert.deepEqual([before, warnings], [[], []]);
+    assert.deepEqual(after, ["unpack_images_bg.wasm", "unpack_meshes_bg.wasm"]);
+    for (const [seen, different] of [draco, meshopt]) assert.ok(seen > 500 && different === 0);
+    assert.ok(alone[0] > 500 && alone[1] === 0);
+    assert.equal(damaged[0], "bad-file");
+    assert.match(damaged[1], /cannot be unpacked with Draco/);
+  },
+  undefined,
+  /web workers do not start here/,
 );
 
 await test(

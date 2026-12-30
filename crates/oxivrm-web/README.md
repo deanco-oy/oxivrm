@@ -206,7 +206,8 @@ without WebGPU download.
 - **Pages with a content security policy** need `script-src 'wasm-unsafe-eval'`, and `worker-src blob:` if the files
   come from another site.
 - **If a bundler moves the files somewhere else**, say where they are:
-  `createViewer(canvas, { wasm, worker, webgl: { wasm, worker } })`.
+  `createViewer(canvas, { wasm, worker, unpack: { images, meshes }, webgl: { wasm, worker } })`. `unpack` is for
+  `unpack_images_bg.wasm` and `unpack_meshes_bg.wasm`, which pages fetch only for packed avatars.
 
 ### Only WebGL
 
@@ -259,6 +260,7 @@ that needs less can leave parts out: `node build.mjs --features=limbs,props` bui
 | `nodes` | `poseNodes` and `turnNode`, for a skeleton that the page moves, `nodePosition`, `nodeRotation` and the same at rest | 1 KB |
 | `swing` | settings for hair and clothes, `setObstacles`, `holdStrand` and `push` | 2 KB |
 | `share` | `frameApart`, and the adapter in [THREE.md](THREE.md), which only pages that import it load | 3 KB |
+| `unpack` | avatars packed with Draco, meshopt or KTX2. Pages fetch what unpacks them, 140 KB for meshes and 87 KB for images, only when they load such a file | 1 KB |
 | `webgl` | the folder `webgl`, for browsers without WebGPU | nothing for the others |
 | `layers` | `setLayers`, for your own drawing in the same picture | 1 KB |
 

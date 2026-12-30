@@ -91,7 +91,7 @@ and web pages. For web pages without Bevy there is [oxivrm-web].
 ## Take only what you need
 
 Nothing else in this repository needs Bevy, and Bevy itself comes with only the parts that this crate uses. These
-features are all on by default, and a part that is off is not compiled:
+features are on by default, except for `draco`, `ktx2` and `meshopt`, and a part that is off is not compiled:
 
 | Feature | Adds |
 | --- | --- |
@@ -100,6 +100,8 @@ features are all on by default, and a part that is off is not compiled:
 | `crowds` | simpler meshes and fewer updates for distant avatars |
 | `limbs` | planted feet, reaching hands, and life without an animation |
 | `jpeg`, `webp` | these image formats in avatars |
+| `draco`, `meshopt` | meshes packed this way |
+| `ktx2` | KTX2 images in avatars |
 
 ## Try it
 
