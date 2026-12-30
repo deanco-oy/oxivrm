@@ -3,6 +3,9 @@
 
 #[path = "../examples/common/mod.rs"]
 mod common;
+#[cfg(feature = "shaders")]
+#[path = "render/own.rs"]
+mod own;
 #[path = "../../oxivrm/tests/common/mod.rs"]
 mod samples;
 

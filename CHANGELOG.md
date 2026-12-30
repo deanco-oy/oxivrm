@@ -5,6 +5,12 @@ remove things, and a new third number (0.1.0 to 0.1.1) does not.
 
 ## Not released yet
 
+- **oxivrm-web**: shaders of your own for the materials of avatars, with `viewer.createShader` and `avatar.setShader`.
+  You write a function in WGSL that returns the color, and maybe others that leave out pixels or move the surface.
+  Poses, shadows and outlines go on as usual. It works with WebGPU and WebGL 2, and in three.js scenes. See
+  [SHADERS.md](crates/oxivrm-web/SHADERS.md) and `examples/shaders.html`. The switch is `shaders`.
+- **oxivrm-wgpu**: the same with `Renderer::shader` and `Avatar::set_shader`, behind the feature `shaders`, which is off
+  by default.
 - **oxivrm-web**: avatars in VR. With `oxivrm/three` and a `WebGLRenderer`, they show in headsets through the WebXR of
   three.js, with a picture for each eye. Tried only with a simulated headset. `examples/vr.html` is a complete page. For
   other libraries, `frameApart` takes several cameras that see the same moment.

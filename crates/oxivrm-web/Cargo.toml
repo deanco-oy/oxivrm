@@ -17,8 +17,8 @@ crate-type = ["cdylib"]
 
 [features]
 default = [
-  "astc", "convert", "layers", "limbs", "lines", "lipsync", "materials", "nodes", "props", "record", "share", "swing",
-  "touch", "unpack", "webgpu",
+  "astc", "convert", "layers", "limbs", "lines", "lipsync", "materials", "nodes", "props", "record", "shaders", "share",
+  "swing", "touch", "unpack", "webgpu",
 ]
 # Reads FBX, BVH, glTF and VMD animations, besides VRMA.
 convert = ["dep:oxivrm-convert"]
@@ -38,6 +38,8 @@ nodes = []
 props = []
 # Making, recording and saving animations.
 record = ["dep:serde_json"]
+# Shaders of the page for materials.
+shaders = ["oxivrm-wgpu/shaders"]
 # Drawing avatars in the scene of another 3D library.
 share = []
 # Settings for swinging hair and clothes, and holding a strand.

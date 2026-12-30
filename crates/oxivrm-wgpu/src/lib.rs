@@ -65,6 +65,8 @@ pub use prop::{Holdout, Model};
 pub use renderer::{
     Apart, ApartObjects, ApartShadow, HostCaster, HostPicture, HostShadow, HostView, Layer, Place, Renderer,
 };
+#[cfg(feature = "shaders")]
+pub use renderer::{Pictures, Setting, Shader, ShaderDescriptor, ShaderError};
 pub use scene::{Background, BodyShadow, Camera, Glow, Light, Lighting, Quality, RimLight, Scene, Style};
 pub use surroundings::Surroundings;
 pub use texture::{Compression, ImageJob, ReadyImage, UploadedImage};

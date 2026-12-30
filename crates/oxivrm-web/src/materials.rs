@@ -5,7 +5,7 @@ use wasm_bindgen::prelude::*;
 
 use crate::{
     Avatar, error,
-    values::{color, get, list, number, object, place},
+    values::{color, get, is_meant, list, number, object},
 };
 
 /// The numbers that every material has, by their names in JavaScript.
@@ -41,14 +41,6 @@ fn toon_colors(toon: &mut MToon) -> [(&'static str, &mut [f32; 3]); 4] {
         ("outlineColor", &mut toon.outline_color),
         ("sphereColor", &mut toon.matcap_color),
     ]
-}
-
-/// Whether `asked`, a name or a place in the list, means this material.
-fn is_meant(asked: &JsValue, at: usize, material: &Material) -> bool {
-    match asked.as_string() {
-        Some(name) => material.name == name,
-        None => place(asked, at + 1) == Some(at),
-    }
 }
 
 fn change(material: &mut Material, settings: &JsValue) -> Result<(), JsError> {

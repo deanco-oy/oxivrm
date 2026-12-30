@@ -105,6 +105,7 @@ pub(crate) struct MaterialUniform {
 }
 
 /// What decides which pipelines draw a material.
+#[derive(Clone, Copy)]
 pub(crate) struct Traits {
     pub double_sided: bool,
     pub cutout: bool,
@@ -146,6 +147,11 @@ pub(crate) struct DrawMaterial {
     images: [(Option<UploadedImage>, wgpu::Sampler); SLOTS],
     _memory: Memory,
     traits: Traits,
+    /// A shader of the app, and what the material has without it.
+    #[cfg(feature = "shaders")]
+    pub shader: Option<crate::Shader>,
+    #[cfg(feature = "shaders")]
+    usual: (wgpu::BindGroup, Traits),
     /// Scroll and rotation so far. Kept in f64, so that it stays smooth for days.
     motion: [f64; 3],
     /// What packing scales texture coordinates by. `None` if the textures are whole.
@@ -1635,13 +1641,57 @@ impl DrawMaterial {
         });
         let memory = loader.keeper.keep([Owned::from(&buffer)]);
         let traits = Traits { neck: uniform.flags[0] & NECK_APART != 0, ..Traits::of(&source) };
-        Self { traits, motion: [0.0; 3], uniform, buffer, group, packed, images, source, _memory: memory }
+        Self {
+            traits,
+            #[cfg(feature = "shaders")]
+            shader: None,
+            #[cfg(feature = "shaders")]
+            usual: (group.clone(), traits),
+            motion: [0.0; 3],
+            uniform,
+            buffer,
+            group,
+            packed,
+            images,
+            source,
+            _memory: memory,
+        }
+    }
+
+    /// Whether also passes that draw only depth need a fragment shader for it.
+    pub fn needs_pixels(&self) -> bool {
+        #[cfg(feature = "shaders")]
+        if self.shader.is_some() {
+            return !self.blend;
+        }
+        self.cutout
+    }
+
+    /// What it has without a shader of the app.
+    #[cfg(feature = "shaders")]
+    pub fn usual(&self) -> Traits {
+        let Traits { double_sided, outline, .. } = self.traits;
+        Traits { double_sided, outline, ..self.usual.1 }
+    }
+
+    #[cfg(feature = "shaders")]
+    fn set_shader(&mut self, device: &wgpu::Device, shader: Option<&crate::Shader>) {
+        self.shader = shader.cloned();
+        self.traits = shader.map_or(self.usual(), |shader| shader.traits(self.usual()));
+        self.group = shader.map_or(self.usual.0.clone(), |shader| {
+            let images =
+                self.images.iter().map(|(image, sampler)| (image.as_ref().map(|i| &i.view), sampler));
+            shader.bind(device, &self.buffer, images.collect(), self.source.mtoon.is_some())
+        });
     }
 
     /// The same material with values of its own.
     fn copy(&self, loader: &Loader) -> Self {
         let (images, source) = (self.images.clone(), self.source.clone());
-        let copy = Self::with_images(&loader.device, loader, images, source, self.uniform, self.packed);
+        #[cfg_attr(not(feature = "shaders"), allow(unused_mut))]
+        let mut copy = Self::with_images(&loader.device, loader, images, source, self.uniform, self.packed);
+        #[cfg(feature = "shaders")]
+        copy.set_shader(&loader.device, self.shader.as_ref());
         Self { motion: self.motion, ..copy }
     }
 }
@@ -2121,8 +2171,47 @@ impl Avatar {
                 self.cast.look += u64::from(material.traits.cutout);
             }
         }
+        #[cfg(feature = "shaders")]
+        let outline = {
+            let shaders = self.materials.iter().filter_map(|m| m.shader.as_ref());
+            outline + shaders.map(crate::Shader::reach).fold(0.0, f32::max)
+        };
         let outline = Vec3::splat(outline * scale);
         self.reach = (reach_low - outline, reach_high + outline);
+    }
+
+    /// Draws a material with a shader of your own, or as usual again with `None`. `material` is its place in
+    /// [`Vrm::materials`]. Returns whether there is one. Outlines need the shader too, if the material has
+    /// them.
+    ///
+    /// ```no_run
+    /// # fn example(avatar: &mut oxivrm_wgpu::Avatar, shader: &oxivrm_wgpu::Shader, device: &wgpu::Device) {
+    /// # use oxivrm_wgpu::wgpu;
+    /// avatar.set_shader(device, 0, Some(shader));
+    /// avatar.set_shader(device, 0, None);
+    /// # }
+    /// ```
+    #[cfg(feature = "shaders")]
+    pub fn set_shader(
+        &mut self,
+        device: &wgpu::Device,
+        material: usize,
+        shader: Option<&crate::Shader>,
+    ) -> bool {
+        let Some(material) = self.materials.get_mut(material) else { return false };
+        if material.shader.as_ref() != shader {
+            material.set_shader(device, shader);
+            self.cast.look += 1;
+        }
+        true
+    }
+
+    /// Whether a shader of the app may change its shape at any time.
+    pub(crate) fn is_reshaped(&self) -> bool {
+        #[cfg(feature = "shaders")]
+        return self.materials.iter().filter_map(|m| m.shader.as_ref()).any(crate::Shader::shapes);
+        #[cfg(not(feature = "shaders"))]
+        false
     }
 
     /// How far outlines go beyond [`Avatar::reach`] in a picture of this height, in pixels.
@@ -2262,7 +2351,8 @@ impl Avatar {
     /// The visible solid parts, joined where they lie next to each other.
     /// `sided` picks the double-sided ones or the others.
     pub(crate) fn solid(&self, level: usize, own: bool, sided: Option<bool>) -> Vec<Triangles> {
-        let wanted = |m: &DrawMaterial| !m.blend && !m.cutout && sided.is_none_or(|s| s == m.double_sided);
+        let wanted =
+            |m: &DrawMaterial| !m.blend && !m.needs_pixels() && sided.is_none_or(|s| s == m.double_sided);
         let mut joined: Vec<Triangles> = Vec::new();
         for (next, _) in self.visible(level, own).filter(|(_, m)| wanted(m)) {
             match joined.last_mut() {

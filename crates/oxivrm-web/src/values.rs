@@ -14,10 +14,19 @@ pub(crate) fn number(object: &JsValue, key: &str) -> Option<f32> {
 }
 
 /// A place in a list with this many things.
-#[cfg(any(feature = "materials", feature = "nodes", feature = "swing"))]
+#[cfg(any(feature = "materials", feature = "nodes", feature = "shaders", feature = "swing"))]
 pub(crate) fn place(value: &JsValue, count: usize) -> Option<usize> {
     let number = value.as_f64()?;
     (number >= 0.0 && number < count as f64 && number.fract() == 0.0).then_some(number as usize)
+}
+
+#[cfg(any(feature = "materials", feature = "shaders"))]
+/// Whether `asked`, a name or a place in the list, means this material.
+pub(crate) fn is_meant(asked: &JsValue, at: usize, material: &oxivrm::Material) -> bool {
+    match asked.as_string() {
+        Some(name) => material.name == name,
+        None => place(asked, at + 1) == Some(at),
+    }
 }
 
 /// An object from names and values.

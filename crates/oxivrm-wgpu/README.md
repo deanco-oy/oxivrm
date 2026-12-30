@@ -80,6 +80,24 @@ It takes 0.5 MB, and nothing if you don't use it.
 Crowds, texture packing, JPEG and WebP images and each graphics system can be left out of your program.
 [Take only what you need] lists what each one costs.
 
+## Your own shaders
+
+With the feature `shaders`, which is off by default, a material of an avatar can get a shader of yours. You write only the
+function that returns a color. The avatar still moves, casts shadows and has outlines:
+
+```rust
+let shader = pollster::block_on(renderer.shader(&device, &queue, &ShaderDescriptor {
+    code: "fn paint(here: Here) -> vec4f { return usual() + vec4f(settings.tint * here.uv.y, 0.0); }",
+    settings: &[("tint", [0.1, 0.3, 1.0].into())],
+    ..Default::default()
+}))?;
+avatar.set_shader(&device, material, Some(&shader));   // its place in vrm.materials
+shader.set(&queue, "tint", [1.0, 0.3, 0.1]);
+```
+
+Two more functions can leave out pixels or move the surface. The docs of `Shader` list everything that the code can use.
+Colors and settings of the usual shader change through `Vrm::materials`, without this feature.
+
 ## Your own drawing in the same picture
 
 `Renderer::render_with_layers` calls your program once before the avatars and once after them, so that rain, curtains,

@@ -116,6 +116,7 @@ avatar.extras;                                             // and those in the f
 if (avatar.events.some(({ kind }) => kind === "ended")) next();
 
 avatar.setMaterial({ color: "#ffc0d0", rimPower: 3 }, "Hair"); // from avatar.materialNames, or its place there
+avatar.setShader(await viewer.createShader(code), "Hair"); // a shader of your own, see SHADERS.md
 avatar.turnNode("tail", x, y, z, w);                       // parts that are no VRM bones
 avatar.poseNodes(numbers);                                 // or the whole skeleton, if your page animates it
 
@@ -242,7 +243,7 @@ DRIVER=WebKitWebDriver BROWSER=MiniBrowser xvfb-run node tests/parts.mjs --webgl
 
 `dist/demo.html` is a viewer in a single file. Open it with a double click and drop an avatar on it.
 
-The download is 640 KB with Brotli, or 1.2 MB in browsers without WebGPU, which get the folder `webgl` instead. A page
+The download is 660 KB with Brotli, or 1.2 MB in browsers without WebGPU, which get the folder `webgl` instead. A page
 that needs less can leave parts out: `node build.mjs --features=limbs,props` builds only the ones it names, and
 `--features=` none, which makes 420 KB.
 
@@ -259,6 +260,7 @@ that needs less can leave parts out: `node build.mjs --features=limbs,props` bui
 | `materials` | `setMaterial`, for colors, outlines and more | 1 KB |
 | `nodes` | `poseNodes` and `turnNode`, for a skeleton that the page moves, `nodePosition`, `nodeRotation` and the same at rest | 1 KB |
 | `swing` | settings for hair and clothes, `setObstacles`, `holdStrand` and `push` | 2 KB |
+| `shaders` | `createShader` and `setShader`, for [shaders of your own](SHADERS.md) | 20 KB |
 | `share` | `frameApart`, and the adapter in [THREE.md](THREE.md), which only pages that import it load | 3 KB |
 | `unpack` | avatars packed with Draco, meshopt or KTX2. Pages fetch what unpacks them, 140 KB for meshes and 87 KB for images, only when they load such a file | 1 KB |
 | `webgl` | the folder `webgl`, for browsers without WebGPU | nothing for the others |

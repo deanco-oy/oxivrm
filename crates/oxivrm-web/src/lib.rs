@@ -13,6 +13,8 @@ mod motion;
 mod nodes;
 #[cfg(feature = "props")]
 mod prop;
+#[cfg(feature = "shaders")]
+mod shaders;
 #[cfg(feature = "share")]
 mod share;
 #[cfg(feature = "lipsync")]
@@ -27,6 +29,8 @@ pub use loading::{Loading, prepare_image, prepare_pixels};
 pub use motion::Motion;
 #[cfg(feature = "props")]
 pub use prop::Prop;
+#[cfg(feature = "shaders")]
+pub use shaders::Shader;
 #[cfg(feature = "lipsync")]
 pub use speech::Speech;
 pub use viewer::{Gpu, Viewer};

@@ -19,8 +19,6 @@ struct ImportUniform {
 
 /// What only a renderer for another engine needs.
 pub(super) struct HostPipelines {
-    /// Draws into the engine's shadow maps.
-    cast: Early,
     import: RenderPipeline,
     import_layout: BindGroupLayout,
     share: RenderPipeline,
@@ -28,7 +26,7 @@ pub(super) struct HostPipelines {
 }
 
 impl HostPipelines {
-    pub fn new(device: &wgpu::Device, cast: Early) -> Self {
+    pub fn new(device: &wgpu::Device) -> Self {
         let uniform = BindingType::Buffer {
             ty: wgpu::BufferBindingType::Uniform,
             has_dynamic_offset: false,
@@ -92,7 +90,7 @@ impl HostPipelines {
             wgpu::PrimitiveTopology::TriangleStrip,
             CompareFunction::GreaterEqual,
         );
-        Self { cast, import, import_layout, share, share_layout }
+        Self { import, import_layout, share, share_layout }
     }
 }
 
@@ -374,8 +372,8 @@ impl Renderer {
             self.draw_map(encoder, &map.view, import, &casters, &view.far_early_group);
         }
         if let (true, Some((depth, _))) = (rim, &view.scene_depth) {
-            let pipelines = [(None, &self.depth)];
-            self.draw_early(encoder, depth, LoadOp::Clear(0.0), &pipelines, &crowd.seen, &view.early_group);
+            let maps = [(None, DepthOf::Depth)];
+            self.draw_early(encoder, depth, LoadOp::Clear(0.0), &maps, &crowd.seen, &view.early_group);
         }
     }
 
@@ -490,7 +488,7 @@ impl Renderer {
             pass.set_bind_group(0, import, &[]);
             pass.draw(0..3, 0..1);
         }
-        Self::draw_depth(&mut pass, &[(None, &self.shadow)], casters, frame_group);
+        self.draw_depth(&mut pass, &[(None, DepthOf::Shadow)], casters, frame_group);
     }
 
     /// Lets avatars cast shadows into a shadow map of the engine, on top of what it has drawn
@@ -549,7 +547,7 @@ impl Renderer {
             pass.set_bind_group(0, copy, &[]);
             pass.draw(0..4, 0..1);
         }
-        Self::draw_depth(&mut pass, &[(None, &host.cast)], &casters, &caster.group);
+        self.draw_depth(&mut pass, &[(None, DepthOf::Cast)], &casters, &caster.group);
     }
 
     /// The maps of a camera that can stand in for drawing avatars into a map of the engine, and how
@@ -613,7 +611,7 @@ impl Renderer {
         let props = (&[][..], None);
         self.draw_in(
             &mut pass,
-            &self.pictured,
+            false,
             frame_group,
             visible_first,
             picture.scene,

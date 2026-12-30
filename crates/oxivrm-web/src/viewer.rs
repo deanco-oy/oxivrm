@@ -34,8 +34,8 @@ use crate::{
 pub struct Viewer {
     /// `None` for drawing into the scene of another library.
     canvas: Option<HtmlCanvasElement>,
-    gpu: Gpu,
-    scene: Scene,
+    pub(crate) gpu: Gpu,
+    pub(crate) scene: Scene,
     /// The camera for when the picture is not from an avatar's eyes.
     camera: Camera,
     /// The avatar whose eyes the camera is at, and the field of view if it isn't the usual one.
@@ -55,6 +55,9 @@ pub struct Viewer {
     clamps: bool,
     #[cfg(feature = "share")]
     film: Option<f32>,
+    /// Those that the page still has or uses.
+    #[cfg(feature = "shaders")]
+    pub(crate) shaders: Vec<std::rc::Weak<RefCell<crate::shaders::Kept>>>,
     /// The key for the next avatar or prop.
     next: u32,
     characters: Vec<Rc<RefCell<Character>>>,
@@ -69,13 +72,13 @@ pub struct Viewer {
 /// time, such as when its driver is updated.
 #[wasm_bindgen(skip_typescript)]
 pub struct Gpu {
-    device: wgpu::Device,
+    pub(crate) device: wgpu::Device,
     pub(crate) queue: wgpu::Queue,
     /// Whether it is more than a program that does its work.
     pub(crate) is_real: bool,
     /// What shows pictures in the canvas, if there is one of our own.
     window: Option<(wgpu::Surface<'static>, wgpu::SurfaceConfiguration)>,
-    renderer: Renderer,
+    pub(crate) renderer: Renderer,
     #[cfg(all(feature = "share", feature = "webgl"))]
     /// One for each view.
     depth_copies: Vec<crate::share::DepthCopy>,
@@ -407,6 +410,8 @@ impl Viewer {
             clamps: false,
             #[cfg(feature = "share")]
             film: None,
+            #[cfg(feature = "shaders")]
+            shaders: Vec::new(),
             next: 0,
             characters: Vec::new(),
             #[cfg(feature = "props")]
@@ -475,6 +480,8 @@ impl Viewer {
         let surroundings = self.reflections.as_ref().and_then(|r| r.on(&self.gpu));
         self.gpu.renderer.set_surroundings(surroundings);
         self.characters.iter().for_each(|c| c.borrow_mut().model = None);
+        #[cfg(feature = "shaders")]
+        self.shaders.iter().filter_map(|s| s.upgrade()).for_each(|s| s.borrow_mut().forget());
         #[cfg(feature = "props")]
         self.items.iter().for_each(|i| i.borrow_mut().model = None);
     }
@@ -561,7 +568,7 @@ impl Viewer {
             What::Avatar { vrm, meshes, extras } => {
                 let model = loader.load_with(&gltf, &vrm, meshes, images).map_err(error)?;
                 drop(gltf);
-                let avatar = Avatar::new(key, vrm, model, extras);
+                let avatar = Avatar::new(key, vrm, model, extras, &self.gpu);
                 self.characters.push(avatar.0.clone());
                 Ok(avatar.into())
             }
@@ -585,7 +592,12 @@ impl Viewer {
             What::Avatar { vrm, meshes, .. } => {
                 if let Some(character) = self.characters.iter().find(|c| c.borrow().key == key) {
                     let model = loader.load_with(&gltf, &vrm, meshes, images).map_err(error)?;
-                    character.borrow_mut().model = Some(model);
+                    #[cfg(feature = "shaders")]
+                    character.borrow_mut().renew(model, &self.gpu.device);
+                    #[cfg(not(feature = "shaders"))]
+                    {
+                        character.borrow_mut().model = Some(model);
+                    }
                 }
             }
             #[cfg(feature = "props")]
@@ -850,8 +862,12 @@ fn hit(avatar: &Avatar, origin: Vec3, direction: Vec3) -> Result<JsValue, JsErro
 impl Viewer {
     /// Moves everything on that comes after the animations.
     fn advance(&mut self, seconds: f32) {
+        #[cfg(feature = "shaders")]
+        self.shaders.iter().filter_map(|s| s.upgrade()).for_each(|s| s.borrow_mut().advance(seconds));
         let mut characters: Vec<_> = self.characters.iter().map(|c| c.borrow_mut()).collect();
         for character in &mut characters {
+            #[cfg(feature = "shaders")]
+            character.dress();
             let Character { vrm, model, .. } = &mut **character;
             vrm.update(seconds);
             if let Some(model) = model {

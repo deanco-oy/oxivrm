@@ -13,10 +13,9 @@ with WebGL 2 where that is missing. An optional part, `oxivrm/three`, puts its a
 
 Stay with three-vrm if you
 
-- replace the materials or shaders of avatars with your own. Colors and settings can change here too,
 - need WebXR, or shadows of other objects on avatars, with a `WebGPURenderer`. With a `WebGLRenderer`, avatars show in
   [headsets](../crates/oxivrm-web/THREE.md#vr), and `avatars.receiveShadow = true` switches those shadows on,
-- need the smallest download: oxivrm takes 640 KB with Brotli, or 420 KB with only the basics, or
+- need the smallest download: oxivrm takes 660 KB with Brotli, or 420 KB with only the basics, or
 - depend on it in Safari or on phones today. oxivrm was [only tried for a few minutes on one iPhone](../README.md#where-it-was-tried)
   so far, and not on Android.
 
@@ -100,6 +99,7 @@ files for WebGPU out of it.
 | `PerspectiveCamera` | `viewer.setCamera(x, y, z, toX, toY, toZ, fov)`, or `frameAvatar` from `oxivrm/camera` |
 | `OrbitControls` | `orbit(viewer)` from `oxivrm/camera` |
 | `vrm.materials`, `material.color`, `shadeColorFactor`, `outlineWidthFactor` | `avatar.setMaterial({ color, shadeColor, outlineWidth }, which)`, by a name or place in `avatar.materialNames` |
+| a `ShaderMaterial` or a material of your own on an avatar | `avatar.setShader(await viewer.createShader(code), which)`, with [code in WGSL](../crates/oxivrm-web/SHADERS.md) that keeps the movement, shadows and outlines |
 | `gltf.scene.userData`, from the `extras` in the file | `avatar.extras` |
 
 ### Bones

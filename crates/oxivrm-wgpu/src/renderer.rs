@@ -6,6 +6,8 @@ mod lamps;
 mod layers;
 mod lines;
 mod objects;
+#[cfg(feature = "shaders")]
+mod own;
 mod shadows;
 
 use std::sync::{Arc, OnceLock, PoisonError};
@@ -24,6 +26,8 @@ pub use self::host::{HostCaster, HostPicture, HostShadow, HostView};
 pub use self::layers::{Layer, Place};
 pub use self::objects::ApartObjects;
 use self::objects::Objects;
+#[cfg(feature = "shaders")]
+pub use self::own::{Pictures, Setting, Shader, ShaderDescriptor, ShaderError};
 use crate::{
     Avatar, Background, Camera, Compression, Light, Lighting, Model, Quality, Scene, Surroundings,
     avatar::{DrawMaterial, NORMAL_SIZE, Needs, PLACE_SIZE, Posed, Traits},
@@ -110,6 +114,7 @@ pub(crate) struct FrameUniform {
     far_shadow: Vec4,
     room_view_proj: Mat4,
     room_shadow: Vec4,
+    /// In its texture, for other engines, and in the whole picture, if this is a part of it.
     origin: Vec4,
     /// How bright they are, or 0 for none, and the cosine and sine of their turn.
     surroundings: Vec4,
@@ -205,6 +210,55 @@ struct Targets {
     _memory: Memory,
 }
 
+/// All that draws avatars with one shader.
+struct Pipelines {
+    shadow: Early,
+    depth: Early,
+    /// Draws into the shadow maps of another engine, if there is one.
+    cast: Option<Early>,
+    pictured: Pictured,
+    /// The same for [`SMALL_COLOR`].
+    small: Pictured,
+}
+
+/// What draws only the depth of avatars, and where to.
+#[derive(Clone, Copy)]
+enum DepthOf {
+    Shadow,
+    Depth,
+    /// Into that of the picture, for double-sided materials or the others.
+    First {
+        is_small: bool,
+        sided: bool,
+    },
+    Cast,
+}
+
+impl Pipelines {
+    fn pictured(&self, is_small: bool) -> &Pictured {
+        if is_small { &self.small } else { &self.pictured }
+    }
+
+    fn early(&self, map: DepthOf) -> &Early {
+        match map {
+            DepthOf::Shadow => &self.shadow,
+            DepthOf::Depth => &self.depth,
+            DepthOf::First { is_small, sided } => &self.pictured(is_small).first[usize::from(sided)],
+            DepthOf::Cast => self.cast.as_ref().unwrap_or(&self.depth),
+        }
+    }
+
+    /// The same for a material that may have a shader of its own.
+    #[cfg_attr(not(feature = "shaders"), allow(unused_variables))]
+    fn of<'a>(&'a self, material: &'a DrawMaterial) -> &'a Self {
+        #[cfg(feature = "shaders")]
+        if let Some(shader) = &material.shader {
+            return shader.pipelines();
+        }
+        self
+    }
+}
+
 /// What draws avatars into a picture of one format.
 struct Pictured {
     /// Drawn before the picture, so that hidden parts are never shaded. For
@@ -243,19 +297,15 @@ pub struct Renderer {
     objects: Option<Objects>,
     /// Samples per pixel of the picture that avatars are drawn into.
     samples: u32,
-    /// The format of that picture.
-    color: TextureFormat,
     srgb_output: bool,
     pub(crate) white: TextureView,
     pub(crate) posing: Posing,
     pub(crate) material_layout: BindGroupLayout,
     frame_layout: BindGroupLayout,
     post_layout: BindGroupLayout,
-    shadow: Early,
-    depth: Early,
-    pictured: Pictured,
-    /// The same for [`SMALL_COLOR`].
-    small: Pictured,
+    usual: Pipelines,
+    /// Makes them, also for other shaders.
+    makes: Arc<AvatarPipelines>,
     /// Whether [`Renderer::render_apart`] may leave out what is above 1.
     clamps: bool,
     /// The exposure of the film curve that it may then apply.
@@ -418,6 +468,15 @@ struct AvatarPipelines {
     layouts: [wgpu::PipelineLayout; 2],
     /// Whether they move the vertices too.
     moves: bool,
+    /// The format of the picture.
+    color: TextureFormat,
+    /// Samples per pixel.
+    samples: u32,
+    /// For drawing into the shadow maps of another engine: whether to keep what is in front of their near
+    /// plane, if the device can do that.
+    casts: Option<bool>,
+    /// Tells the names of its pipelines from those of others.
+    suffix: String,
 }
 
 /// How a part mixes with what is behind it. Solid parts have their own pipelines, because
@@ -522,7 +581,7 @@ impl AvatarPipelines {
         // Without a fragment shader, positions are all that is needed.
         let solid = matches!(kind.fragment, None | Some("nothing"));
         self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(kind.fragment.unwrap_or(kind.vertex)),
+            label: Some(&format!("{}{}", kind.fragment.unwrap_or(kind.vertex), self.suffix)),
             layout: Some(&self.layouts[usize::from(solid)]),
             vertex: wgpu::VertexState {
                 module: &self.shader,
@@ -557,96 +616,12 @@ impl AvatarPipelines {
             cache: None,
         })
     }
-}
 
-impl Renderer {
-    /// Prepares drawing into textures of `format`. The device needs compute
-    /// shaders, which every backend except OpenGL ES 3.0 and WebGL 2 has. With the
-    /// feature `webgl` it can do without them.
-    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: TextureFormat, quality: Quality) -> Self {
-        Self::with_picture(device, queue, format, quality, None)
-    }
-
-    /// `host` is the format and the samples per pixel of another engine's picture, if avatars
-    /// are drawn into one.
-    fn with_picture(
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        format: TextureFormat,
-        quality: Quality,
-        host: Option<(TextureFormat, u32)>,
-    ) -> Self {
-        let (color, samples) = host.unwrap_or((COLOR, quality.samples()));
-        let uniform = BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Uniform,
-            has_dynamic_offset: false,
-            min_binding_size: None,
-        };
-        let sampled = |sample_type| BindingType::Texture {
-            sample_type,
-            view_dimension: wgpu::TextureViewDimension::D2,
-            multisampled: false,
-        };
-        let image = sampled(wgpu::TextureSampleType::Float { filterable: true });
-        let depths = BindingType::Texture {
-            sample_type: wgpu::TextureSampleType::Depth,
-            view_dimension: wgpu::TextureViewDimension::D2Array,
-            multisampled: false,
-        };
-        let cube = BindingType::Texture {
-            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-            view_dimension: wgpu::TextureViewDimension::Cube,
-            multisampled: false,
-        };
-        let depth_image = sampled(wgpu::TextureSampleType::Depth);
-        let filtering = BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
-        let comparison = BindingType::Sampler(wgpu::SamplerBindingType::Comparison);
-        // Read without a sampler. OpenGL can't do that with what is declared as depth.
-        let plain = sampled(wgpu::TextureSampleType::Float { filterable: false });
-        let posing = Posing::new(device);
-        let frame = [
-            uniform,
-            depth_image,
-            comparison,
-            plain,
-            cube,
-            filtering,
-            depths,
-            uniform,
-            depth_image,
-            depth_image,
-        ];
-        let frame_layout = layout(device, ShaderStages::VERTEX_FRAGMENT, &frame[..posing.frame_bindings()]);
-        let mut types = vec![uniform];
-        types.extend([image; 10]);
-        types.extend([filtering; 10]);
-        let material_layout = layout(device, ShaderStages::VERTEX_FRAGMENT, &types);
-        let post_layout = layout(device, ShaderStages::FRAGMENT, &[uniform, filtering, image, image, image]);
-
-        let pipeline_layout = |layouts: &[Option<&BindGroupLayout>]| {
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("oxivrm pipeline"),
-                bind_group_layouts: layouts,
-                immediate_size: 0,
-            })
-        };
-        let avatar_shader = posing::shader(device, "avatar.wgsl", posing::AVATAR, posing::WEBGL_AVATAR);
-        let post_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("post.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(
-                concat!(include_str!("shaders/post.wgsl"), include_str!("shaders/film.wgsl")).into(),
-            ),
-        });
-        let avatar_layout = pipeline_layout(&[Some(&frame_layout), Some(&material_layout), posing.drawn()]);
-        let depth_layout = pipeline_layout(&[Some(&frame_layout), None, posing.drawn()]);
-        let shared = Arc::new(AvatarPipelines {
-            device: device.clone(),
-            shader: avatar_shader,
-            layouts: [avatar_layout, depth_layout],
-            moves: posing.drawn().is_some(),
-        });
+    /// Prepares all, and makes none yet.
+    fn all(self: &Arc<Self>) -> Pipelines {
+        let (color, samples) = (self.color, self.samples);
         let make = |kind: Kind| {
-            let shared = shared.clone();
+            let shared = self.clone();
             Lazy::new(move || shared.make(kind))
         };
         let early_with = |solid, (cutout, fragment), compare, cull, samples, unclipped| {
@@ -743,6 +718,124 @@ impl Renderer {
             }),
             outline: Blending::ALL.map(|blending| outline(blending, color)),
         };
+        Pipelines {
+            shadow: early("shadow_depth", ("shadow_vertex", "cutout"), CompareFunction::LessEqual, None, 1),
+            depth: early("surface_depth", ("surface_vertex", "cutout"), compare, None, 1),
+            cast: self.casts.map(|unclipped| {
+                early_with("surface_depth", ("surface_vertex", "cutout"), compare, None, 1, unclipped)
+            }),
+            pictured: pictured(color),
+            small: pictured(SMALL_COLOR),
+        }
+    }
+}
+
+/// The bindings of a material: its numbers, its textures, and their samplers.
+fn material_types() -> Vec<BindingType> {
+    let mut types = vec![BindingType::Buffer {
+        ty: wgpu::BufferBindingType::Uniform,
+        has_dynamic_offset: false,
+        min_binding_size: None,
+    }];
+    let image = BindingType::Texture {
+        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+        view_dimension: wgpu::TextureViewDimension::D2,
+        multisampled: false,
+    };
+    types.extend([image; 10]);
+    types.extend([BindingType::Sampler(wgpu::SamplerBindingType::Filtering); 10]);
+    types
+}
+
+impl Renderer {
+    /// Prepares drawing into textures of `format`. The device needs compute
+    /// shaders, which every backend except OpenGL ES 3.0 and WebGL 2 has. With the
+    /// feature `webgl` it can do without them.
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: TextureFormat, quality: Quality) -> Self {
+        Self::with_picture(device, queue, format, quality, None)
+    }
+
+    /// `host` is the format and the samples per pixel of another engine's picture, if avatars
+    /// are drawn into one.
+    fn with_picture(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        format: TextureFormat,
+        quality: Quality,
+        host: Option<(TextureFormat, u32)>,
+    ) -> Self {
+        let (color, samples) = host.unwrap_or((COLOR, quality.samples()));
+        let uniform = BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        };
+        let sampled = |sample_type| BindingType::Texture {
+            sample_type,
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        };
+        let image = sampled(wgpu::TextureSampleType::Float { filterable: true });
+        let depths = BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Depth,
+            view_dimension: wgpu::TextureViewDimension::D2Array,
+            multisampled: false,
+        };
+        let cube = BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::Cube,
+            multisampled: false,
+        };
+        let depth_image = sampled(wgpu::TextureSampleType::Depth);
+        let filtering = BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
+        let comparison = BindingType::Sampler(wgpu::SamplerBindingType::Comparison);
+        // Read without a sampler. OpenGL can't do that with what is declared as depth.
+        let plain = sampled(wgpu::TextureSampleType::Float { filterable: false });
+        let posing = Posing::new(device);
+        let frame = [
+            uniform,
+            depth_image,
+            comparison,
+            plain,
+            cube,
+            filtering,
+            depths,
+            uniform,
+            depth_image,
+            depth_image,
+        ];
+        let frame_layout = layout(device, ShaderStages::VERTEX_FRAGMENT, &frame[..posing.frame_bindings()]);
+        let material_layout = layout(device, ShaderStages::VERTEX_FRAGMENT, &material_types());
+        let post_layout = layout(device, ShaderStages::FRAGMENT, &[uniform, filtering, image, image, image]);
+
+        let pipeline_layout = |layouts: &[Option<&BindGroupLayout>]| {
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("oxivrm pipeline"),
+                bind_group_layouts: layouts,
+                immediate_size: 0,
+            })
+        };
+        let avatar_shader = posing::shader(device, "avatar.wgsl", posing::AVATAR, posing::WEBGL_AVATAR);
+        let post_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("post.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(include_str!("shaders/post.wgsl"), include_str!("shaders/film.wgsl")).into(),
+            ),
+        });
+        let avatar_layout = pipeline_layout(&[Some(&frame_layout), Some(&material_layout), posing.drawn()]);
+        let depth_layout = pipeline_layout(&[Some(&frame_layout), None, posing.drawn()]);
+        // A light's near plane must not cut off what stands closer to it.
+        let casts = host.map(|_| device.features().contains(wgpu::Features::DEPTH_CLIP_CONTROL));
+        let makes = Arc::new(AvatarPipelines {
+            device: device.clone(),
+            shader: avatar_shader,
+            layouts: [avatar_layout, depth_layout],
+            moves: posing.drawn().is_some(),
+            color,
+            samples,
+            casts,
+            suffix: String::new(),
+        });
 
         let screen_layout = pipeline_layout(&[Some(&post_layout)]);
         let post = |entry: &'static str, format, blend| {
@@ -823,12 +916,7 @@ impl Renderer {
             group(device, &frame_layout, &resources[..posing.frame_bindings()])
         };
         let (early_group, far_early_group) = (early_group(&frame_buffer), early_group(&far_frame_buffer));
-        let host = host.map(|_| {
-            // A light's near plane must not cut off what stands closer to it.
-            let unclipped = device.features().contains(wgpu::Features::DEPTH_CLIP_CONTROL);
-            let cast = early_with("surface_depth", ("surface_vertex", "cutout"), compare, None, 1, unclipped);
-            HostPipelines::new(device, cast)
-        });
+        let host = host.map(|_| HostPipelines::new(device));
         // Each camera of another engine has its own.
         let shadow_size = if host.is_some() { 1 } else { quality.shadow_size() };
         let shadow_map = texture(device, (shadow_size, shadow_size), SHADOW, 1, usage);
@@ -838,13 +926,10 @@ impl Renderer {
             objects: None,
             quality,
             samples,
-            color,
             srgb_output: format.remove_srgb_suffix() != format,
             white: white(device, queue),
-            shadow: early("shadow_depth", ("shadow_vertex", "cutout"), CompareFunction::LessEqual, None, 1),
-            depth: early("surface_depth", ("surface_vertex", "cutout"), compare, None, 1),
-            pictured: pictured(color),
-            small: pictured(SMALL_COLOR),
+            usual: makes.all(),
+            makes,
             clamps: false,
             apart_film: None,
             bright: post("bright", COLOR, None),
@@ -893,25 +978,43 @@ impl Renderer {
 
     /// What drawing this avatar in this scene needs.
     fn needed(&self, scene: &Scene, materials: &[Material], neck_shadow: f32) -> Vec<&Lazy<RenderPipeline>> {
-        let (style, fine) = (&scene.style, self.quality != Quality::Low);
-        let first = self.visible_first(style);
-        let pictured = if self.is_small(style) { &self.small } else { &self.pictured };
-        let shaded = &pictured.shaded[usize::from(neck_shadow < 1.0)];
-        let mut needed = Vec::new();
+        let neck = neck_shadow < 1.0;
+        let traits = materials.iter().map(|material| Traits { neck, ..Traits::of(material) });
+        let mut needed = self.needed_of(scene, &self.usual, traits, false);
         needed.extend((!self.is_apart).then_some(&self.finish));
-        if scene.glow.strength > 0.0 && fine && !self.is_apart {
+        if scene.glow.strength > 0.0 && self.quality != Quality::Low && !self.is_apart {
             needed.extend([&self.bright, &self.shrink, &self.grow]);
         }
-        for material in materials.iter().map(Traits::of) {
+        needed.retain(|pipeline| !pipeline.is_ready());
+        needed
+    }
+
+    /// Those of `pipelines` that materials need in this scene. `all_cutout` says whether solid ones are
+    /// drawn like cut-out ones where only depth is drawn.
+    fn needed_of<'a>(
+        &self,
+        scene: &Scene,
+        pipelines: &'a Pipelines,
+        materials: impl Iterator<Item = Traits>,
+        all_cutout: bool,
+    ) -> Vec<&'a Lazy<RenderPipeline>> {
+        let (style, fine) = (&scene.style, self.quality != Quality::Low);
+        let first = self.visible_first(style);
+        let pictured = pipelines.pictured(self.is_small(style));
+        let mut needed = Vec::new();
+        for material in materials {
+            let shaded = &pictured.shaded[usize::from(material.neck)];
             let (blending, sided) = (Blending::of(&material), usize::from(material.double_sided));
             if !material.blend {
                 let early = [
-                    (style.shadows && fine, &self.shadow),
-                    (self.is_apart && !self.leaves_depth || has_rim(scene) && fine, &self.depth),
+                    (style.shadows && fine, &pipelines.shadow),
+                    (self.is_apart && !self.leaves_depth || has_rim(scene) && fine, &pipelines.depth),
                     (first, &pictured.first[sided]),
                 ];
                 let early = early.into_iter().filter(|(wanted, _)| *wanted);
-                needed.extend(early.map(|(_, e)| if material.cutout { &e.cutout } else { &e.solid }));
+                needed.extend(
+                    early.map(|(_, e)| if material.cutout || all_cutout { &e.cutout } else { &e.solid }),
+                );
             }
             if first && blending == Blending::Cutout {
                 needed.push(&shaded.inside[sided]);
@@ -953,11 +1056,11 @@ impl Renderer {
     }
 
     fn all(&self) -> impl Iterator<Item = &Lazy<RenderPipeline>> {
-        let early = [&self.shadow, &self.depth];
+        let early = [&self.usual.shadow, &self.usual.depth];
         let early = early.into_iter().flat_map(|early| [&early.solid, &early.cutout]);
         let screen = [&self.bright, &self.shrink, &self.grow, &self.finish];
-        let small = self.clamps.then_some(&self.small);
-        early.chain(screen).chain(self.pictured.all()).chain(small.into_iter().flat_map(Pictured::all))
+        let small = self.clamps.then_some(&self.usual.small);
+        early.chain(screen).chain(self.usual.pictured.all()).chain(small.into_iter().flat_map(Pictured::all))
     }
 
     /// Does the same as [`prepare_for`](Self::prepare_for), but throws the pipelines away.
@@ -1266,7 +1369,8 @@ impl Renderer {
         let objects = self.objects.as_ref().filter(|o| shadows && view.is_none() && o.are_there());
         // A map is good for several pictures while avatars hardly move. Nobody says when
         // something else does.
-        let kept = self.kept_shadows.take().filter(|_| shadows);
+        let reshaped = crowd.casters.iter().any(|s| s.avatar.is_reshaped());
+        let kept = self.kept_shadows.take().filter(|_| shadows && !reshaped);
         let casters = coarser(&casters, near.extent / shadow_size);
         let far_casters = far.map(|far| coarser(&crowd.casters, far.extent / shadow_size));
         let mut keeps = false;
@@ -1308,6 +1412,8 @@ impl Renderer {
             surroundings: self.reflected(),
             ..FrameUniform::new(scene, view_proj, whole, near, shadow_size, (shadows, rim))
         };
+        frame.origin.z = part.origin.0 as f32;
+        frame.origin.w = part.origin.1 as f32;
         if let (true, Some(exposure)) = (is_small, self.apart_film) {
             frame.key_direction.w = 1.0 + exposure.max(1e-4);
         }
@@ -1361,36 +1467,36 @@ impl Renderer {
         );
         let pipelines = self.room_pipelines.get();
         if shadows && !keeps {
-            let all = [(None, &self.shadow)];
+            let all = [(None, DepthOf::Shadow)];
             let group = &self.early_group;
             let mut pass = Self::begin_early(&mut encoder, &self.shadow_map, LoadOp::Clear(1.0));
             if let Some(objects) = objects {
                 objects.draw(&mut pass, 0);
             }
-            Self::draw_depth(&mut pass, &all, &casters, group);
+            self.draw_depth(&mut pass, &all, &casters, group);
             if let (Some(room), Some(pipelines)) = (&room, pipelines) {
                 room.draw_near_shadows(&mut pass, pipelines, &near, props);
             }
         }
         if let (Some(map), Some(casters)) = (&self.far_map, far_casters.filter(|_| !keeps)) {
-            let pipelines = [(None, &self.shadow)];
+            let maps = [(None, DepthOf::Shadow)];
             let mut pass = Self::begin_early(&mut encoder, map, LoadOp::Clear(1.0));
             if let Some(objects) = objects {
                 objects.draw(&mut pass, 1);
             }
-            Self::draw_depth(&mut pass, &pipelines, &casters, &self.far_early_group);
+            self.draw_depth(&mut pass, &maps, &casters, &self.far_early_group);
         }
         if let (Some(room), Some(pipelines), Some(shadow)) = (&room, pipelines, &far_shadow) {
             room.draw_room_shadows(&mut encoder, pipelines, shadow, props);
         }
         self.draw_lamps(&mut encoder, &lamps, &lamp_casters, room.as_ref().zip(pipelines), props);
         if let Some(scene_depth) = targets.scene_depth.as_ref().filter(|_| !leaves_depth) {
-            let pipelines = [(None, &self.depth)];
+            let maps = [(None, DepthOf::Depth)];
             self.draw_early(
                 &mut encoder,
                 scene_depth,
                 LoadOp::Clear(0.0),
-                &pipelines,
+                &maps,
                 &crowd.seen,
                 &self.early_group,
             );
@@ -1470,12 +1576,12 @@ impl Renderer {
         encoder: &'a mut wgpu::CommandEncoder,
         view: &TextureView,
         load: LoadOp<f32>,
-        pipelines: &[(Option<bool>, &Early)],
+        maps: &[(Option<bool>, DepthOf)],
         avatars: &[Shown],
         frame_group: &wgpu::BindGroup,
     ) -> wgpu::RenderPass<'a> {
         let mut pass = Self::begin_early(encoder, view, load);
-        Self::draw_depth(&mut pass, pipelines, avatars, frame_group);
+        self.draw_depth(&mut pass, maps, avatars, frame_group);
         pass
     }
 
@@ -1492,29 +1598,31 @@ impl Renderer {
 
     /// Draws what [`Renderer::draw_early`] does into a pass that has already begun.
     fn draw_depth(
+        &self,
         pass: &mut wgpu::RenderPass,
-        pipelines: &[(Option<bool>, &Early)],
+        maps: &[(Option<bool>, DepthOf)],
         avatars: &[Shown],
         frame_group: &wgpu::BindGroup,
     ) {
         pass.set_bind_group(0, frame_group, &[]);
         for Shown { avatar, level, own } in avatars {
             let mut bound = avatar.bind(pass);
-            for (sided, pipelines) in pipelines {
+            for (sided, map) in maps {
                 let parts = avatar.solid(*level, *own, *sided);
                 if !parts.is_empty() {
-                    pass.set_pipeline(&pipelines.solid);
+                    pass.set_pipeline(&self.usual.early(*map).solid);
                 }
                 for part in parts {
                     avatar.draw(pass, &mut bound, Needs::Places, &part);
                 }
             }
-            for (sided, pipelines) in pipelines {
-                let wanted = |m: &DrawMaterial| m.cutout && sided.is_none_or(|s| s == m.double_sided);
-                let parts = avatar.visible(*level, *own).filter(|(_, m)| wanted(m));
-                for (i, (part, material)) in parts.enumerate() {
-                    if i == 0 {
-                        pass.set_pipeline(&pipelines.cutout);
+            for (sided, map) in maps {
+                let wanted = |m: &DrawMaterial| m.needs_pixels() && sided.is_none_or(|s| s == m.double_sided);
+                let mut last = None;
+                for (part, material) in avatar.visible(*level, *own).filter(|(_, m)| wanted(m)) {
+                    let pipeline = &self.usual.of(material).early(*map).cutout;
+                    if last.replace(std::ptr::from_ref(pipeline)) != Some(std::ptr::from_ref(pipeline)) {
+                        pass.set_pipeline(pipeline);
                     }
                     pass.set_bind_group(1, &material.group, &[]);
                     avatar.draw(pass, &mut bound, Needs::All, &part);
@@ -1564,7 +1672,7 @@ impl Renderer {
         });
         self.draw_in(
             &mut pass,
-            if targets.format == SMALL_COLOR { &self.small } else { &self.pictured },
+            targets.format == SMALL_COLOR,
             &targets.frame_group,
             visible_first,
             scene,
@@ -1581,7 +1689,7 @@ impl Renderer {
     fn draw_in(
         &self,
         pass: &mut wgpu::RenderPass,
-        pictured: &Pictured,
+        is_small: bool,
         frame_group: &wgpu::BindGroup,
         visible_first: bool,
         scene: &Scene,
@@ -1590,8 +1698,8 @@ impl Renderer {
         (props, room): (&[&Model], Option<&Room>),
     ) {
         if visible_first {
-            let first = [(Some(false), &pictured.first[0]), (Some(true), &pictured.first[1])];
-            Self::draw_depth(pass, &first, avatars, frame_group);
+            let first = [false, true].map(|sided| (Some(sided), DepthOf::First { is_small, sided }));
+            self.draw_depth(pass, &first, avatars, frame_group);
         }
         let room = room.zip(self.room_pipelines.get());
         if let Some((room, pipelines)) = room {
@@ -1615,6 +1723,7 @@ impl Renderer {
                 let mut bound = avatar.bind(pass);
                 for (part, material) in avatar.visible(*level, *own).filter(|(_, m)| wanted(m)) {
                     let (blending, sided) = (Blending::of(material) as usize, material.double_sided as usize);
+                    let pictured = self.usual.of(material).pictured(is_small);
                     let shaded = &pictured.shaded[usize::from(material.neck)];
                     pass.set_pipeline(match step {
                         Step::Surface if visible_first && material.cutout => &shaded.inside[sided],
@@ -1663,6 +1772,7 @@ impl Renderer {
             for (part, material) in avatar.visible(*level, *own).filter(|(_, m)| m.blend) {
                 let blending = Blending::of(material) as usize;
                 pass.set_bind_group(1, &material.group, &[]);
+                let pictured = self.usual.of(material).pictured(is_small);
                 let shaded = &pictured.shaded[usize::from(material.neck)];
                 pass.set_pipeline(&shaded.surface[blending][material.double_sided as usize]);
                 avatar.draw(pass, &mut bound, Needs::All, &part);

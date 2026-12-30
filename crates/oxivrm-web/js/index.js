@@ -9,6 +9,9 @@ export let { Avatar, Motion, Viewer } = webgpu;
 // #if props
 export let { Prop } = webgpu;
 // #endif
+// #if shaders
+export let { Shader } = webgpu;
+// #endif
 // #if lipsync
 export let { Speech } = webgpu;
 // #endif
@@ -193,6 +196,9 @@ async function useWebgl() {
   ({ default: init, Gpu, Avatar, Motion, Viewer } = other);
   // #if props
   ({ Prop } = other);
+  // #endif
+  // #if shaders
+  ({ Shader } = other);
   // #endif
   // #if lipsync
   ({ Speech } = other);
@@ -567,6 +573,9 @@ function watchAll(classes) {
   // #if props
   freeOnce(classes.Prop);
   // #endif
+  // #if shaders
+  freeOnce(classes.Shader);
+  // #endif
   // #if lipsync
   freeOnce(classes.Speech);
   // #endif
@@ -601,7 +610,7 @@ export async function createViewer(canvas, options = {}) {
   // #endif
   const listeners = { lost: new Set(), restored: new Set(), gaveUp: new Set() };
   const counts = { resets: 0, loading: 0, shortages: 0 };
-  const known = { canvas, quality, images, maxPixelRatio, listeners, sources: new Map(), ...counts };
+  const known = { canvas, quality, images, maxPixelRatio, listeners, sources: new Map(), shaders: new Map(), ...counts };
   // #if share
   known.share = share;
   // #endif
@@ -838,7 +847,7 @@ function answering(gl, answers, work) {
 }
 
 /** Gives wgpu these programs when it asks for the same ones again, which it does in the same order. */
-function handOver(viewer, loading, programs) {
+function handOver(viewer, programs, make) {
   const gl = viewers.get(viewer).canvas.getContext("webgl2");
   if (!gl || gl.isContextLost()) return;
   const usual = WebGL2RenderingContext.prototype;
@@ -873,7 +882,7 @@ function handOver(viewer, loading, programs) {
       shaders = [];
     },
   };
-  answering(gl, answers, () => within(viewers.get(viewer), () => viewer.prepareFor(loading)));
+  answering(gl, answers, () => within(viewers.get(viewer), make));
 }
 
 /** Throws away programs that nobody took. */
@@ -1065,7 +1074,7 @@ async function readAll(viewer, source, begin, options = {}) {
     // #if webgl
     if (!isWebgl || !programs || !isSameCard()) return;
     try {
-      if (!stop.aborted) handOver(viewer, loading, programs);
+      if (!stop.aborted) handOver(viewer, programs, () => viewer.prepareFor(loading));
     } finally {
       dropPrograms(viewer, programs);
     }
@@ -1206,6 +1215,96 @@ Viewer.prototype.setReflections = async function (source, { brightness = 1, turn
   within(known, () => this.setSurroundings(brightness, turn, width, new Uint8Array(data.buffer)));
 };
 
+// #if shaders
+
+/** The pixels of pictures, one after the other, as large as the largest. */
+async function pixelsOf(pictures) {
+  const all = await Promise.all(pictures.map(async (picture) => {
+    // Its numbers stay as they are. A canvas would lose the colors where nothing shows.
+    if (picture.data) return picture;
+    const isFile = typeof picture === "string" || picture instanceof URL || picture instanceof Blob;
+    const image = isFile ? new Blob([await read(picture)]) : picture;
+    return createImageBitmap(image, { colorSpaceConversion: "none" }).catch(badFile);
+  }));
+  const [width, height] = ["width", "height"].map((side) => Math.max(1, ...all.map((one) => one[side])));
+  const pixels = new Uint8Array(width * height * 4 * all.length);
+  for (const [i, one] of all.entries()) {
+    let { data } = one;
+    if (!data || one.width !== width || one.height !== height) {
+      const context = new OffscreenCanvas(width, height).getContext("2d", { willReadFrequently: true });
+      const image = data ? await createImageBitmap(new ImageData(new Uint8ClampedArray(data), one.width, one.height)) : one;
+      context.drawImage(image, 0, 0, width, height);
+      image.close();
+      ({ data } = context.getImageData(0, 0, width, height));
+    }
+    pixels.set(data, width * height * 4 * i);
+  }
+  return [width, height, pixels];
+}
+
+async function compileShader(viewer, shader, { pictures = [], numbers = false }) {
+  const [width, height, pixels] = await pixelsOf(pictures);
+  // It was freed meanwhile.
+  if (!shader.__wbg_ptr || viewers.get(viewer).isFreed) return;
+  await within(viewers.get(viewer), () => viewer.compile(shader, width, height, numbers, pixels));
+}
+
+Viewer.prototype.createShader = async function (code, options = {}) {
+  const known = viewers.get(this);
+  const shader = new Shader(code, options);
+  for (;;) {
+    await known.recovering;
+    if (known.isFreed) throw new DOMException("the viewer was freed meanwhile", "AbortError");
+    if (known.gaveUp) throw failure("gpu-lost", GAVE_UP);
+    const { resets } = known;
+    const mistake = await compileShader(this, shader, options).then(() => undefined, (error) => error);
+    if (known.isFreed) continue;
+    if (this.lost) recover(this);
+    else if (resets === known.resets) {
+      if (mistake) {
+        shader.free();
+        throw mistake.code ? mistake : failure("bad-shader", mistake.message, mistake);
+      }
+      known.shaders.set(shader, options);
+      const { free } = shader;
+      shader.free = shader[Symbol.dispose ?? "free"] = () => {
+        known.shaders.delete(shader);
+        free.call(shader);
+      };
+      return shader;
+    }
+  }
+};
+
+Viewer.prototype.prepareShader = async function (shader, avatar, which) {
+  const known = viewers.get(this);
+  const { resets } = known;
+  const make = (rehearse) => this.prepareMaterials(shader, avatar, which, rehearse);
+  const programs = await makeAtOnce(this, () => make(true));
+  const isGone = () => known.isFreed || this.lost || resets !== known.resets || !shader.__wbg_ptr || !avatar.__wbg_ptr;
+  // #if webgl
+  if (isWebgl) {
+    if (programs?.length && !isGone()) handOver(this, programs, () => make(false));
+    if (!known.isFreed) dropPrograms(this, programs);
+    return;
+  }
+  // #endif
+  // #if webgpu
+  if (isGone()) return;
+  within(known, () => make(false));
+  // The shader has them now, and nothing else can use them.
+  const { ready, asked } = pipelines.get(deviceOf(this)) ?? {};
+  for (const all of ready ? [ready, asked] : []) {
+    for (const name of [...all.keys()]) if (name.includes(" of own.wgsl ")) all.delete(name);
+  }
+  // #endif
+};
+
+Avatar.prototype.setShader = function (shader, which) {
+  return shader ? this.wear(shader, which) : this.undress(which);
+};
+// #endif
+
 Viewer.prototype.remove = function (shown) {
   viewers.get(this).sources.delete(shown.key);
   // #if lipsync
@@ -1288,6 +1387,15 @@ function recover(viewer) {
       for (let i = 0; i < 100 && urgent.size && !urgent.has(viewer); i++) {
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
+      // #if shaders
+      for (const [shader, options] of known.shaders) {
+        if (known.isFreed) return;
+        if (viewer.lost) break;
+        await compileShader(viewer, shader, options).catch((error) => {
+          console.warn("oxivrm: a shader cannot be made again, so materials look as usual:", error);
+        });
+      }
+      // #endif
       const files = [...known.sources];
       for (const [key, { source, begin }] of files) {
         if (known.isFreed) return;

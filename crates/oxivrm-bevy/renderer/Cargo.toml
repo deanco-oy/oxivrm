@@ -26,6 +26,8 @@ astc = []
 crowds = []
 # Leaves out the parts of textures that no mesh shows.
 pack = []
+# Shaders of your own for materials.
+shaders = []
 
 # Image formats besides PNG.
 jpeg = ["image/jpeg"]

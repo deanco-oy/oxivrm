@@ -144,6 +144,29 @@ const tests = [
     near(mixed, usual, 2);
     assert.ok(changed < 2000 && same < 20, `${changed} points changed, then ${same}`);
   }],
+  ["draws materials with shaders of the page, whose shadows follow", async () => {
+    const before = look();
+    const code = `
+      fn keep(spot: Spot) -> bool { return spot.place.y > settings.above; }
+      fn paint(here: Here) -> vec4f { return vec4f(settings.tint, 1.0); }`;
+    const shader = await avatars.viewer.createShader(code, { settings: { tint: "#20c040", above: -1 } });
+    await avatars.viewer.prepareShader(shader, avatar);
+    avatar.setShader(shader);
+    const all = look("shader");
+    // Nothing of it is left but its shadow, if that does not follow. A WebGPURenderer draws shadow maps once per frame
+    // of the page.
+    shader.set({ above: 9 });
+    await new Promise(requestAnimationFrame);
+    const none = look();
+    avatar.setShader();
+    await new Promise(requestAnimationFrame);
+    shader.free();
+    const again = look();
+    return { chest: colorAt(all, 0, 1.1, 0.1), changed: changes(all, before), left: changes(none, empty), same: changes(again, before) };
+  }, ({ chest, changed, left, same }) => {
+    near(chest, [32, 192, 64], 3);
+    assert.ok(changed > 2000 && left < 20 && same < 20);
+  }],
   ["has smaller colors with webMixing until a picture needs more", () => {
     avatars.viewer.setStyle({ webMixing: true });
     const bytes = () => avatars.viewer.gpuBytes;

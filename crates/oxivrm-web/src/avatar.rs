@@ -8,7 +8,7 @@ use oxivrm::{
 use wasm_bindgen::prelude::*;
 
 use crate::{
-    Motion, error,
+    Gpu, Motion, error,
     values::{number, object},
 };
 
@@ -39,6 +39,15 @@ pub(crate) struct Character {
     pub recorder: Option<oxivrm::Recorder>,
     #[cfg(feature = "lines")]
     pub shows_physics: bool,
+    /// Those of the page, by material. Empty if there never was one.
+    #[cfg(feature = "shaders")]
+    pub shaders: Vec<Option<crate::shaders::SharedShader>>,
+    /// The materials whose shader changed since the last picture.
+    #[cfg(feature = "shaders")]
+    pub undressed: Vec<usize>,
+    /// Where `model` is.
+    #[cfg(feature = "shaders")]
+    pub device: oxivrm_wgpu::wgpu::Device,
 }
 
 impl Character {
@@ -71,7 +80,7 @@ pub(crate) struct Extras {
 pub struct Avatar(pub(crate) Rc<RefCell<Character>>);
 
 impl Avatar {
-    pub(crate) fn new(key: u32, mut vrm: Vrm, model: oxivrm_wgpu::Avatar, extras: Extras) -> Self {
+    pub(crate) fn new(key: u32, mut vrm: Vrm, model: oxivrm_wgpu::Avatar, extras: Extras, gpu: &Gpu) -> Self {
         let height = model.bounds(&vrm).map_or(0.0, |(_, high)| high.y);
         #[cfg(feature = "nodes")]
         let posed = crate::nodes::Posed::new(&vrm);
@@ -89,7 +98,7 @@ impl Avatar {
         vrm.settle_springs();
         let peak = model.bounds(&vrm).map_or(height, |(_, high)| high.y.min(height));
         let warnings = vrm.warnings.iter().chain(&model.warnings).cloned().collect();
-        let _ = &extras;
+        let _ = (&extras, gpu);
         Self(Rc::new(RefCell::new(Character {
             key,
             vrm,
@@ -110,6 +119,12 @@ impl Avatar {
             recorder: None,
             #[cfg(feature = "lines")]
             shows_physics: false,
+            #[cfg(feature = "shaders")]
+            shaders: Vec::new(),
+            #[cfg(feature = "shaders")]
+            undressed: Vec::new(),
+            #[cfg(feature = "shaders")]
+            device: gpu.device.clone(),
         })))
     }
 }

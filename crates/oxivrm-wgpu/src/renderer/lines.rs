@@ -64,7 +64,7 @@ impl Lines {
                     entry_point: Some("line_fragment"),
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
-                        format: renderer.color,
+                        format: renderer.makes.color,
                         blend,
                         write_mask: wgpu::ColorWrites::ALL,
                     })],

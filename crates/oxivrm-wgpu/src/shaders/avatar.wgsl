@@ -26,7 +26,7 @@ struct Frame {
   far_shadow: vec4f, // enabled, texel in uv, texel in meters, -
   room_view_proj: mat4x4f, // of the shadow map that covers the whole room
   room_shadow: vec4f, // as for far_shadow
-  origin: vec4f, // top left corner of the picture in its texture, in pixels, -, -
+  origin: vec4f, // top left corner of the picture in its texture, and in the whole picture, in pixels
   surroundings: vec4f, // brightness or 0 for none, cos and sin of their turn, -
 };
 struct Lamps {
@@ -174,13 +174,18 @@ fn body_of(packed: u32) -> vec2f {
   return select(vec2f(f32(packed >> 24u) / 255.0), both, has(NECK_APART));
 }
 
-fn surface_of(v: Vertex) -> VertexOut {
+fn surface_of(at_rest: Vertex) -> VertexOut {
+  let v = bent(at_rest);
   return VertexOut(on_screen(v.position), v.position, unpack_normal(v.normal), v.uv, body_of(v.smooth_normal));
 }
 
-fn shadow_of(v: Vertex) -> VertexOut { return VertexOut(on_map(v.position), v.position, vec3f(0.0), v.uv, vec2f(0.0)); }
+fn shadow_of(at_rest: Vertex) -> VertexOut {
+  let v = bent(at_rest);
+  return VertexOut(on_map(v.position), v.position, vec3f(0.0), v.uv, vec2f(0.0));
+}
 
-fn outline_of(in: Vertex) -> VertexOut {
+fn outline_of(at_rest: Vertex) -> VertexOut {
+  let in = bent(at_rest);
   let extras = frame.style.x > 0.5;
   let normal = unpack_normal(in.normal);
   let direction = select(normal, unpack_smooth_normal(in.smooth_normal), extras);
@@ -226,12 +231,6 @@ fn vertex(in: VertexIn) -> Vertex {
 @vertex fn shadow_depth(@location(0) position: vec3f) -> @builtin(position) vec4f { return on_map(position); }
 // }
 
-// Only cut-out parts need a fragment shader for depth.
-@fragment fn cutout(in: VertexOut) {
-  let alpha = textureSample(color_t, color_s, at(animate(in.uv), T_COLOR)).a * material.color.a;
-  if (alpha < material.surface.z) { discard; }
-}
-
 fn lit_at(uv: vec2f, depth: f32) -> f32 {
   return textureSampleCompareLevel(shadow_map, shadow_sampler, uv, depth);
 }
@@ -245,13 +244,6 @@ fn coverage(alpha: f32, width: f32) -> f32 {
 
 // For drawing only depth in a pass that has colors.
 @fragment fn nothing() {}
-
-// Leaves only what hides everything behind it, without the soft edge.
-@fragment fn cutout_core(in: VertexOut) {
-  var alpha = material.color.a;
-  if (textured(T_COLOR)) { alpha *= textureSample(color_t, color_s, at(animate(in.uv), T_COLOR)).a; }
-  if (coverage(alpha, fwidth(alpha)) < 1.0) { discard; }
-}
 
 // Lookups are written out instead of looped over, so that a GPU can start them all at once.
 fn four(uv: vec2f, depth: f32, x: vec4f, y: vec4f) -> f32 {
@@ -661,14 +653,4 @@ fn layer(c: vec3f, alpha: f32) -> vec4f {
     return vec4f(select(1.055 * pow(light, vec3f(1.0 / 2.4)) - 0.055, light * 12.92, light <= vec3f(0.0031308)) * alpha, alpha);
   }
   return vec4f(c * alpha, alpha);
-}
-
-@fragment fn surface_fragment(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec4f {
-  let c = shade(in, front, false);
-  return layer(c.rgb, c.a);
-}
-
-@fragment fn outline_fragment(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec4f {
-  let c = shade(in, front, true);
-  return layer(c.rgb, c.a);
 }

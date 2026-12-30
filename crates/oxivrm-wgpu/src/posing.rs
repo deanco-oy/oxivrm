@@ -37,8 +37,16 @@ const WEBGL_MORPHS: &str =
     concat!(include_str!("shaders/pose_webgl.wgsl"), "\n", include_str!("shaders/morphs.wgsl"));
 
 /// Draws avatars.
-pub(crate) const AVATAR: &str =
-    concat!(include_str!("shaders/avatar.wgsl"), include_str!("shaders/film.wgsl"));
+pub(crate) const AVATAR: &str = concat!(
+    include_str!("shaders/avatar.wgsl"),
+    include_str!("shaders/film.wgsl"),
+    include_str!("shaders/usual.wgsl")
+);
+
+/// The same without what shaders of an app do in another way.
+#[cfg(feature = "shaders")]
+pub(crate) const AVATAR_BASE: &str =
+    AVATAR.split_at(AVATAR.len() - include_str!("shaders/usual.wgsl").len()).0;
 
 /// What takes the place of the marked parts of avatar.wgsl on WebGL.
 pub(crate) const WEBGL_AVATAR: &str =
@@ -57,15 +65,20 @@ pub(crate) fn shader(
     source: &'static str,
     other: &str,
 ) -> wgpu::ShaderModule {
-    let source = if needs_textures(device) { without_marked(source) + other } else { source.into() };
+    let source = for_device(device, source, other);
     device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
         source: wgpu::ShaderSource::Wgsl(Cow::Owned(source)),
     })
 }
 
+/// `source`, or what stands for it without storage buffers.
+pub(crate) fn for_device(device: &wgpu::Device, source: &str, other: &str) -> String {
+    if needs_textures(device) { without_marked(source) + other } else { source.into() }
+}
+
 /// Goes by lines, because Git may write files with `\r\n` on Windows.
-fn without_marked(source: &str) -> String {
+pub(crate) fn without_marked(source: &str) -> String {
     let mut kept = String::with_capacity(source.len());
     let (mut marks, mut is_marked) = (0, false);
     for line in source.lines() {

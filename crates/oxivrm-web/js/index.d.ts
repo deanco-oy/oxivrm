@@ -4,6 +4,10 @@ import { Avatar, Motion, Viewer } from "./oxivrm_core.js";
 import { Prop } from "./oxivrm_core.js";
 export { Prop };
 // #endif
+// #if shaders
+import { Shader } from "./oxivrm_core.js";
+export { Shader };
+// #endif
 // #if lipsync
 import { Speech } from "./oxivrm_core.js";
 export { Speech };
@@ -26,12 +30,15 @@ export type Source = Content | Promise<Content>;
  * - "not-found": a file cannot be loaded from its address, also one of this library.
  * - "bad-file": it is not an avatar, animation, picture or sound that can be read.
  * - "out-of-memory": the graphics card or the page has no room for it.
+ // #if shaders
+ * - "bad-shader": the code of a shader has mistakes. The message says where.
+ // #endif
  * - "gpu-lost": the graphics card was taken away too often, so the viewer gave up.
  *
  * Other errors come from wrong calls and have none. What was stopped with a `signal`, or by freeing
  * the viewer, fails with an "AbortError" as usual.
  */
-export type ErrorCode = "no-gpu" | "not-found" | "bad-file" | "out-of-memory" | "gpu-lost";
+export type ErrorCode = "no-gpu" | "not-found" | "bad-file" | "out-of-memory" | "gpu-lost" | "bad-shader";
 
 /** The errors of `createViewer`, `load` and other functions that load something. */
 export interface CodedError extends Error {
@@ -453,7 +460,43 @@ export interface Picked {
 }
 // #endif
 
+// #if shaders
+
+/** A number, two to four of them, or a color like "#8090ff", which is three. */
+export type ShaderValue = number | string | [number, number] | Point | [number, number, number, number];
+
+export interface ShaderOptions {
+  /** What the code reads as `settings.name`: an `f32`, `vec2f`, `vec3f` or `vec4f`. `Shader.set` changes it. */
+  settings?: Record<string, ShaderValue>;
+  /**
+   * What the code reads with `picture(number, uv)`, by its place in this list. All become as large as the
+   * largest. After a graphics reset they are read again, so do not close bitmaps.
+   */
+  pictures?: (string | URL | ImageBitmapSource)[];
+  /** Whether the pictures hold numbers, such as directions or noise, which must not be turned into light. */
+  numbers?: boolean;
+  /**
+   * Whether the opacity that `paint` returns counts on solid materials too. These then mix with what is
+   * behind them, and cast no shadow.
+   */
+  seeThrough?: boolean;
+  /** How far `bend` moves the surface at most, in meters. 0 by default. */
+  reach?: number;
+}
+// #endif
+
 declare module "./oxivrm_core.js" {
+  // #if shaders
+  interface Shader {
+    /**
+     * Changes settings. Each keeps its kind: a number stays a number. Avatars that share the shader share them, so
+     * make another one for other values.
+     */
+    set(settings: Record<string, ShaderValue>): void;
+    /** Gives its memory back. Take it off all avatars before, with `setShader()`. */
+    free(): void;
+  }
+  // #endif
   interface Viewer {
     /** Loads a VRM avatar and shows it. The page keeps moving meanwhile. */
     load(source: Source, options?: AvatarOptions): Promise<Avatar>;
@@ -504,6 +547,24 @@ declare module "./oxivrm_core.js" {
     // #endif
     /** Changes parts of how avatars are drawn. `setPlain` starts over. */
     setStyle(style: Style): void;
+    // #if shaders
+    /**
+     * Makes a shader for `Avatar.setShader` from WGSL. It works in all browsers, also in those with WebGL only.
+     * The code has a function that returns the color of a pixel, in linear light, and its opacity:
+     *
+     * ```wgsl
+     * fn paint(here: Here) -> vec4f { return usual() + vec4f(settings.tint * here.uv.y, 0.0); }
+     * ```
+     *
+     * What else it can do and use is in SHADERS.md. Fails with the code "bad-shader" if it has mistakes.
+     */
+    createShader(code: string, options?: ShaderOptions): Promise<Shader>;
+    /**
+     * Compiles in the background what `avatar.setShader(shader, which)` needs. Without it, the first picture
+     * with the shader does that, which can hold the page up for a moment.
+     */
+    prepareShader(shader: Shader, avatar: Avatar, which?: string | number): Promise<void>;
+    // #endif
     /**
      * Gives metal and leather something to reflect: "studio" has soft lights, and a panorama that
      * is twice as wide as high shows all directions. Nothing switches it off. `turn` is in
@@ -620,6 +681,14 @@ declare module "./oxivrm_core.js" {
      * bone, `nodeRotation` is `worldRotation` multiplied by it.
      */
     nodeRestRotation(node: string | number): Float32Array | undefined;
+    // #endif
+    // #if shaders
+    /**
+     * Draws a material with a shader of your own, or as usual again without one. `which` is the name of the
+     * material or its place in `materialNames`. Without `which` it means all of them. Returns false if there is no
+     * such material. The avatar still moves, casts shadows and has outlines.
+     */
+    setShader(shader?: Shader | null, which?: string | number): boolean;
     // #endif
     // #if materials
     /**

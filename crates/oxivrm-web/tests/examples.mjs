@@ -116,6 +116,15 @@ await example("animation", async (page) => {
   await page.waitForTimeout(500);
 });
 
+await example("shaders", async (page) => {
+  for (const look of ["dissolve", "gold", "comic", "usual", "hologram"]) {
+    await page.click(`[data-look=${look}]`);
+    await page.waitForFunction(() => /License/.test(document.querySelector("#message").textContent), null, { timeout: 60_000 });
+    await page.waitForTimeout(1500);
+    if (pictures) await page.screenshot({ path: join(pictures, `shaders-${look}.png`) });
+  }
+});
+
 await example("three", async (page) => {
   await page.waitForTimeout(1500);
   assert.match(await message(page), /License/);

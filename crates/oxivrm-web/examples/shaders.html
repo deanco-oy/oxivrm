@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Shaders of your own</title>
+<link rel="stylesheet" href="style.css">
+<canvas></canvas>
+<aside>
+  <p id="looks">
+    <button data-look="usual">Usual</button>
+    <button data-look="hologram">Hologram</button>
+    <button data-look="dissolve">Dissolve</button>
+    <button data-look="gold">Gold</button>
+    <button data-look="comic">Comic</button>
+  </p>
+  <p id="message" role="status">Loading…</p>
+</aside>
+<script type="module">
+  import { createViewer } from "../dist/index.js";
+  import { orbit } from "../dist/camera.js";
+  import { SAMPLE, SAMPLE_CREDIT } from "./sample.js";
+
+  // SHADERS.md explains all that they can use.
+  const LOOKS = {
+    hologram: {
+      seeThrough: true,
+      reach: 0.03,
+      settings: { tint: [0.1, 0.7, 1] },
+      code: `
+        // Now and then, a band of it slips aside.
+        fn bend(point: Point) -> vec3f {
+          let slips = step(0.97, sin(time() * 1.7) * sin(floor(point.place.y * 12.0) + floor(time() * 9.0)));
+          return point.place + vec3f(0.03 * slips, 0.0, 0.0);
+        }
+        fn paint(here: Here) -> vec4f {
+          let light = dot(usual().rgb, vec3f(0.2, 0.7, 0.1));
+          let lines = 0.75 + 0.25 * sin(here.place.y * 500.0 - time() * 12.0);
+          let rim = pow(1.0 - abs(dot(here.normal, here.to_eye)), 2.0);
+          return vec4f(settings.tint * (0.15 + light + 1.5 * rim) * lines, 0.35 + 0.6 * rim);
+        }`,
+    },
+    dissolve: {
+      settings: { gone: 0, tint: [4, 1.2, 0.2] },
+      code: `
+        fn hash(p: vec3f) -> f32 { return fract(sin(dot(p, vec3f(12.99, 78.23, 37.72))) * 43758.55); }
+        fn noise(p: vec3f) -> f32 {
+          let i = floor(p);
+          let f = smoothstep(vec3f(0.0), vec3f(1.0), p - i);
+          let x = vec2f(0.0, 1.0);
+          let low = mix(mix(hash(i), hash(i + x.yxx), f.x), mix(hash(i + x.xyx), hash(i + x.yyx), f.x), f.y);
+          let high = mix(mix(hash(i + x.xxy), hash(i + x.yxy), f.x), mix(hash(i + x.xyy), hash(i + x.yyy), f.x), f.y);
+          return mix(low, high, f.z);
+        }
+        fn left(place: vec3f) -> f32 { return 0.7 * noise(place * 14.0) + 0.3 * noise(place * 45.0) - settings.gone; }
+        fn keep(spot: Spot) -> bool { return left(spot.place) > 0.0; }
+        fn paint(here: Here) -> vec4f {
+          let color = usual();
+          let edge = 1.0 - smoothstep(0.0, 0.05, left(here.place));
+          return vec4f(mix(color.rgb, settings.tint, edge * step(0.01, settings.gone)), color.a);
+        }`,
+      // Settings can change in every frame.
+      change: (shader) => shader.set({ gone: Math.max(0, 0.4 - 0.42 * Math.cos(shader.time)) }),
+    },
+    gold: {
+      settings: { tint: [1, 0.62, 0.2] },
+      code: `
+        fn paint(here: Here) -> vec4f {
+          let to = reflect(-here.to_eye, here.normal);
+          let bands = smoothstep(0.1, 0.5, to.y) * 0.6 + smoothstep(0.55, 0.6, sin(to.y * 9.0 + to.x * 2.0)) * 0.35;
+          let shine = pow(max(dot(to, sun_direction()), 0.0), 30.0) * sun_open() * 2.0;
+          return vec4f(settings.tint * (0.08 + bands + 0.4 * sky(here.normal) + shine), 1.0);
+        }`,
+    },
+    comic: {
+      code: `
+        fn paint(here: Here) -> vec4f {
+          let color = painted(here.uv).rgb;
+          if (here.outline) { return vec4f(0.0, 0.0, 0.0, 1.0); }
+          // Dots of ink that grow where less light arrives.
+          let turned = mat2x2f(0.8, 0.6, -0.6, 0.8) * here.pixel / 7.0;
+          let far = length(fract(turned) - 0.5);
+          let light = max(dot(here.normal, sun_direction()), 0.0) * sun_open();
+          let ink = 1.0 - smoothstep(-0.08, 0.08, far - 0.75 * (0.75 - light));
+          return vec4f(mix(floor(color * 5.0 + 0.5) / 5.0, vec3f(0.02, 0.02, 0.08), 0.75 * ink), 1.0);
+        }`,
+    },
+  };
+
+  const canvas = document.querySelector("canvas");
+  const message = document.querySelector("#message");
+  const say = (error) => {
+    message.textContent = error.message;
+    throw error;
+  };
+
+  const viewer = await createViewer(canvas).catch(say);
+  viewer.setLighting("studio");
+  viewer.setBackground("#262a3a", "#525a78");
+  const view = orbit(viewer);
+  const avatar = await viewer.load(SAMPLE).catch(say);
+  avatar.setAlive(true);
+  view.frame(avatar);
+
+  const shaders = {};
+  let look;
+  async function wear(name) {
+    look = name;
+    const { code, ...options } = LOOKS[name] ?? {};
+    if (code && !shaders[name]) {
+      message.textContent = "Compiling…";
+      // Each shader is made once. This also catches mistakes in the code.
+      const shader = await viewer.createShader(code, options).catch(say);
+      await viewer.prepareShader(shader, avatar);
+      shaders[name] = shader;
+    }
+    // Someone may have chosen another one meanwhile.
+    if (look !== name) return;
+    if (shaders[name]) shaders[name].time = 0;
+    avatar.setShader(shaders[name]);
+    message.textContent = SAMPLE_CREDIT;
+  }
+
+  viewer.run(canvas, () => {
+    avatar.lookAt(...view.eye);
+    if (shaders[look]) LOOKS[look].change?.(shaders[look]);
+  });
+  document.querySelector("#looks").onclick = ({ target }) => target.dataset.look && wear(target.dataset.look);
+  await wear("hologram");
+</script>
+</html>

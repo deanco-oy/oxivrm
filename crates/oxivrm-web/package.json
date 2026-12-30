@@ -64,6 +64,7 @@
   ],
   "files": [
     "dist",
+    "SHADERS.md",
     "THREE.md",
     "!dist/demo.html",
     "!dist/**/*.wasm.d.ts"

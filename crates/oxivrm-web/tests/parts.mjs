@@ -1770,6 +1770,104 @@ await test(
 );
 
 await test(
+  "materials get shaders of the page, which change, show mistakes and outlive a reset",
+  async (webgl) => {
+    const viewer = await oxivrm.createViewer(canvas);
+    viewer.setCamera(0, 0.9, 4, 0, 0.8, 0);
+    viewer.setBackground("#8d92a0");
+    const avatar = await viewer.load("/avatar.vrm");
+    const look = (name, seconds = 0) => {
+      viewer.frame(seconds);
+      const small = new OffscreenCanvas(90, 120).getContext("2d", { willReadFrequently: true });
+      small.drawImage(canvas, 0, 0, 90, 120);
+      if (name) window.pictures = { ...window.pictures, [name]: canvas.toDataURL() };
+      return small.getImageData(0, 0, 90, 120).data;
+    };
+    /** How many points have about this color. */
+    const count = (data, color) => {
+      let found = 0;
+      for (let i = 0; i < data.length; i += 4) found += color.every((c, k) => Math.abs(data[i + k] - c) < 6);
+      return found;
+    };
+    // Without film colors, the picture has the numbers of the shader.
+    viewer.setStyle({ from: "plain" });
+    const before = look();
+    const same = await viewer.createShader("");
+    avatar.setShader(same);
+    const found = { same: changes(before, look()) };
+
+    const red = new OffscreenCanvas(4, 4);
+    red.getContext("2d").fillStyle = "#ff0000";
+    red.getContext("2d").fillRect(0, 0, 4, 4);
+    const blue = new ImageData(new Uint8ClampedArray(Array(4).fill([0, 0, 255, 255]).flat()), 2, 2);
+    const code = `
+      fn paint(here: Here) -> vec4f {
+        let seen = picture(u32(settings.number), here.uv);
+        return vec4f(mix(settings.tint, seen.rgb, settings.share) + vec3f(0.0, time(), 0.0), 1.0);
+      }`;
+    const file = await red.convertToBlob();
+    const options = { settings: { tint: "#ff00ff", number: 0, share: 0 }, pictures: [file, blue] };
+    const shader = await viewer.createShader(code, options);
+    await viewer.prepareShader(shader, avatar);
+    found.all = [avatar.setShader(shader), avatar.setShader(shader, "nothing"), avatar.setShader(shader, 99)];
+    found.tint = count(look("own shader"), [255, 0, 255]);
+    shader.set({ share: 1 });
+    found.red = count(look(), [255, 0, 0]);
+    shader.set({ number: 1 });
+    found.blue = count(look(), [0, 0, 255]);
+    found.later = count(look(undefined, 1), [0, 255, 255]);
+    found.time = shader.time;
+    shader.time = 0;
+
+    const fails = async (work) => {
+      try {
+        await work();
+      } catch (error) {
+        return `${error.code}: ${error.message}`;
+      }
+    };
+    found.mistakes = [
+      await fails(() => viewer.createShader("fn paint(here: Here) -> vec4f {\n  return vec4f(nothing_like_that);\n}")),
+      await fails(() => viewer.createShader("", { settings: { a: "blue" } })),
+      await fails(() => shader.set({ other: 1 })),
+      await fails(() => shader.set({ share: [1, 2] })),
+    ];
+
+    // Everything is made again on the next graphics card.
+    const context = canvas.getContext(webgl ? "webgl2" : "webgpu");
+    const back = new Promise((resolve) => viewer.on("restored", resolve));
+    if (webgl) {
+      const loss = context.getExtension("WEBGL_lose_context");
+      loss.loseContext();
+      setTimeout(() => loss.restoreContext(), 300);
+    } else {
+      context.getConfiguration().device.destroy();
+    }
+    await back;
+    found.again = count(look(), [0, 0, 255]);
+    avatar.setShader();
+    found.back = changes(before, look());
+    shader.free();
+    same.free();
+    avatar.free();
+    viewer.free();
+    return found;
+  },
+  (found) => {
+    assert.deepEqual(found.all, [true, false, false]);
+    for (const name of ["tint", "red", "blue", "later", "again"]) assert.ok(found[name] > 800, name);
+    assert.ok(found.same < 30 && found.back < 30 && found.time === 1);
+    const [code, color, unknown, kind] = found.mistakes;
+    assert.match(code, /^bad-shader: .*line 2, column \d+: .*nothing_like_that/);
+    assert.match(color, /blue is not a color/);
+    assert.match(unknown, /no setting other/);
+    assert.match(kind, /share had another number/);
+  },
+  webgl,
+  /lost|nothing_like_that|ShaderModule|WGSL|object does not belong to this context|too many errors/i,
+);
+
+await test(
   "a page can ask where every part is, and what an app wrote into the file",
   async () => {
     const { createViewer } = await import("/dist/index.js");

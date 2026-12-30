@@ -204,6 +204,7 @@ oxivrm-wgpu = { version = "0.1", default-features = false, features = ["vulkan"]
 | `astc` | oxivrm-wgpu | compressed textures on phones and tablets, which take a quarter of the memory there | 38 KB | 3 KB |
 | `crowds` | oxivrm-wgpu | simpler meshes for distant avatars (`Loader::for_crowds`) | 65 KB | 15 KB |
 | `pack` | oxivrm-wgpu | cutting unused parts out of textures (`Loader::pack_textures`) | 77 KB | 15 KB |
+| `shaders` | oxivrm-wgpu | [shaders of your own](crates/oxivrm-web/SHADERS.md) for materials. Off by default in Rust | 49 KB | 20 KB |
 | `jpeg` | oxivrm-wgpu | JPEG images in avatars | 485 KB | not needed |
 | `webp` | oxivrm-wgpu | WebP images in avatars, which are rare | 235 KB | not needed |
 | `draco`, `meshopt` | oxivrm | meshes packed with Draco or meshopt, which are rare in avatars; off by default | 312 KB, 43 KB | a file of its own |
