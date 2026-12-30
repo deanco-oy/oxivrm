@@ -15,7 +15,7 @@ Stay with three-vrm if you
 
 - need VR that was tried in real headsets. oxivrm shows avatars [in headsets](../crates/oxivrm-web/THREE.md#vr), but so
   far that was only tested with simulated ones,
-- need the smallest download: oxivrm takes 660 KB with Brotli, or 420 KB with only the basics, or
+- need the smallest download: oxivrm takes 570 KB with Brotli, or 430 KB with only the basics, or
 - depend on it in Safari or on phones today. oxivrm was [only tried for a few minutes on one iPhone](../README.md#where-it-was-tried)
   so far, and not on Android.
 

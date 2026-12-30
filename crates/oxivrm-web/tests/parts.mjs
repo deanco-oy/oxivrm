@@ -118,6 +118,32 @@ function tube(name, picture) {
   return Buffer.concat([word(0x46546c67, 2, size, padded.length, 0x4e4f534a), padded, word(bin.length, 0x004e4942), bin]);
 }
 
+/** A BVH recording of one second, in which the left arm goes down. */
+function capture() {
+  const limb = (side, x) => `
+    JOINT ${side}Shoulder { OFFSET ${x * 0.05} 0.2 0 CHANNELS 3 Zrotation Yrotation Xrotation
+      JOINT ${side}Arm { OFFSET ${x * 0.12} 0 0 CHANNELS 3 Zrotation Yrotation Xrotation
+        JOINT ${side}ForeArm { OFFSET ${x * 0.28} 0 0 CHANNELS 3 Zrotation Yrotation Xrotation
+          JOINT ${side}Hand { OFFSET ${x * 0.25} 0 0 CHANNELS 3 Zrotation Yrotation Xrotation
+            End Site { OFFSET ${x * 0.1} 0 0 } } } } }`;
+  const leg = (side, x) => `
+    JOINT ${side}UpLeg { OFFSET ${x * 0.1} -0.05 0 CHANNELS 3 Zrotation Yrotation Xrotation
+      JOINT ${side}Leg { OFFSET 0 -0.42 0 CHANNELS 3 Zrotation Yrotation Xrotation
+        JOINT ${side}Foot { OFFSET 0 -0.42 0 CHANNELS 3 Zrotation Yrotation Xrotation
+          End Site { OFFSET 0 -0.05 0.12 } } } }`;
+  const tree = `HIERARCHY
+    ROOT Hips { OFFSET 0 0.95 0 CHANNELS 6 Xposition Yposition Zposition Zrotation Yrotation Xrotation
+      JOINT Spine { OFFSET 0 0.15 0 CHANNELS 3 Zrotation Yrotation Xrotation${limb("Left", 1)}${limb("Right", -1)}
+        JOINT Neck { OFFSET 0 0.3 0 CHANNELS 3 Zrotation Yrotation Xrotation
+          JOINT Head { OFFSET 0 0.1 0 CHANNELS 3 Zrotation Yrotation Xrotation End Site { OFFSET 0 0.15 0 } } } }
+      ${leg("Left", 1)}${leg("Right", -1)}
+    }`;
+  const joints = tree.match(/JOINT/g).length;
+  const frame = (arm) => ["0 0.95 0 0 0 0", ...Array.from({ length: joints }, (_, i) => (i === 2 ? `${arm} 0 0` : "0 0 0"))].join(" ");
+  // Braces need lines of their own.
+  return `${tree.replace(/[{}]/g, "\n$&\n").replace(/(CHANNELS|JOINT|End Site)/g, "\n$1")}\nMOTION\nFrames: 2\nFrame Time: 1.0\n${frame(0)}\n${frame(-60)}\n`;
+}
+
 const samples = join(here, "../../../avatars");
 const served = {
   "/": ["text/html", '<!doctype html><canvas id="canvas" width="360" height="480" style="width:360px;height:480px">'],
@@ -1089,8 +1115,52 @@ await test(
 );
 
 await test(
+  "what reads other animations comes only when it is needed",
+  async (bvh) => {
+    const loaded = () => performance.getEntriesByType("resource").filter(({ name }) => /oxivrm_(convert|lipsync)/.test(name)).length;
+    (await oxivrm.loadMotion("/dance.vrma")).free();
+    const before = loaded();
+    let refused;
+    try {
+      new oxivrm.Motion(new TextEncoder().encode(bvh));
+    } catch ({ message }) {
+      refused = message;
+    }
+    const [walk, again] = await Promise.all([oxivrm.loadMotion(new Blob([bvh])), oxivrm.loadMotion(new Blob([bvh]))]);
+    const found = { refused, before, after: loaded(), duration: walk.duration, bones: walk.bones.length };
+    found.same = `${walk.toVrma()}` === `${again.toVrma()}`;
+    avatar.play(walk, { fade: 0 });
+    run(30);
+    found.turned = Math.abs(avatar.boneRotation("leftUpperArm")[2]);
+    avatar.stop(0);
+    run(1);
+    for (const motion of [walk, again]) motion.free();
+    return found;
+  },
+  ({ refused, before, after, duration, bones, same, turned }) => {
+    assert.match(refused, /loadMotion\(\)/);
+    // The script and the WebAssembly.
+    assert.deepEqual([before, after, duration, bones, same], [0, 2, 1, 18, true]);
+    assert.ok(turned > 0.1);
+  },
+  capture(),
+);
+
+await test(
   "lip sync with a recording and with what is playing",
   async () => {
+    let refused;
+    try {
+      new oxivrm.Speech(48000);
+    } catch ({ message }) {
+      refused = message;
+    }
+    // A mouth that stops before lip sync is there.
+    const soon = new AudioContext();
+    avatar.listen(new GainNode(soon))();
+    await soon.close();
+    await oxivrm.prepareSpeech();
+    new oxivrm.Speech(48000).free();
     const speech = await oxivrm.loadSpeech("/speech.wav");
     const most = Math.max(...speech.shapeAt(0.65));
 
@@ -1123,9 +1193,9 @@ await test(
     const after = changes(before, look());
     await live.close();
     viewer.setCamera(0, 0.9, 4, 0, 0.8, 0);
-    return { most, along, closed, playing, after };
+    return { refused, most, along, closed, playing, after };
   },
-  (found) => assert.ok(found.most > 0.2 && found.along > 5 && found.closed < 5 && found.playing > 5 && found.after < 5),
+  (found) => assert.ok(/prepareSpeech\(\)/.test(found.refused) && found.most > 0.2 && found.along > 5 && found.closed < 5 && found.playing > 5 && found.after < 5),
 );
 
 await test(

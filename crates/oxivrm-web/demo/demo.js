@@ -244,7 +244,9 @@ const unpack = {
   },
 };
 const graphics = new URLSearchParams(location.search).get("graphics") ?? undefined;
-const starting = createViewer(canvas, { wasm: bytesOf("wasm"), worker: scriptOf("worker"), webgl, unpack, graphics });
+const [convert, lipsync] = [bytesOf("convert-wasm"), bytesOf("lipsync-wasm")];
+const files = { wasm: bytesOf("wasm"), worker: scriptOf("worker"), convert, lipsync, webgl, unpack };
+const starting = createViewer(canvas, { ...files, graphics });
 starting.then(
   (made) => {
     viewer = made;

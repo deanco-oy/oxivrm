@@ -207,15 +207,17 @@ without WebGPU download.
 - **Pages with a content security policy** need `script-src 'wasm-unsafe-eval'`, and `worker-src blob:` if the files
   come from another site.
 - **If a bundler moves the files somewhere else**, say where they are:
-  `createViewer(canvas, { wasm, worker, unpack: { images, meshes }, webgl: { wasm, worker } })`. `unpack` is for
-  `unpack_images_bg.wasm` and `unpack_meshes_bg.wasm`, which pages fetch only for packed avatars.
+  `createViewer(canvas, { wasm, worker, convert, lipsync, unpack: { images, meshes }, webgl: { wasm, worker } })`.
+  `convert` and `lipsync` are for `oxivrm_convert_bg.wasm` and `oxivrm_lipsync_bg.wasm`, which only pages fetch that use
+  other animations than VRMA, or lip sync. `unpack` is for `unpack_images_bg.wasm` and `unpack_meshes_bg.wasm`, which
+  pages fetch only for packed avatars.
 
 ### Only WebGL
 
 A page that draws with WebGL anyway, such as one whose 3D library uses it, can import `oxivrm/webgl`,
 `oxivrm/webgl/three`, `oxivrm/webgl/camera` and `oxivrm/webgl/element` in place of those without `webgl`. They have
 the same functions, except `setLayers`, and never look for WebGPU, so bundlers leave its part out of what you put on
-your server: 4.4 MB instead of 6.6 MB in a test with Vite. Visitors download the same as before. Without a bundler,
+your server: 5.1 MB instead of 7.0 MB in a test with Vite. Visitors download the same as before. Without a bundler,
 the folder `dist/webgl` is all you need. Use one or the other in a page, not both.
 
 ## Build it
@@ -243,15 +245,20 @@ DRIVER=WebKitWebDriver BROWSER=MiniBrowser xvfb-run node tests/parts.mjs --webgl
 
 `dist/demo.html` is a viewer in a single file. Open it with a double click and drop an avatar on it.
 
-The download is 660 KB with Brotli, or 1.2 MB in browsers without WebGPU, which get the folder `webgl` instead. A page
+The download is 570 KB with Brotli, or 1.1 MB in browsers without WebGPU, which get the folder `webgl` instead. A page
 that needs less can leave parts out: `node build.mjs --features=limbs,props` builds only the ones it names, and
-`--features=` none, which makes 420 KB.
+`--features=` none, which makes 430 KB. The parts for `convert` and `lipsync` are files of their own, which browsers
+load only when a page needs them: with the first animation that is not VRMA, and with the first `listen`, `loadSpeech` or
+`prepareSpeech`.
+
+`node build.mjs --compact` makes the files about a tenth smaller. It needs `rustup component add rust-src` and settings
+of the Rust compiler that may still change, and the console then no longer says what went wrong if oxivrm has a bug.
 
 | Feature | Adds | Size |
 | --- | --- | --- |
 | `astc` | compressed textures on phones and tablets, which take a quarter of the memory there | 3 KB |
-| `convert` | FBX, BVH, glTF and VMD animations, besides VRMA | 72 KB |
-| `lipsync` | mouth shapes from sound: `listen` and `loadSpeech` | 33 KB |
+| `convert` | FBX, BVH, glTF and VMD animations, besides VRMA | 170 KB, only when needed |
+| `lipsync` | mouth shapes from sound: `listen` and `loadSpeech` | 45 KB, only when needed |
 | `props` | rooms, furniture and things to hold or wear | 31 KB |
 | `limbs` | planted feet, reaching hands, and the breathing in `setAlive`, which only blinks without it | 15 KB |
 | `touch` | `pick`, which finds what is under the mouse | 10 KB |

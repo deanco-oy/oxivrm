@@ -16,24 +16,14 @@ pub struct Motion(pub(crate) Arc<Animation>);
 
 #[wasm_bindgen]
 impl Motion {
-    /// Reads a VRMA file. With the `convert` feature also FBX, BVH, glTF
-    /// and VMD files. Takes the first animation in the file.
+    /// Reads a VRMA file, and takes the first animation in it. `loadMotion` reads other formats too.
     #[wasm_bindgen(constructor)]
     pub fn new(bytes: &[u8]) -> Result<Self, JsError> {
-        match Animation::from_slice(bytes) {
-            Ok(animation) => Ok(Self(Arc::new(animation))),
-            #[cfg(feature = "convert")]
-            Err(_) => {
-                let motions = oxivrm_convert::convert(bytes).map_err(|e| match e {
-                    oxivrm_convert::Error::UnknownFormat => error("not a VRMA, FBX, BVH, glTF or VMD file"),
-                    e => error(e),
-                })?;
-                let first = motions.first().ok_or_else(|| error("the file has no animation"))?;
-                Ok(Self(Arc::new(first.animation().map_err(error)?)))
-            }
-            #[cfg(not(feature = "convert"))]
-            Err(e) => Err(error(e)),
-        }
+        let read = Animation::from_slice(bytes).map_err(|reason| {
+            let other = if cfg!(feature = "convert") { ", and loadMotion() reads other formats" } else { "" };
+            error(format!("{reason}. new Motion() reads only VRMA{other}"))
+        });
+        Ok(Self(Arc::new(read?)))
     }
 
     /// The name in its file.

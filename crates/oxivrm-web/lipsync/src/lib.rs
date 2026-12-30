@@ -1,10 +1,19 @@
+//! Finds mouth shapes in sound on web pages. `loadSpeech` and `listen` in `../js/index.js` use it.
+#![cfg(target_arch = "wasm32")]
+
 use oxivrm_lipsync::LipSync;
 use wasm_bindgen::prelude::*;
+
+/// Shows Rust's own message in the console if there is a bug, instead of "unreachable".
+#[wasm_bindgen(start)]
+fn start() {
+    std::panic::set_hook(Box::new(|info| web_sys::console::error_1(&info.to_string().into())));
+}
 
 /// Finds the mouth shapes in the sound of a voice, in any language. Shapes are weights for
 /// aa, ih, ou, ee and oh, as `Avatar.speak` takes them.
 #[wasm_bindgen]
-pub struct Speech(pub(crate) LipSync);
+pub struct Speech(LipSync);
 
 #[wasm_bindgen]
 impl Speech {

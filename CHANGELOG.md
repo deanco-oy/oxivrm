@@ -5,6 +5,15 @@ remove things, and a new third number (0.1.0 to 0.1.1) does not.
 
 ## Not released yet
 
+**To change in web pages when you update:**
+
+- `new Speech(...)` needs `await prepareSpeech()` before the first one. `loadSpeech` and `avatar.listen` work as before.
+- `new Motion(bytes)` reads only VRMA. For FBX, BVH, glTF and VMD use `loadMotion`, which works as before.
+- If you serve copies of single files from `dist`, add `oxivrm_convert` and `oxivrm_lipsync` (`.js` and `_bg.wasm`). If
+  you tell `createViewer` where `wasm` and `worker` are, say it for `convert` and `lipsync` too, if you use them.
+
+New:
+
 - **oxivrm-web**: shaders of your own for the materials of avatars, with `viewer.createShader` and `avatar.setShader`.
   You write a function in WGSL that returns the color, and maybe others that leave out pixels or move the surface.
   Poses, shadows and outlines go on as usual. It works with WebGPU and WebGL 2, and in three.js scenes. See
@@ -24,6 +33,9 @@ remove things, and a new third number (0.1.0 to 0.1.1) does not.
 - **oxivrm**: the features `draco` and `meshopt` read meshes packed that way, and `oxivrm::unpack` makes a plain file
   of a packed one. **oxivrm-wgpu**: the feature `ktx2` reads KTX2 images. All three are off by default, and
   **oxivrm-bevy** has them too.
+- **oxivrm-web**: a smaller download. What reads FBX, BVH, glTF and VMD animations, and what finds mouth shapes in sound,
+  are files of their own now, which pages load only when they use them. `prepareSpeech` loads lip sync in advance, and
+  `node build.mjs --compact` builds even smaller files.
 - **oxivrm-wgpu**: `Renderer::choose_apart_view` keeps the textures of `render_apart` apart for several views.
 
 ## 0.1.1, 29 December 2026

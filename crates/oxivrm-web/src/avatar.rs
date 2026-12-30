@@ -705,11 +705,9 @@ impl Avatar {
 #[cfg(feature = "lipsync")]
 #[wasm_bindgen]
 impl Avatar {
-    /// Moves the mouth to a recording that `Speech` has heard. Call it every frame, with how
-    /// far the player is in seconds.
-    #[wasm_bindgen(js_name = speakAlong)]
-    pub fn speak_along(&self, speech: &crate::Speech, seconds: f32) {
-        let mouth = &mut self.0.borrow_mut().vrm.expressions.mouth;
-        mouth.speak(speech.0.track().shape_at(seconds + mouth.ahead));
+    /// How many seconds ahead of the sound a shape has to come, because the mouth takes time to move.
+    #[wasm_bindgen(getter, js_name = mouthAhead, skip_typescript)]
+    pub fn mouth_ahead(&self) -> f32 {
+        self.0.borrow().vrm.expressions.mouth.ahead
     }
 }

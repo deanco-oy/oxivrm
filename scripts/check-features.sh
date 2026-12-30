@@ -18,7 +18,7 @@ check -p oxivrm-wgpu --features ktx2 --all-targets
 check --workspace --all-targets
 if rustup target list --installed | grep -q wasm32-unknown-unknown; then
   check -p oxivrm-web --target wasm32-unknown-unknown --no-default-features --features webgpu
-  for feature in layers limbs lines lipsync materials nodes props record shaders share swing touch unpack; do
+  for feature in convert layers limbs lines lipsync materials nodes props record shaders share swing touch unpack; do
     check -p oxivrm-web --target wasm32-unknown-unknown --no-default-features --features "webgpu,$feature"
   done
   check -p oxivrm-web --target wasm32-unknown-unknown --no-default-features --features webgl

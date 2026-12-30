@@ -13,7 +13,13 @@ export let { Prop } = webgpu;
 export let { Shader } = webgpu;
 // #endif
 // #if lipsync
-export let { Speech } = webgpu;
+/** `prepareSpeech` puts the real one here. */
+class NotReady {
+  constructor() {
+    throw new Error("await prepareSpeech() before new Speech, or use loadSpeech");
+  }
+}
+export let Speech = NotReady;
 // #endif
 
 /** An error with one of the codes in index.d.ts, so that a page can react to it. */
@@ -142,6 +148,28 @@ async function works() {
 // #endif
 // #endif
 
+/** Where the page says that files are which only some pages need, by name. */
+const places = {};
+
+/** Does it only once, but again if it failed. */
+function once(work) {
+  let done;
+  return () => (done ??= work().catch((error) => ((done = undefined), Promise.reject(error))));
+}
+
+/** Starts one of those files. `wasm` is where it is, and `script` belongs to it. */
+async function startPart(wasm, script) {
+  const [module, part] = await Promise.all([compile(wasm), script]);
+  part.initSync({ module });
+  return part;
+}
+// #if convert
+
+const converter = once(() =>
+  startPart(places.convert ?? new URL("./oxivrm_convert_bg.wasm", import.meta.url), import("./oxivrm_convert.js")),
+);
+// #endif
+
 /** Compiles the core that fits the browser. All of a page uses the same. */
 function choose(options) {
   if (options.worker) workerUrl = options.worker;
@@ -199,9 +227,6 @@ async function useWebgl() {
   // #endif
   // #if shaders
   ({ Shader } = other);
-  // #endif
-  // #if lipsync
-  ({ Speech } = other);
   // #endif
   ({ prepare, readBitmap } = images);
 }
@@ -576,13 +601,11 @@ function watchAll(classes) {
   // #if shaders
   freeOnce(classes.Shader);
   // #endif
-  // #if lipsync
-  freeOnce(classes.Speech);
-  // #endif
 }
 watchAll(webgpu);
 
 export async function createViewer(canvas, options = {}) {
+  for (const name of ["convert", "lipsync"]) if (options[name]) places[name] = options[name];
   const { images = "gpu", quality = "medium", maxPixelRatio = 2 } = options;
   if (!["low", "medium", "high"].includes(quality)) throw new Error(`${quality} is not a quality`);
   // #if share
@@ -721,7 +744,16 @@ export async function loadMotion(source) {
   // #if unpack
   bytes = await unpacked(bytes);
   // #endif
+  // #if convert
+  try {
+    return new Motion(bytes);
+  } catch {
+    const { toVrma } = await converter();
+    return reading(() => new Motion(toVrma(bytes)));
+  }
+  // #else
   return reading(() => new Motion(bytes));
+  // #endif
 }
 
 /** Lets the page react and draw. Unlike timers, this is not slowed down in hidden tabs. */
@@ -1545,6 +1577,17 @@ Avatar.prototype.addExpression = function (name, morphs) {
 };
 // #if lipsync
 
+const mouthShapes = once(() =>
+  startPart(places.lipsync ?? new URL("./oxivrm_lipsync_bg.wasm", import.meta.url), import("./oxivrm_lipsync.js")),
+);
+
+export async function prepareSpeech() {
+  const part = await mouthShapes();
+  if (Speech !== NotReady) return;
+  freeOnce(part.Speech);
+  ({ Speech } = part);
+}
+
 /** The avatars that speak what an audio node plays. */
 const listeners = new Map();
 
@@ -1553,18 +1596,22 @@ Avatar.prototype.listen = function (node) {
   const { context } = node;
   const analyser = new AnalyserNode(context, { fftSize: 16384 });
   const newest = new Float32Array(analyser.fftSize);
-  const speech = new Speech(context.sampleRate);
+  let speech;
   const now = () => Math.round(context.currentTime * context.sampleRate);
-  const begun = now();
+  let begun = now();
   let heard = begun;
   node.connect(analyser);
   const stop = () => {
     if (listeners.get(this)?.stop !== stop) return;
     listeners.delete(this);
     node.disconnect(analyser);
-    speech.free();
+    speech?.free();
   };
   const hear = () => {
+    if (!speech) {
+      begun = heard = now();
+      return;
+    }
     const count = Math.min(now() - heard, newest.length);
     if (count <= 0) return;
     heard = now();
@@ -1576,12 +1623,21 @@ Avatar.prototype.listen = function (node) {
     if (shape.some((weight) => weight > 0)) this.speak(...shape);
   };
   listeners.set(this, { hear, stop });
+  prepareSpeech().then(
+    () => {
+      if (listeners.get(this)?.stop === stop) speech = new Speech(context.sampleRate);
+    },
+    (error) => console.warn("oxivrm: the mouth cannot follow the sound:", error),
+  );
   return stop;
 };
 
+Avatar.prototype.speakAlong = function (speech, seconds) {
+  this.speak(...speech.shapeAt(seconds + this.mouthAhead));
+};
+
 export async function loadSpeech(source) {
-  const bytes = await read(source);
-  await start({});
+  const [bytes] = await Promise.all([read(source), prepareSpeech()]);
   // Lip sync works with 16,000 samples a second, and the browser converts them well.
   const context = new OfflineAudioContext(1, 1, 16000);
   const sound = await context.decodeAudioData(bytes.slice().buffer).catch(badFile);

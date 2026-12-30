@@ -17,8 +17,6 @@ mod prop;
 mod shaders;
 #[cfg(feature = "share")]
 mod share;
-#[cfg(feature = "lipsync")]
-mod speech;
 #[cfg(feature = "swing")]
 mod swing;
 mod values;
@@ -31,8 +29,6 @@ pub use motion::Motion;
 pub use prop::Prop;
 #[cfg(feature = "shaders")]
 pub use shaders::Shader;
-#[cfg(feature = "lipsync")]
-pub use speech::Speech;
 pub use viewer::{Gpu, Viewer};
 
 use wasm_bindgen::prelude::*;

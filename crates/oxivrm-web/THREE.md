@@ -47,7 +47,7 @@ there. **No picture goes through the page**, and only the part of the picture th
 scene shows that part, pixel by pixel at the depth of the avatars. So things in front hide them, they hide things behind
 them, and glass, fog, tone mapping and effects after the scene treat them like other objects.
 
-A page downloads only what its renderer needs: 660 KB with a `WebGPURenderer`, and 1.2 MB with a `WebGLRenderer` or
+A page downloads only what its renderer needs: 570 KB with a `WebGPURenderer`, and 1.1 MB with a `WebGLRenderer` or
 where there is no WebGPU. If yours only has a `WebGLRenderer`, import `oxivrm/webgl/three` instead: then the files for
 WebGPU, and `three/webgpu`, don't end up on your server either.
 

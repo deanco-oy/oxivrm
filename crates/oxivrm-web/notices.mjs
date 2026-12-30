@@ -59,7 +59,7 @@ export function notices(root, features, crates) {
   const files = own.filter(isBuilt).map((name) => join(root, "crates", name, "THIRD-PARTY-NOTICES.md")).filter((f) => existsSync(f));
   const parts = files.map((file) => readFileSync(file, "utf8").trim());
   const intro =
-    "# Libraries in this build\n\nThe .wasm files contain the libraries below, and `oxivrm_core.js` and the files named `unpack_` were written by wasm-bindgen.";
+    "# Libraries in this build\n\nThe .wasm files contain the libraries below, and wasm-bindgen wrote the .js files next to them.";
   parts.push(intro);
   for (const [text, names] of byText) parts.push(`## ${names.join(", ")}\n\n\`\`\`text\n${text}\n\`\`\``);
   const mine = readFileSync(join(root, "LICENSE-MIT"), "utf8").trim();

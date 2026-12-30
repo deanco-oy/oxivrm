@@ -1428,12 +1428,28 @@ version = "0.1.1"
 dependencies = [
  "js-sys",
  "oxivrm",
- "oxivrm-convert",
- "oxivrm-lipsync",
  "oxivrm-wgpu",
  "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
+name = "oxivrm-web-convert"
+version = "0.1.1"
+dependencies = [
+ "oxivrm-convert",
+ "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
+name = "oxivrm-web-lipsync"
+version = "0.1.1"
+dependencies = [
+ "oxivrm-lipsync",
+ "wasm-bindgen",
  "web-sys",
 ]
 

@@ -9,7 +9,7 @@ import { Shader } from "./oxivrm_core.js";
 export { Shader };
 // #endif
 // #if lipsync
-import { Speech } from "./oxivrm_core.js";
+import { Speech } from "./oxivrm_lipsync.js";
 export { Speech };
 // #endif
 
@@ -52,6 +52,14 @@ export interface Options {
   wasm?: string | URL | ArrayBuffer | Uint8Array;
   /** Where `worker.js` is. By default next to this file. */
   worker?: string | URL;
+  // #if convert
+  /** Where `oxivrm_convert_bg.wasm` is, or its content, which only pages load that read other animations than VRMA. */
+  convert?: string | URL | ArrayBuffer | Uint8Array;
+  // #endif
+  // #if lipsync
+  /** Where `oxivrm_lipsync_bg.wasm` is, or its content, which only pages load that use lip sync. */
+  lipsync?: string | URL | ArrayBuffer | Uint8Array;
+  // #endif
   // #if unpack
   /**
    * Where `unpack_images_bg.wasm` and `unpack_meshes_bg.wasm` are, or their content. By default next to this
@@ -175,12 +183,22 @@ export function createViewer(canvas: HTMLCanvasElement, options?: Options): Prom
 export function createViewer(canvas: undefined, options: Options & { share: Share }): Promise<Viewer>;
 // #endif
 
+// #if convert
 /** Reads an animation: VRMA, FBX, BVH, glTF or VMD. */
+// #else
+/** Reads an animation in a VRMA file. */
+// #endif
 export function loadMotion(source: Source): Promise<Motion>;
 // #if lipsync
 
 /** Finds the mouth shapes in a recording, in any format that the browser plays. */
 export function loadSpeech(source: Source): Promise<Speech>;
+
+/**
+ * Loads what finds mouth shapes, about 40 KB, before it is needed. `loadSpeech` and `Avatar.listen` do it by themselves.
+ * Call it for a `listen` that begins at once, and before `new Speech`.
+ */
+export function prepareSpeech(): Promise<void>;
 // #endif
 
 export interface LoadOptions {
@@ -742,6 +760,8 @@ declare module "./oxivrm_core.js" {
      * `MediaElementAudioSourceNode` or a microphone. Returns a function that stops it.
      */
     listen(node: AudioNode): () => void;
+    /** Moves the mouth to a recording that `Speech` has heard. Call it every frame, with how far the player is in seconds. */
+    speakAlong(speech: Speech, seconds: number): void;
     // #endif
   }
 }

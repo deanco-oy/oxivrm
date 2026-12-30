@@ -1,7 +1,9 @@
 // Builds dist/: the package, and demo.html, which holds everything in one file.
 // Needs Rust with the target wasm32-unknown-unknown, wasm-bindgen-cli in the version of
 // Cargo.lock, and `npm install`. `--features=props,limbs` builds only those features of Cargo.toml,
-// and `--features=` none of them.
+// and `--features=` none of them. `--compact` makes the .wasm files smaller by building Rust's standard
+// library for size too. That needs `rustup component add rust-src` and settings of the compiler that may
+// still change, and bugs in Rust then say "unreachable" in the console instead of what went wrong.
 import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -28,6 +30,9 @@ const byDefault = [.../^default = \[([^\]]*)\]/m.exec(manifest)[1].matchAll(/"(\
 const everything = [...byDefault.filter((name) => name !== "webgpu"), "webgl"];
 const included = chosen ? chosen.split("=")[1].split(",").filter(Boolean) : everything;
 const parts = included.filter((name) => name !== "webgl");
+const compact = ["-Zbuild-std=std,panic_abort", "-Zbuild-std-features=optimize_for_size", "-Zpanic-immediate-abort"];
+compact.push("--config", 'profile.web.panic="immediate-abort"');
+const isCompact = process.argv.includes("--compact");
 const only = (names) => ["--no-default-features", `--features=${names.join(",")}`];
 const allowed = ["bulk-memory", "multivalue", "mutable-globals", "nontrapping-float-to-int"];
 allowed.push("reference-types", "sign-ext", "simd");
@@ -47,9 +52,10 @@ const compile = (folder, features, crate = "oxivrm-web", name = "oxivrm_core") =
   // Every browser with WebGPU has these instructions, and those of the last years without it.
   // Folders can have spaces, so these flags are not in RUSTFLAGS, which Cargo splits there.
   const flags = ["-Ctarget-feature=+simd128", ...hidden].join("\x1f");
-  run("cargo", [...cargo, ...only(features)], { CARGO_ENCODED_RUSTFLAGS: flags });
+  const env = { CARGO_ENCODED_RUSTFLAGS: flags, ...(isCompact && { RUSTC_BOOTSTRAP: "1" }) };
+  run("cargo", [...cargo, ...(features ? only(features) : []), ...(isCompact ? compact : [])], env);
   mkdirSync(folder, { recursive: true });
-  const built = join(target, `wasm32-unknown-unknown/web/${crate.replace("-", "_")}.wasm`);
+  const built = join(target, `wasm32-unknown-unknown/web/${crate.replaceAll("-", "_")}.wasm`);
   run("wasm-bindgen", ["--target", "web", "--out-dir", folder, "--out-name", name, built]);
   const wasm = join(folder, `${name}_bg.wasm`);
   run(process.execPath, [optimizer, "-Os", ...allowed.map((f) => `--enable-${f}`), ...strip, wasm, "-o", wasm]);
@@ -70,6 +76,13 @@ for (const name of unpackers) {
     if (folders[1]) copyFileSync(join(dist, name + end), join(folders[1], name + end));
   }
 }
+/** What pages load only when they need it. */
+const extras = ["convert", "lipsync"].filter((name) => included.includes(name));
+for (const name of extras) {
+  compile(dist, undefined, `oxivrm-web-${name}`, `oxivrm_${name}`);
+  const files = [".js", ".d.ts", "_bg.wasm"].map((end) => `oxivrm_${name}${end}`);
+  if (folders[1]) for (const file of files) copyFileSync(join(dist, file), join(folders[1], file));
+}
 
 // Pages load three.js and what follows only if they import it.
 const scripts = ["index.js", ...(included.includes("share") ? ["three.js"] : []), "camera.js", "element.js"];
@@ -89,7 +102,8 @@ const nodes = scripts.includes("three.js") ? ["three-nodes.js"] : [];
 if (nodes.length) copyFileSync(join(here, "js/three-nodes.js"), join(dist, "three-nodes.js"));
 const rooms = scripts.includes("three.js") ? ["three-room.js"] : [];
 for (const folder of rooms.length ? folders : []) copyFileSync(join(here, "js/three-room.js"), join(folder, "three-room.js"));
-const legal = notices(root, only([...included, "webgpu"]), unpackers.length ? ["oxivrm-web", "oxivrm-unpack"] : ["oxivrm-web"]);
+const separate = [...extras.map((name) => `oxivrm-web-${name}`), ...(unpackers.length ? ["oxivrm-unpack"] : [])];
+const legal = notices(root, only([...included, "webgpu"]), ["oxivrm-web", ...separate]);
 writeFileSync(join(dist, "THIRD-PARTY-NOTICES.md"), legal);
 for (const file of ["LICENSE-APACHE", "LICENSE-MIT"]) copyFileSync(join(root, file), join(dist, file));
 
@@ -113,6 +127,8 @@ const inserted = {
   WORKER: content(dist, "worker.js", "utf8"),
   UNPACK_IMAGES: content(unpackers.length && dist, "unpack_images_bg.wasm", "base64"),
   UNPACK_MESHES: content(unpackers.length && dist, "unpack_meshes_bg.wasm", "base64"),
+  CONVERT_WASM: content(extras.includes("convert") && dist, "oxivrm_convert_bg.wasm", "base64"),
+  LIPSYNC_WASM: content(extras.includes("lipsync") && dist, "oxivrm_lipsync_bg.wasm", "base64"),
   WEBGL_WASM: content(folders[1], "oxivrm_core_bg.wasm", "base64"),
   WEBGL_WORKER: content(folders[1], "worker.js", "utf8"),
   NOTICES: legal.replaceAll("</script", "<\\/script"),
@@ -123,14 +139,15 @@ writeFileSync(join(dist, "demo.html"), page.replace(/<!--([A-Z_]+)-->/g, (_, nam
 
 // The comments are in the .d.ts files too.
 const written = [...scripts, ...rooms, "oxivrm_core.js", "image.js", ...(unpackers.length ? ["unpack.js"] : [])];
-written.push(...unpackers.map((name) => `${name}.js`));
+written.push(...extras.map((name) => `oxivrm_${name}.js`), ...unpackers.map((name) => `${name}.js`));
 const all = [...written, ...nodes, ...(folders[1] ? written.map((file) => `webgl/${file}`) : [])];
 for (const file of all) {
   const { code } = transformSync(readFileSync(join(dist, file), "utf8"), { minify: true, format: "esm" });
   writeFileSync(join(dist, file), code);
 }
 
-const others = ["oxivrm_core_bg.wasm", "worker.js", ...unpackers.map((name) => `${name}_bg.wasm`)];
+const others = ["oxivrm_core_bg.wasm", "worker.js", ...extras.map((name) => `oxivrm_${name}_bg.wasm`)];
+others.push(...unpackers.map((name) => `${name}_bg.wasm`));
 for (const file of [...all, ...others, ...(folders[1] ? others.map((file) => `webgl/${file}`) : [])]) {
   const bytes = readFileSync(join(dist, file));
   const kb = (size) => `${(size / 1000).toFixed(0)} KB`;
