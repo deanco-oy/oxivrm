@@ -285,8 +285,12 @@ build stops if a library has a license that is not known to fit.
   was tried by asking for it and by leaving WebGPU out. Without a graphics card, on Linux: in Chrome 159 and Firefox
   162 with WebGPU and WebGL 2, and in WebKitGTK 2.52 with WebGL 2, as it has no WebGPU. That one shares its engine with
   Safari, but it is not Safari.
-- **Not tested:** Safari itself, macOS, iPhones, Android phones and tablets, and AMD, Intel and all other graphics
-  cards. For phones the library follows what the makers of the browsers write, but nobody has looked at one yet.
+- **Tried for a few minutes** on one iPhone, in Safari 27 and in the web view of an app, with WebGPU and an avatar of 11
+  MB: no errors, and 53 to 60 pictures a second at low and medium quality, after a slower start of 29 to 50 in the first
+  seconds.
+- **Not tested:** on iPhones, WebGL 2, the adapter for three.js, large avatars, battery use, and coming back to a page
+  after a longer time in the background. Nothing on macOS, Android phones and tablets, and with AMD, Intel and all other
+  graphics cards.
 - It needs at least Chrome or Edge 94, Firefox 105 or Safari 16.4, also on iOS: older ones lack the fast calculations in
   WebAssembly (SIMD) or `OffscreenCanvas`. According to their makers, these draw with WebGPU: Chrome and Edge 113 on
   Windows and macOS, Chrome 121 on most phones with Android 12, Safari 26, and Firefox 141 on Windows and 147 on macOS.
