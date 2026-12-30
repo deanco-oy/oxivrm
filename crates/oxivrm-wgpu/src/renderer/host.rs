@@ -344,6 +344,7 @@ impl Renderer {
         frame.key_direction.w = 0.0;
         frame.surroundings = self.reflected();
         frame.surroundings.x *= picture.reflections;
+        frame.sky.w = self.toon_light() * picture.reflections;
         if !picture.perspective {
             // Without one, a pixel is as large everywhere.
             frame.screen.z = picture.view_proj.row(1).truncate().length();

@@ -27,7 +27,7 @@ struct Frame {
   room_view_proj: mat4x4f,
   room_shadow: vec4f,
   origin: vec4f,
-  surroundings: vec4f, // brightness or 0 for none, cos and sin of their turn, -
+  surroundings: vec4f, // brightness or 0 for none, cos and sin of their turn, how much they light
 };
 struct Lamps {
   views: array<mat4x4f, 24>, // of each shadow map
@@ -300,6 +300,20 @@ fn reflected(s: Surface, n: vec3f, v: vec3f, l: vec3f) -> vec3f {
   return (s.diffuse + min(specular, 16.0) * fresnel) * nl;
 }
 
+// From the world to the directions in the texture of what is around.
+fn turned_back(d: vec3f) -> vec3f {
+  let turn = frame.surroundings.yz;
+  return vec3f(turn.x * d.x - turn.y * d.z, d.y, turn.y * d.x + turn.x * d.z);
+}
+
+// What the surroundings light a dull surface with. Their roughest reflection gathers light from almost the same
+// directions.
+fn around(n: vec3f) -> vec3f {
+  let strength = frame.surroundings.x * frame.surroundings.w;
+  if (strength == 0.0) { return vec3f(0.0); }
+  return strength * textureSampleLevel(surroundings, surroundings_s, turned_back(n), 5.0).rgb;
+}
+
 // How a surface reflects what is around it. The same as in avatar.wgsl. The numbers were fitted to the
 // formula of the light above, summed up over all directions: rows go with powers of roughness, columns with
 // powers of the slant.
@@ -314,9 +328,7 @@ fn mirrored(f0: vec3f, rough: f32, n: vec3f, v: vec3f) -> vec3f {
     0.998, 4.504, -18.476, 14.243, -4.11, -5.725, 65.57, -66.094,
     6.088, -8.17, -68.306, 89.706, -2.997, 9.852, 20.578, -37.741));
   let d = reflect(-v, n);
-  let turn = frame.surroundings.yz;
-  let seen = vec3f(turn.x * d.x - turn.y * d.z, d.y, turn.y * d.x + turn.x * d.z);
-  let light = textureSampleLevel(surroundings, surroundings_s, seen, rough * 5.0).rgb;
+  let light = textureSampleLevel(surroundings, surroundings_s, turned_back(d), rough * 5.0).rgb;
   let once = f0 * saturate(own) + saturate(white);
   // The rest bounces inside a rough surface before it leaves, and takes on more of its color.
   let again = 1.0 + f0 * (1.0 / clamp(own + white, 0.2, 1.0) - 1.0);
@@ -377,7 +389,8 @@ fn shade(in: VertexOut, front: bool) -> vec4f {
     surface.diffuse = base.rgb * (1.0 - metallic);
     color = reflected(surface, n, v, l) * shadow * frame.key_color.rgb;
     if (frame.surroundings.x > 0.0) {
-      color += ambient * surface.diffuse + mirrored(surface.f0, surface.rough, n, v) * occlusion;
+      color += (ambient + around(n) * occlusion) * surface.diffuse;
+      color += mirrored(surface.f0, surface.rough, n, v) * occlusion;
     } else {
       color += ambient * (surface.diffuse + surface.f0 * (1.0 - 0.5 * surface.rough));
     }

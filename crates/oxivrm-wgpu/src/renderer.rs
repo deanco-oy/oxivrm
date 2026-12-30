@@ -1094,9 +1094,14 @@ impl Renderer {
         self.surroundings = surroundings;
     }
 
+    /// How much they light cel-shaded parts.
+    fn toon_light(&self) -> f32 {
+        self.surroundings.as_ref().map_or(0.0, |s| s.brightness * s.toon)
+    }
+
     /// For the shader.
     fn reflected(&self) -> Vec4 {
-        let numbers = |s: &Surroundings| Vec4::new(s.brightness, s.turn.cos(), s.turn.sin(), 0.0);
+        let numbers = |s: &Surroundings| Vec4::new(s.brightness, s.turn.cos(), s.turn.sin(), s.diffuse);
         self.surroundings.as_ref().map_or(Vec4::ZERO, numbers)
     }
 
@@ -1414,6 +1419,7 @@ impl Renderer {
         };
         frame.origin.z = part.origin.0 as f32;
         frame.origin.w = part.origin.1 as f32;
+        frame.sky.w = self.toon_light();
         if let (true, Some(exposure)) = (is_small, self.apart_film) {
             frame.key_direction.w = 1.0 + exposure.max(1e-4);
         }

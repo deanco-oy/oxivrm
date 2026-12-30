@@ -15,7 +15,7 @@ struct Frame {
   screen: vec4f, // width, height, cot(fov / 2) or 2 / height, near or the depth of the picture
   key_direction: vec4f, // and whether see-through parts mix as in web viewers
   key_color: vec4f,
-  sky: vec4f,
+  sky: vec4f, // and how much the surroundings light cel-shaded parts
   ground: vec4f,
   rim: vec4f, // rgb, width in meters
   shadow: vec4f, // enabled, texel in uv, texel in meters, light count
@@ -27,7 +27,7 @@ struct Frame {
   room_view_proj: mat4x4f, // of the shadow map that covers the whole room
   room_shadow: vec4f, // as for far_shadow
   origin: vec4f, // top left corner of the picture in its texture, and in the whole picture, in pixels
-  surroundings: vec4f, // brightness or 0 for none, cos and sin of their turn, -
+  surroundings: vec4f, // brightness or 0 for none, cos and sin of their turn, how much they light
 };
 struct Lamps {
   views: array<mat4x4f, 24>, // of each shadow map
@@ -488,8 +488,21 @@ fn pbr(color: vec3f, uv: vec4f, world: vec3f, smooth_n: vec3f, n: vec3f, v: vec3
     let lit = ray.strength * lamp_open(light, world, smooth_n, false, skip);
     out += reflected(surface, n, v, ray.direction) * light.color.rgb * lit;
   }
-  if (frame.surroundings.x > 0.0) { return out + ambient * diffuse + mirrored(f0, rough, n, v); }
+  if (frame.surroundings.x > 0.0) { return out + (ambient + around(n, frame.surroundings.x * frame.surroundings.w)) * diffuse + mirrored(f0, rough, n, v); }
   return out + ambient * (diffuse + f0 * (1.0 - 0.5 * rough));
+}
+
+// From the world to the directions in the texture of what is around.
+fn turned_back(d: vec3f) -> vec3f {
+  let turn = frame.surroundings.yz;
+  return vec3f(turn.x * d.x - turn.y * d.z, d.y, turn.y * d.x + turn.x * d.z);
+}
+
+// What the surroundings light a dull surface with. Their roughest reflection gathers light from almost the same
+// directions.
+fn around(n: vec3f, strength: f32) -> vec3f {
+  if (strength == 0.0) { return vec3f(0.0); }
+  return strength * textureSampleLevel(surroundings, surroundings_s, turned_back(n), 5.0).rgb;
 }
 
 // How a surface reflects what is around it. The numbers were fitted to the same formula as the
@@ -506,9 +519,7 @@ fn mirrored(f0: vec3f, rough: f32, n: vec3f, v: vec3f) -> vec3f {
     0.998, 4.504, -18.476, 14.243, -4.11, -5.725, 65.57, -66.094,
     6.088, -8.17, -68.306, 89.706, -2.997, 9.852, 20.578, -37.741));
   let d = reflect(-v, n);
-  let turn = frame.surroundings.yz;
-  let seen = vec3f(turn.x * d.x - turn.y * d.z, d.y, turn.y * d.x + turn.x * d.z);
-  let light = textureSampleLevel(surroundings, surroundings_s, seen, rough * 5.0).rgb;
+  let light = textureSampleLevel(surroundings, surroundings_s, turned_back(d), rough * 5.0).rgb;
   let once = f0 * saturate(own) + saturate(white);
   // The rest bounces inside a rough surface before it leaves, and takes on more of its color.
   let again = 1.0 + f0 * (1.0 / clamp(own + white, 0.2, 1.0) - 1.0);
@@ -589,7 +600,12 @@ fn shade(in: VertexOut, front: bool, outline: bool) -> vec4f {
 
   if (extras) { lit = min(lit, open); } else { lit *= open; }
   let key = frame.key_color.rgb;
-  let ambient = mix(ambient_here, ambient_even, material.matcap.w);
+  var ambient = mix(ambient_here, ambient_even, material.matcap.w);
+  if (frame.sky.w > 0.0) {
+    let up = vec3f(0.0, 1.0, 0.0);
+    let even = 0.5 * (around(up, frame.sky.w) + around(-up, frame.sky.w));
+    ambient += mix(around(n, frame.sky.w), even, material.matcap.w);
+  }
   var color = key * mix(shade_color, base.rgb, lit) + ambient * base.rgb;
   var around = key + ambient;
   for (var i = 0u; i < u32(frame.shadow.w); i++) {

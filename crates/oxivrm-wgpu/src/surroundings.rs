@@ -20,8 +20,8 @@ const HEIGHT: usize = 256;
 const SAMPLES: usize = 64;
 
 /// What shiny surfaces reflect, such as metal and polished leather. It is for materials without
-/// MToon and for props, and makes no difference to cel-shaded parts, which have painted
-/// reflections of their own.
+/// MToon and for props. Cel-shaded parts have painted reflections of their own, and only get light from
+/// it if you ask for that.
 ///
 /// Give it to [`Renderer::set_surroundings`](crate::Renderer::set_surroundings). It takes half a
 /// megabyte of GPU memory. Clones share it.
@@ -31,6 +31,12 @@ pub struct Surroundings {
     pub brightness: f32,
     /// Turns them around the vertical axis, in radians.
     pub turn: f32,
+    /// How much of their light falls on surfaces that don't shine, for materials without MToon and for
+    /// props. 0 by default: then only [`Lighting`](crate::Lighting) lights them. With 1, a white wall in a
+    /// room that is white all around looks white.
+    pub diffuse: f32,
+    /// The same for the cel-shaded parts of avatars. 0 by default.
+    pub toon: f32,
     pub(crate) view: wgpu::TextureView,
     _memory: Arc<Memory>,
 }
@@ -140,7 +146,14 @@ impl Surroundings {
             );
         }
         let memory = Arc::new(Keeper::new(device, queue).keep([Owned::Texture(&texture)]));
-        Self { brightness: 1.0, turn: 0.0, view: cube_view(&texture), _memory: memory }
+        Self {
+            brightness: 1.0,
+            turn: 0.0,
+            diffuse: 0.0,
+            toon: 0.0,
+            view: cube_view(&texture),
+            _memory: memory,
+        }
     }
 }
 
