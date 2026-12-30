@@ -197,7 +197,7 @@ impl Renderer {
         }
         // Free the old ones first.
         self.lamps = None;
-        self.targets = None;
+        self.forget_targets();
         let (all, views) = maps(device, side, count as u32);
         let layer = |view| {
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {

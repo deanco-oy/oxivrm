@@ -200,6 +200,8 @@ struct Targets {
     post_groups: Vec<wgpu::BindGroup>,
     finish_group: wgpu::BindGroup,
     bytes: u64,
+    /// The `targets_age` they were made in.
+    age: u32,
     _memory: Memory,
 }
 
@@ -285,6 +287,12 @@ pub struct Renderer {
     no_lamps: TextureView,
     lamp_buffer: wgpu::Buffer,
     targets: Option<Targets>,
+    /// Those of the other views, after [`Renderer::choose_apart_view`]. Empty where the chosen one belongs.
+    other_targets: Vec<Option<Targets>>,
+    /// Which view `targets` belongs to.
+    apart_view: usize,
+    /// Counts how often everything that targets refer to was replaced.
+    targets_age: u32,
     /// Whether [`Renderer::render_apart`] is what draws.
     is_apart: bool,
     /// Whether [`Renderer::render_apart`] may leave it to its caller to copy the depth.
@@ -863,6 +871,9 @@ impl Renderer {
             frame_layout,
             post_layout,
             targets: None,
+            other_targets: Vec::new(),
+            apart_view: 0,
+            targets_age: 0,
             is_apart: false,
             leaves_depth: false,
             left_depth: false,
@@ -965,7 +976,7 @@ impl Renderer {
     pub fn set_picture(&mut self, picture: Option<TextureView>) {
         self.picture = picture;
         // They refer to the old picture.
-        self.targets = None;
+        self.forget_targets();
     }
 
     /// Sets what shiny surfaces reflect. Without it they show the light from above and below. To
@@ -974,7 +985,7 @@ impl Renderer {
         let view = |s: &Option<Surroundings>| s.as_ref().map(|s| s.view.clone());
         if view(&surroundings) != view(&self.surroundings) {
             // They refer to the old ones.
-            self.targets = None;
+            self.forget_targets();
             self.new_surroundings = true;
         }
         self.surroundings = surroundings;
@@ -1030,7 +1041,16 @@ impl Renderer {
         let shadow = self.quality.shadow_size() as u64;
         let maps = 1 + self.room.is_some() as u64 + self.far_map.is_some() as u64;
         let lamps = self.lamps.as_ref().map_or(0, |l| l.gpu_bytes());
-        maps * shadow * shadow * 2 + lamps + self.targets.as_ref().map_or(0, |t| t.bytes)
+        maps * shadow * shadow * 2
+            + lamps
+            + self.targets.iter().chain(self.other_targets.iter().flatten()).map(|t| t.bytes).sum::<u64>()
+    }
+
+    /// For when something that they refer to is replaced. Those of other views may still be shown, so they go when
+    /// their turn comes.
+    fn forget_targets(&mut self) {
+        self.targets = None;
+        self.targets_age = self.targets_age.wrapping_add(1);
     }
 
     fn make_targets(
@@ -1099,6 +1119,7 @@ impl Renderer {
             scene_depth,
             glow,
             bytes: pixels * (per_color + if has.0 { 4 } else { 0 }) + own + glow_bytes,
+            age: self.targets_age,
             _memory: memory,
         }
     }
@@ -1162,7 +1183,7 @@ impl Renderer {
                 self.quality.shadow_size(),
             ));
             // They refer to its shadow map.
-            self.targets = None;
+            self.forget_targets();
         }
         let bounds: Vec<Bounds> = avatars.iter().map(|a| a.bounds).collect();
         let light = shadows.then_some(lighting.direction);
@@ -1195,7 +1216,7 @@ impl Renderer {
             let map = texture(device, (size, size), SHADOW, 1, usage);
             self.memory.add([Owned::from(&map)]);
             self.far_map = Some(map);
-            self.targets = None;
+            self.forget_targets();
             rebind = true;
         }
         let lamps = match style.lamp_shadows && fine {

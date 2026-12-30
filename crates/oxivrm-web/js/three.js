@@ -264,6 +264,11 @@ function webglPicture() {
     castShadow(casts) {
       mesh.castShadow = casts;
     },
+    /** For the next eye, while three.js already draws. */
+    change(values) {
+      for (const [name, value] of Object.entries(values)) this.set(name, value);
+      material.uniformsNeedUpdate = true;
+    },
     leaveObjects(leaves) {
       if (leaves === "LEAVE_OBJECTS" in shadow.defines) return;
       shadow.defines = leaves ? { LEAVE_OBJECTS: "" } : {};
@@ -390,8 +395,9 @@ function filmOf(renderer) {
 /** Whether what is drawn now shows colors above 1 like 1, apart from that film curve. */
 function clamps(renderer) {
   const target = renderer.getRenderTarget();
-  // three.js has film curves only on the screen.
-  const isKnown = renderer.toneMapping === THREE.NoToneMapping || (!target && filmOf(renderer) !== undefined);
+  // three.js has film curves only on the screen and in headsets.
+  const isShown = !target || target.isXRRenderTarget === true;
+  const isKnown = renderer.toneMapping === THREE.NoToneMapping || (isShown && filmOf(renderer) !== undefined);
   const isUsual = isKnown && (target?.texture.type ?? THREE.UnsignedByteType) === THREE.UnsignedByteType;
   // A WebGPURenderer mostly draws into something else first.
   return isUsual && !renderer.isWebGPURenderer;
@@ -421,7 +427,9 @@ export class Avatars extends THREE.Group {
     this.clamps = true;
     this.clamp();
     // Only here three.js tells what it draws into, such as the pictures of an EffectComposer.
-    picture.meshes[0].onBeforeRender = () => {
+    picture.meshes[0].onBeforeRender = (_, scene, seenBy) => {
+      const values = this.eyes?.get(seenBy);
+      if (values) picture.change(values);
       this.clamps &&= clamps(renderer);
       // The next picture is right. Until then nothing is better than the film curve twice.
       if (!this.clamps && this.film !== undefined) picture.set("filmed", 2);
@@ -532,6 +540,41 @@ export class Avatars extends THREE.Group {
     return this.around.draw(this.top, caster, new THREE.Vector3(...sun).normalize(), balls, camera);
   }
 
+  /** The cameras of the eyes if a headset shows the picture, where they are now. */
+  eyesOf(camera) {
+    const { renderer } = this;
+    const { xr } = renderer;
+    if (!xr?.enabled || !xr.isPresenting) return undefined;
+    if (renderer.isWebGPURenderer) throw new Error("oxivrm draws for headsets only with a WebGLRenderer");
+    // three.js otherwise moves them while it draws, which is too late. A second time changes nothing.
+    camera.parent?.updateWorldMatrix(true, false);
+    if (xr.cameraAutoUpdate) xr.updateCamera(camera);
+    const { cameras } = xr.getCamera();
+    // A headset may not know yet where it is.
+    return cameras.length ? cameras : undefined;
+  }
+
+  /** How many rows the picture has that three.js draws next. */
+  targetHeight() {
+    const target = this.renderer.getRenderTarget();
+    return target ? target.height : this.renderer.getDrawingBufferSize(size).y;
+  }
+
+  /** What the shape needs to show a picture of the core. `index` counts the eyes. */
+  placeOf(seen, { width, height, projection, near }, camera, middle, index) {
+    const parallel = projection[11] === 0;
+    const [x, y] = [seen.origin[0] / width, seen.origin[1] / height];
+    const [right, down] = [x + seen.size[0] / width, y + seen.size[1] / height];
+    const away = -a.copy(middle).applyMatrix4(camera.matrixWorldInverse).z;
+    return {
+      color: this.wrap(`color ${index}`, seen.color, false),
+      depth: this.wrap(`depth ${index}`, seen.depth, true),
+      corners: new THREE.Vector4(x * 2 - 1, 1 - y * 2, right * 2 - 1, 1 - down * 2),
+      reach: new THREE.Vector2(near, parallel ? 1000 : 0),
+      fallback: parallel ? 1 + (near - away) / 1000 : near / Math.max(away, near),
+    };
+  }
+
   update(seconds, camera, afterAnimations) {
     this.clamp();
     const { picture, renderer } = this;
@@ -551,36 +594,41 @@ export class Avatars extends THREE.Group {
       count++;
     }
     middle.divideScalar(Math.max(count, 1));
+    const eyes = this.eyesOf(camera);
     camera.updateWorldMatrix(true, false);
     const { sun, caster } = this.light(seconds);
 
-    const target = renderer.getRenderTarget();
-    if (target) size.set(target.width, target.height);
-    else renderer.getDrawingBufferSize(size);
-    const projection = camera.projectionMatrix.elements;
-    // The picture is stretched if the camera has another shape than the canvas.
-    const width = Math.max(1, Math.round((size.y * projection[5]) / projection[0]));
-    const height = Math.max(1, size.y);
-    const view = camera.matrixWorldInverse.elements;
-    const near = camera.near;
     const objects = this.objects(caster, sun, balls, camera);
-    const seen = this.viewer.frameApart(seconds, { width, height, view, projection, near, objects }, afterAnimations);
+    const cameras = eyes ?? [camera];
+    const views = cameras.map((seenBy) => {
+      const projection = seenBy.projectionMatrix.elements;
+      const height = Math.max(1, eyes ? seenBy.viewport.w : this.targetHeight());
+      // The picture is stretched if the camera has another shape than the canvas.
+      const width = Math.max(1, Math.round((height * projection[5]) / projection[0]));
+      return { width, height, view: seenBy.matrixWorldInverse.elements, projection, near: seenBy.near, objects };
+    });
+    const seenNow = this.viewer.frameApart(seconds, eyes ? views : views[0], afterAnimations);
+    const all = eyes || !seenNow ? seenNow : [seenNow];
     for (const avatar of this.shown.keys()) {
       for (const [bone, object] of attached.get(avatar)) follow(avatar, bone, object);
     }
-    if (!seen || count === 0) return hide();
+    this.eyes = undefined;
+    if (!all || count === 0) return hide();
 
-    const parallel = projection[11] === 0;
-    const [x, y] = [seen.origin[0] / width, seen.origin[1] / height];
-    const [right, down] = [x + seen.size[0] / width, y + seen.size[1] / height];
-    picture.set("color", this.wrap("color", seen.color, false));
+    // After a headset, the second eye is gone.
+    for (const [name, texture] of this.textures) {
+      if (!(name.split(" ")[1] >= all.length)) continue;
+      texture.dispose();
+      this.textures.delete(name);
+    }
+    const shown = all.map((seen, i) => this.placeOf(seen, views[i], cameras[i], middle, i));
+    // The last one also saw the shadow.
+    const seen = all.at(-1);
+    for (const [name, value] of Object.entries(shown[0])) picture.set(name, value);
+    // three.js draws them one after the other, and tells before each.
+    if (eyes) this.eyes = new Map(cameras.map((seenBy, i) => [seenBy, shown[i]]));
     picture.set("encoded", Number(seen.isEncoded));
     if (!renderer.isWebGPURenderer) picture.set("filmed", Number(seen.hasFilm));
-    picture.set("depth", this.wrap("depth", seen.depth, true));
-    picture.set("corners", new THREE.Vector4(x * 2 - 1, 1 - y * 2, right * 2 - 1, 1 - down * 2));
-    picture.set("reach", new THREE.Vector2(near, parallel ? 1000 : 0));
-    const away = -a.copy(middle).applyMatrix4(camera.matrixWorldInverse).z;
-    picture.set("fallback", parallel ? 1 + (near - away) / 1000 : near / Math.max(away, near));
     const casts = caster !== undefined && seen.shadow !== undefined;
     if (casts) {
       picture.set("map", this.wrap("map", seen.shadow.depth, true));
@@ -594,7 +642,7 @@ export class Avatars extends THREE.Group {
       picture.leaveObjects?.(objects !== undefined);
     }
     picture.castShadow(casts);
-    for (const mesh of picture.meshes) mesh.visible = !seen.isEmpty || casts;
+    for (const mesh of picture.meshes) mesh.visible = !all.every(({ isEmpty }) => isEmpty) || casts;
     // Only for sorting it among other see-through things.
     picture.meshes[0].matrixWorld.makeTranslation(middle);
   }

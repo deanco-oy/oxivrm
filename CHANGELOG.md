@@ -3,6 +3,13 @@
 All crates and the web package have the same version number. Until 1.0, a new second number (0.1 to 0.2) can rename or
 remove things, and a new third number (0.1.0 to 0.1.1) does not.
 
+## Not released yet
+
+- **oxivrm-web**: avatars in VR. With `oxivrm/three` and a `WebGLRenderer`, they show in headsets through the WebXR of
+  three.js, with a picture for each eye. Tried only with a simulated headset. `examples/vr.html` is a complete page. For
+  other libraries, `frameApart` takes several cameras that see the same moment.
+- **oxivrm-wgpu**: `Renderer::choose_apart_view` keeps the textures of `render_apart` apart for several views.
+
 ## 0.1.1, 29 December 2026
 
 The first version on crates.io and npm.

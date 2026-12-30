@@ -77,7 +77,11 @@ pub struct Gpu {
     window: Option<(wgpu::Surface<'static>, wgpu::SurfaceConfiguration)>,
     renderer: Renderer,
     #[cfg(all(feature = "share", feature = "webgl"))]
-    depth_copy: crate::share::DepthCopy,
+    /// One for each view.
+    depth_copies: Vec<crate::share::DepthCopy>,
+    /// The view that is drawn.
+    #[cfg(all(feature = "share", feature = "webgl"))]
+    view: usize,
     loss: Arc<Loss>,
     /// How often there was not enough memory for something.
     shortages: Arc<AtomicU32>,
@@ -94,7 +98,7 @@ impl Drop for Gpu {
         // The device of another library goes on.
         if self.window.is_none() {
             #[cfg(all(feature = "share", feature = "webgl"))]
-            self.depth_copy.clear(&self.device);
+            self.depth_copies.iter_mut().for_each(|copy| copy.clear(&self.device));
             return;
         }
         let device = self.device.clone();
@@ -302,7 +306,9 @@ impl Gpu {
             window,
             renderer,
             #[cfg(all(feature = "share", feature = "webgl"))]
-            depth_copy: Default::default(),
+            depth_copies: Vec::new(),
+            #[cfg(all(feature = "share", feature = "webgl"))]
+            view: 0,
             loss,
             shortages,
             #[cfg(feature = "webgl")]
@@ -323,6 +329,20 @@ fn size_of(canvas: &HtmlCanvasElement, device: &wgpu::Device) -> (u32, u32) {
 }
 
 impl Gpu {
+    /// Which of several views the next picture for another library is.
+    #[cfg(feature = "share")]
+    fn choose_view(&mut self, view: usize, count: usize) {
+        self.renderer.choose_apart_view(view, count);
+        #[cfg(feature = "webgl")]
+        {
+            self.view = view;
+            for copy in self.depth_copies.iter_mut().skip(count) {
+                copy.clear(&self.device);
+            }
+            self.depth_copies.resize_with(count.max(view + 1), Default::default);
+        }
+    }
+
     fn show(&self) {
         if let Some((surface, config)) = &self.window {
             surface.configure(&self.device, config);
@@ -657,10 +677,22 @@ impl Viewer {
 
     /// Like `draw`, into textures for another library. `whole` is the size of its picture.
     /// Returns `undefined` while the graphics card is lost, and otherwise an `Apart` of index.d.ts.
+    /// `view` counts from 0 to `count`, for several cameras that see the same moment.
     #[cfg(feature = "share")]
     #[wasm_bindgen(js_name = drawApart, skip_typescript)]
-    pub fn draw_apart(&mut self, seconds: f32, width: u32, height: u32) -> Result<JsValue, JsValue> {
-        self.advance(seconds);
+    pub fn draw_apart(
+        &mut self,
+        seconds: f32,
+        width: u32,
+        height: u32,
+        view: usize,
+        count: usize,
+    ) -> Result<JsValue, JsValue> {
+        // The other views show the same moment.
+        if view == 0 {
+            self.advance(seconds);
+        }
+        self.gpu.choose_view(view, count);
         self.show(Some((width, height)))
     }
 }
@@ -699,7 +731,9 @@ impl Viewer {
             window,
             renderer,
             #[cfg(all(feature = "share", feature = "webgl"))]
-            depth_copy,
+            depth_copies,
+            #[cfg(all(feature = "share", feature = "webgl"))]
+            view,
             ..
         } = &mut self.gpu;
         #[cfg(feature = "lines")]
@@ -721,7 +755,9 @@ impl Viewer {
             #[cfg_attr(not(feature = "webgl"), allow(unused_mut))]
             let mut apart = renderer.render_apart(device, queue, whole, &self.scene, &models, &props);
             #[cfg(feature = "webgl")]
-            if apart.is_some_and(|apart| !depth_copy.fill(device, &apart)) {
+            if let Some(copy) = depth_copies.get_mut(*view)
+                && apart.is_some_and(|apart| !copy.fill(device, &apart))
+            {
                 renderer.leave_apart_depth(false);
                 apart = renderer.render_apart(device, queue, whole, &self.scene, &models, &props);
             }

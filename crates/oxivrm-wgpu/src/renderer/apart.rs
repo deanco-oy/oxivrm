@@ -14,7 +14,7 @@ const STEP: u32 = 64;
 const MARGIN: f32 = 4.0;
 
 /// The part of a picture that avatars cover, from [`Renderer::render_apart`]. The textures belong
-/// to the renderer. They change with the next picture, and may then be others. In browsers, the old
+/// to the renderer. They change with the next picture of the same view, and may then be others. In browsers, the old
 /// ones then stop working, so take these again after each picture.
 #[derive(Clone, Copy)]
 pub struct Apart<'a> {
@@ -185,6 +185,23 @@ impl Renderer {
     /// do. [`Apart::has_film`] says whether they have it.
     pub fn film_apart_colors(&mut self, exposure: Option<f32>) {
         self.apart_film = exposure;
+    }
+
+    /// Chooses which of several views of the same moment [`Renderer::render_apart`] draws next, such as 0 and then 1
+    /// of 2 for the eyes in a headset. Each view has textures of its own, so an [`Apart`] stays as it is while
+    /// the others are drawn, and avatars and shadow maps are not made anew for each. Without this there is one
+    /// view. Those from `count` on are freed.
+    pub fn choose_apart_view(&mut self, view: usize, count: usize) {
+        self.other_targets.resize_with(count.max(view + 1), || None);
+        if view == self.apart_view {
+            return;
+        }
+        let chosen = self.other_targets[view].take().filter(|t| t.age == self.targets_age);
+        let last = std::mem::replace(&mut self.targets, chosen);
+        if let Some(place) = self.other_targets.get_mut(self.apart_view) {
+            *place = last;
+        }
+        self.apart_view = view;
     }
 
     /// Draws the avatars into textures of their own, for an engine that puts them into its picture

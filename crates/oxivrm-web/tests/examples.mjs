@@ -121,4 +121,12 @@ await example("three", async (page) => {
   assert.match(await message(page), /License/);
 });
 
+// tests/three.mjs draws for a headset. Here none is there, and the page has to work anyway.
+await example("vr", async (page) => {
+  await page.setInputFiles("#file", join(avatars, "sample-b.vrm"));
+  await page.waitForFunction(() => /Constraint/.test(document.querySelector("#message").textContent), null, { timeout: 60_000 });
+  await page.waitForTimeout(500);
+  assert.ok(await page.locator("#VRButton").isVisible());
+});
+
 await browser.close();

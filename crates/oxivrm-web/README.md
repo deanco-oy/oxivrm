@@ -167,8 +167,8 @@ take the graphics card away.
 ### Avatars in the scene of another 3D library
 
 If a page already has a 3D scene, avatars can stand in it, with its camera, light, depth and shadows. They are drawn with the
-graphics connection of the other library, so no picture has to be copied. [THREE.md](THREE.md) has a ready adapter, and says how
-to connect others.
+graphics connection of the other library, so no picture has to be copied. [THREE.md](THREE.md) has a ready adapter, also for
+VR headsets, and says how to connect others.
 
 ### With bundlers, frameworks and other sites
 

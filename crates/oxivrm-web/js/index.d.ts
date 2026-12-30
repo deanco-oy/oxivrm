@@ -527,6 +527,11 @@ declare module "./oxivrm_core.js" {
     // #if share
     /** Like `frame` for viewers with `share`. Returns textures, or nothing without a graphics card. */
     frameApart(seconds: number, view: View, afterAnimations?: (seconds: number) => void): Apart | undefined;
+    /**
+     * The same for several cameras that see one moment, such as the eyes in a headset. Everything moves only
+     * once. Each has textures of its own, in the order of `views`, and keeps them as long as there are as many views.
+     */
+    frameApart(seconds: number, views: View[], afterAnimations?: (seconds: number) => void): Apart[] | undefined;
     // #if touch
     /** Like `pick`, along a ray in the world. */
     pickRay(avatar: Avatar, origin: Point, direction: Point): Picked | undefined;

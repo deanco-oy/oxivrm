@@ -63,6 +63,31 @@ WebGPU, and `three/webgpu`, don't end up on your server either.
 Avatars look like with other viewers for three.js: without a rim light, film colors or shadows of hair on the face.
 `avatars.viewer.setStyle` changes that.
 
+## VR
+
+With a `WebGLRenderer`, avatars also show in headsets, through the WebXR of three.js. The loop above stays as it is:
+
+```js
+import { VRButton } from "three/addons/webxr/VRButton.js";
+
+renderer.xr.enabled = true;
+document.body.append(VRButton.createButton(renderer));    // asks for the headset
+avatar.lookAt(...camera.getWorldPosition(eyes));          // in the loop: into the eyes of the person
+```
+
+In a headset, `update` draws the avatars once for each eye, in the size that the headset asks for. Animations, hair and
+shadows are only worked out once, but colors and depth take graphics memory for both eyes. To move the person through the
+scene, put the camera and the controllers into a group and move that.
+[examples/vr.html](examples/vr.html) is a complete page with walking and patting.
+
+- The page needs `https://`, or `http://localhost`. The browser of a headset only opens the first.
+- With a `WebGPURenderer`, `update` fails while a headset shows the scene.
+- Set `camera.near` to 0.05 or so, or avatars are cut open when people come close.
+- On a headset without a computer, begin with `{ quality: "low" }`, and with `renderer.xr.setFramebufferScaleFactor(0.8)`
+  if it is too slow.
+- Tested with a simulated headset: each eye gets the same picture as a camera at its place. **Not tried in a real one
+  yet**, so there are no numbers for its speed.
+
 ## Limits
 
 - Objects of three.js cast shadows on avatars only with a `WebGLRenderer`, only in the main light, and only after
@@ -79,7 +104,8 @@ Avatars look like with other viewers for three.js: without a rim light, film col
   `ACESFilmicToneMapping`. `avatars.clamped` tells whether it is so. If your page has an `EffectComposer` with
   `HalfFloatType`, which is its default, set `avatars.clamps = false` right after `createAvatars`. Otherwise the first
   picture finds out, and the next one takes longer.
-- `avatars.update` takes one camera. Draw with a second one after another `update(0, other)`. WebXR doesn't work.
+- `avatars.update` takes one camera. Draw with a second one after another `update(0, other)`. The eyes in a headset are
+  the exception, see [VR](#vr).
 - `update` draws in the size of the current render target, or of the canvas without one. Set the target first if it has
   another size.
 - Avatars turn only around their vertical axis, and scale evenly.
@@ -107,6 +133,8 @@ materials and `customDepthMaterial`. These parts are not documented, and may cha
 - `renderer.backend.state.currentDrawbuffers`, kept over `resetState` where there is no WebGPU
 - `renderer.state.buffers.depth`, to switch a reversed depth buffer on again after `resetState`
 - `isDepthTexture` on an `ExternalTexture`
+- for VR: `renderer.xr.updateCamera` before `render`, the `viewport` of the cameras in `renderer.xr.getCamera()`, and
+  `isXRRenderTarget`
 - `renderer.getRenderTarget()` within `onBeforeRender`, to see whether the picture can show more than usual colors
 - for `avatars.receiveShadow`: `renderer.shadowMap.render` within `Scene.onAfterRender`, `isPointLightShadow` against the
   blur of a `VSMShadowMap`, `Camera._reversedDepth`, and the WebGL texture in `renderer.properties`

@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>An avatar in VR</title>
+<link rel="stylesheet" href="style.css">
+<style>
+  aside { top: 16px; bottom: auto; }
+  #VRButton { background: #14161dcc !important; opacity: 1 !important; }
+</style>
+<canvas></canvas>
+<aside>
+  <p id="message" role="status">Loading…</p>
+  <p><label>Another avatar: <input id="file" type="file" accept=".vrm"></label></p>
+  <p>In the headset, the stick walks. Point at the avatar and pull the trigger to pat it.</p>
+</aside>
+<script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"
+    }
+  }
+</script>
+<script type="module">
+  import * as THREE from "three";
+  import { VRButton } from "three/addons/webxr/VRButton.js";
+  import { createAvatars } from "../dist/three.js";
+  import { SAMPLE, SAMPLE_CREDIT } from "./sample.js";
+
+  const canvas = document.querySelector("canvas");
+  const message = document.querySelector("#message");
+
+  // An ordinary scene for VR. One unit is one meter, and the floor is at 0.
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+  renderer.shadowMap.enabled = true;
+  renderer.xr.enabled = true;
+  document.body.append(VRButton.createButton(renderer));
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color("#b9cfe4");
+  const camera = new THREE.PerspectiveCamera(50, 1, 0.05, 50);
+  camera.position.set(0, 1.4, 0);
+  // The headset moves the camera, and this moves the person through the scene.
+  const person = new THREE.Group();
+  person.position.set(0, 0, 1.6);
+  person.add(camera);
+  scene.add(person);
+
+  const sun = new THREE.DirectionalLight("#ffffff", 2.5);
+  sun.position.set(2, 4, 3);
+  sun.castShadow = true;
+  Object.assign(sun.shadow.camera, { left: -2, right: 2, top: 2, bottom: -2 });
+  scene.add(sun, new THREE.HemisphereLight("#dcebff", "#8a7f70", 1.5));
+  const floor = new THREE.Mesh(new THREE.CircleGeometry(4, 64), new THREE.MeshStandardMaterial({ color: "#d8c9ae" }));
+  floor.rotation.x = -Math.PI / 2;
+  floor.receiveShadow = true;
+  scene.add(floor, new THREE.GridHelper(8, 16, "#a89a80", "#c4b69b"));
+
+  let avatars;
+  let avatar;
+  let smiling = 0;
+
+  // A ray from each controller, or from each hand.
+  const ray = new THREE.Raycaster();
+  for (const index of [0, 1]) {
+    const controller = renderer.xr.getController(index);
+    const line = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, -1.5)]);
+    controller.add(new THREE.Line(line, new THREE.LineBasicMaterial({ color: "#3b6fd4" })));
+    controller.addEventListener("select", () => {
+      ray.setFromXRController(controller);
+      if (avatars?.pick(ray)) {
+        avatar.setExpression("happy", 1, 0.2);
+        smiling = 2;
+      }
+    });
+    person.add(controller);
+  }
+
+  /** Moves the person to where they look. */
+  const ahead = new THREE.Vector3();
+  function walk(seconds) {
+    for (const { gamepad } of renderer.xr.getSession()?.inputSources ?? []) {
+      const [, , right = 0, back = 0] = gamepad?.axes ?? [];
+      if (Math.hypot(right, back) < 0.15) continue;
+      camera.getWorldDirection(ahead).setY(0).normalize();
+      person.position.addScaledVector(ahead, -back * 1.5 * seconds);
+      person.position.addScaledVector(ahead.cross(THREE.Object3D.DEFAULT_UP), right * 1.5 * seconds);
+    }
+  }
+
+  async function show(source) {
+    const next = await avatars.load(source, { touch: true });
+    if (avatar) avatars.remove(avatar);
+    avatar = next;
+    avatar.setAlive(true);
+  }
+
+  document.querySelector("#file").addEventListener("change", async ({ target }) => {
+    message.textContent = "Loading…";
+    try {
+      await show(target.files[0]);
+      message.textContent = avatar.name || "Your avatar";
+    } catch (error) {
+      message.textContent = error.message;
+    }
+  });
+
+  const timer = new THREE.Timer();
+  const eyes = new THREE.Vector3();
+  renderer.setAnimationLoop(() => {
+    timer.update();
+    // After a break, nobody should jump.
+    const seconds = Math.min(timer.getDelta(), 0.1);
+    // A headset has a size of its own.
+    const [width, height] = [canvas.clientWidth, canvas.clientHeight];
+    if (!renderer.xr.isPresenting && (canvas.width !== Math.floor(width * devicePixelRatio) || canvas.height !== Math.floor(height * devicePixelRatio))) {
+      renderer.setPixelRatio(devicePixelRatio);
+      renderer.setSize(width, height, false);
+      camera.aspect = width / height;
+      camera.updateProjectionMatrix();
+    }
+    walk(seconds);
+    avatar?.lookAt(...camera.getWorldPosition(eyes));
+    if (smiling > 0 && (smiling -= seconds) <= 0) avatar.releaseExpression("happy", 0.5);
+    // Draws the avatars for both eyes. The same line as without a headset.
+    avatars?.update(seconds, camera);
+    renderer.render(scene, camera);
+  });
+
+  try {
+    avatars = await createAvatars(renderer);
+    scene.add(avatars);
+    await show(SAMPLE);
+    message.textContent = SAMPLE_CREDIT;
+  } catch (error) {
+    message.textContent = error.message;
+    throw error;
+  }
+</script>
+</html>

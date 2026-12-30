@@ -14,8 +14,8 @@ with WebGL 2 where that is missing. An optional part, `oxivrm/three`, puts its a
 Stay with three-vrm if you
 
 - replace the materials or shaders of avatars with your own. Colors and settings can change here too,
-- need WebXR, or shadows of other objects on avatars with a `WebGPURenderer`. With a `WebGLRenderer`,
-  `avatars.receiveShadow = true` switches those on,
+- need WebXR, or shadows of other objects on avatars, with a `WebGPURenderer`. With a `WebGLRenderer`, avatars show in
+  [headsets](../crates/oxivrm-web/THREE.md#vr), and `avatars.receiveShadow = true` switches those shadows on,
 - need the smallest download: oxivrm takes 640 KB with Brotli, or 420 KB with only the basics, or
 - depend on it in Safari or on phones today. oxivrm [has not been tested there yet](../README.md#where-it-was-tried).
 

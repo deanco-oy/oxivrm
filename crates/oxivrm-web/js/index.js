@@ -1278,16 +1278,17 @@ Viewer.prototype.frame = function (seconds, afterAnimations) {
 /** Textures of the core that other libraries can read. */
 const readable = new WeakSet();
 
-Viewer.prototype.frameApart = function (seconds, { width, height, view, projection, near, objects }, afterAnimations) {
+Viewer.prototype.frameApart = function (seconds, seenBy, afterAnimations) {
+  const all = Array.isArray(seenBy) ? seenBy : [seenBy];
   move(this, seconds, afterAnimations);
-  this.setCameraMatrices(view, projection, near);
   const known = viewers.get(this);
   // Only the core for WebGL has it.
-  if (objects && !this.setObjects) throw new Error("objects of others shade avatars only with WebGL");
-  const seen = within(known, () => {
+  if (all.some((one) => one.objects) && !this.setObjects) throw new Error("objects of others shade avatars only with WebGL");
+  const seen = within(known, () => all.map(({ width, height, view, projection, near, objects }, i) => {
+    this.setCameraMatrices(view, projection, near);
     if (known.hadObjects || objects) this.setObjects(objects?.depth, objects?.side ?? 0, objects?.matrix ?? []);
     known.hadObjects = objects !== undefined;
-    const apart = this.drawApart(seconds, width, height);
+    const apart = this.drawApart(seconds, width, height, i, all.length);
     const gl = known.share?.context;
     for (const [texture, filter] of gl && apart ? [[apart.color, gl.LINEAR], [apart.depth, gl.NEAREST], [apart.shadow?.depth, gl.NEAREST]] : []) {
       if (!texture || readable.has(texture)) continue;
@@ -1298,9 +1299,11 @@ Viewer.prototype.frameApart = function (seconds, { width, height, view, projecti
       for (const name of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, name, gl.CLAMP_TO_EDGE);
     }
     return apart;
-  });
+  }));
   tellShortages(this);
-  return seen;
+  // Without a graphics card there is nothing for any of them.
+  if (!seen?.every(Boolean)) return undefined;
+  return Array.isArray(seenBy) ? seen : seen[0];
 };
 // #if touch
 

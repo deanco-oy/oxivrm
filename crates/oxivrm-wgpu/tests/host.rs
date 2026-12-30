@@ -309,6 +309,53 @@ fn textures_of_a_part_look_the_same_too() {
 }
 
 #[test]
+fn eyes_keep_their_own_part() {
+    let Some(engine) = engine() else { return };
+    let (device, queue) = &engine.gpu;
+    let mut apart = Renderer::new(device, queue, common::FORMAT, Quality::Medium);
+    let avatar = Avatar::new(device, queue, &apart, &engine.gltf, &engine.vrm).unwrap();
+    let look = |renderer: &mut Renderer, x: f32| {
+        let camera = Camera::look_at(Vec3::new(x, 1.2, 2.5), Vec3::new(x, 1.0, 0.0));
+        let scene = plain_scene(Style { shadows: true, ..Style::default() });
+        let seen = renderer.render_apart(device, queue, SIZE, &Scene { camera, ..scene }, &[&avatar], &[]);
+        let seen = seen.unwrap();
+        (seen.color.clone(), seen.size)
+    };
+    let read = |(color, size): &(wgpu::TextureView, (u32, u32))| {
+        let copy = engine.texture(*size, COLOR, 1);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let blitter = wgpu::util::TextureBlitter::new(device, COLOR);
+        blitter.copy(device, &mut encoder, color, &copy.create_view(&Default::default()));
+        engine.read::<8>(encoder, &copy, *size).into_iter().map(shown).collect::<Vec<_>>()
+    };
+    let one = look(&mut apart, -0.03);
+    let bytes = apart.gpu_bytes();
+    let alone = [read(&one), read(&look(&mut apart, 0.03))];
+    assert!(differing(&alone[0], &alone[1], 8) > 50, "the eyes see something else");
+
+    for _ in 0..2 {
+        apart.choose_apart_view(0, 2);
+        let left = look(&mut apart, -0.03);
+        apart.choose_apart_view(1, 2);
+        let right = look(&mut apart, 0.03);
+        assert_ne!(left.0, right.0);
+        assert_eq!(differing(&read(&left), &alone[0], 2), 0, "the first stays while the second is drawn");
+        assert_eq!(differing(&read(&right), &alone[1], 2), 0);
+    }
+    assert!(apart.gpu_bytes() > bytes);
+    // Something that both refer to changes between them. The first one is still shown.
+    apart.choose_apart_view(0, 2);
+    let left = look(&mut apart, -0.03);
+    apart.choose_apart_view(1, 2);
+    apart.set_picture(None);
+    look(&mut apart, 0.03);
+    assert_eq!(differing(&read(&left), &alone[0], 2), 0);
+    apart.choose_apart_view(0, 1);
+    assert_eq!(differing(&read(&look(&mut apart, -0.03)), &alone[0], 2), 0);
+    assert_eq!(apart.gpu_bytes(), bytes, "the second eye is gone");
+}
+
+#[test]
 fn objects_of_the_engine_shade_a_part() {
     let Some(engine) = engine() else { return };
     let (device, queue) = &engine.gpu;

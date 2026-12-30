@@ -444,6 +444,109 @@ const tests = [
     scene.background = usualBackground;
     return { seen, same: changes(look(), usual) };
   }, ({ seen, same }) => assert.ok(Math.min(...seen) > 250 && same < 30)],
+  ["gives each eye in a headset its own picture", async () => {
+    if (kind === "fallback" || kind === "webgpu") {
+      // It says so instead of showing something wrong.
+      const xr = Object.create(renderer.xr, { enabled: { value: true }, isPresenting: { value: true } });
+      const usual = Object.getOwnPropertyDescriptor(renderer, "xr");
+      Object.defineProperty(renderer, "xr", { value: xr, configurable: true });
+      let refused;
+      try {
+        avatars.update(0, camera);
+      } catch (error) {
+        refused = error.message;
+      }
+      Object.defineProperty(renderer, "xr", usual);
+      return { refused };
+    }
+    const { headset } = await import("/headset.js");
+    const found = [];
+    // What stands close to the eyes tells them apart, and hides a part of the avatar.
+    const post = box([0.05, 0.6, 0.05], [0.1, 1, 1], "#22aa44");
+    // The page moves people through the scene with it.
+    const rig = new T.Group();
+    rig.position.set(0.3, 0, 0.5);
+    rig.rotation.y = 0.2;
+    scene.add(rig);
+    rig.add(camera);
+    const before = { position: camera.position.clone(), rotation: camera.quaternion.clone(), projection: camera.projectionMatrix.clone(), fov: camera.fov };
+    const save = (name, pixels) => {
+      const canvas = new OffscreenCanvas(W, H);
+      const image = new ImageData(W, H);
+      for (let y = 0; y < H; y++) image.data.set(pixels.subarray((H - 1 - y) * W * 4, (H - y) * W * 4), y * W * 4);
+      canvas.getContext("2d").putImageData(image, 0, 0);
+      const shown = document.createElement("canvas");
+      Object.assign(shown, { width: W, height: H }).getContext("2d").drawImage(canvas, 0, 0);
+      (window.pictures ??= {})[name] = shown.toDataURL("image/png");
+      return image.data;
+    };
+    for (const [name, layers, toneMapping, objects] of [
+      ["computer", false, T.NoToneMapping, false], ["headset", true, T.ACESFilmicToneMapping, false], ["objects", true, T.NoToneMapping, true],
+    ]) {
+      renderer.toneMapping = toneMapping;
+      post.castShadow = avatars.receiveShadow = objects;
+      const session = headset(renderer.getContext(), { width: W, height: H, layers });
+      renderer.xr.enabled = true;
+      await renderer.xr.setSession(session);
+      let moved = 0;
+      renderer.setAnimationLoop(() => {
+        avatars.update(1 / 60, camera, () => moved++);
+        renderer.render(scene, camera);
+      });
+      // Nobody knows where the headset is, and then it moves.
+      session.step(0);
+      for (const x of [-0.2, 0]) {
+        session.head = new T.Matrix4().makeRotationY(x).setPosition(x, 1.1, 1.6).toArray();
+        for (let i = 0; i < 2; i++) session.step(1);
+      }
+      calls = {};
+      session.step(2);
+      const count = Object.values(calls).reduce((sum, one) => sum + one, 0);
+      const seen = session.eyes.map((eye) => save(`${name}-${eye.eye}`, session.read(eye)));
+      const wasMoved = moved;
+      const matrices = session.eyes.map((eye) => new T.Matrix4().fromArray(session.eyeMatrix(eye)));
+      renderer.setAnimationLoop(null);
+      await session.end();
+      renderer.xr.enabled = false;
+      renderer.setSize(W, H);
+      // The same without a headset, one eye after the other.
+      const alone = session.eyes.map((eye, i) => {
+        const single = new T.PerspectiveCamera();
+        single.matrixAutoUpdate = false;
+        single.matrix.copy(matrices[i]);
+        single.near = 0.1;
+        single.projectionMatrix.fromArray(eye.projection);
+        single.projectionMatrixInverse.copy(single.projectionMatrix).invert();
+        rig.add(single);
+        rig.updateMatrixWorld();
+        avatars.update(0, single);
+        renderer.render(scene, single);
+        small.drawImage(renderer.domElement, 0, 0, W, H);
+        rig.remove(single);
+        return small.getImageData(0, 0, W, H).data;
+      });
+      found.push({ name, left: changes(seen[0], alone[0]), right: changes(seen[1], alone[1]), apart: changes(...seen), moved: wasMoved, count, textures: avatars.textures.size });
+      camera.position.copy(before.position);
+      camera.quaternion.copy(before.rotation);
+      camera.projectionMatrix.copy(before.projection);
+      camera.projectionMatrixInverse.copy(before.projection).invert();
+      camera.fov = before.fov;
+    }
+    avatars.receiveShadow = false;
+    renderer.toneMapping = T.NoToneMapping;
+    scene.remove(post, rig);
+    rig.remove(camera);
+    camera.updateMatrixWorld();
+    look(undefined, 0);
+    window.usual = look();
+    return { found };
+  }, ({ found, refused }, kind) => {
+    if (kind === "webgpu" || kind === "fallback") return assert.match(refused, /only with a WebGLRenderer/);
+    for (const { left, right, apart, moved, count, textures } of found) {
+      assert.ok(left < 60 && right < 60, `${left} ${right}`);
+      assert.ok(apart > 2000 && moved === 6 && count < 2200 && textures === 3);
+    }
+  }],
   ["comes back when the graphics card was taken away", async () => {
     const events = [];
     for (const event of ["lost", "restored"]) avatars.viewer.on(event, () => events.push(event));
@@ -580,6 +683,7 @@ await Promise.all((asked.length ? asked : all).map(async (kind) => {
   await tab.route("**", (route) => {
     const [, folder, ...rest] = new URL(route.request().url()).pathname.split("/");
     if (!folder) return route.fulfill({ contentType: "text/html", body: page });
+    if (folder === "headset.js") return route.fulfill({ contentType: "text/javascript", body: readFileSync(join(here, "headset.js")) });
     const file = rest.join("/");
     if (!folders[folder]) return route.fulfill({ status: 404 });
     route.fulfill({ contentType: kinds[file.split(".").pop()] ?? "model/gltf-binary", body: readFileSync(join(folders[folder], file)) });
