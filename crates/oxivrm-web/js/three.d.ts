@@ -42,9 +42,19 @@ export class Avatars extends Group {
   /**
    * Whether objects of the scene with `castShadow` shade the avatars, in the light of the main directional light if it
    * casts shadows too. `false` by default: it then costs nothing, and otherwise the objects around the avatars are
-   * drawn into one more shadow map. Does nothing yet with a `WebGPURenderer`.
+   * drawn into one more shadow map.
    */
   receiveShadow: boolean;
+  /**
+   * Whether `scene.environment` lights the avatars. `true` by default. They get it a few pictures after the scene, and
+   * where it changes all the time, once per second. Set it to `false` if you call `viewer.setReflections` yourself.
+   */
+  receiveEnvironment: boolean;
+  /**
+   * Whether the environment map of the scene also lights cel-shaded parts. Other viewers for three.js leave them out,
+   * so by default it only does where the scene has no other light, and they would be black.
+   */
+  environmentOnToon?: boolean;
   /**
    * Whether the avatars may be drawn with smaller colors, which takes less graphics memory. `true` at first. It
    * becomes `false` by itself, and stays so, once a picture needs colors brighter than white, such as for an

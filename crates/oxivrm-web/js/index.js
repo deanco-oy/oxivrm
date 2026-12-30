@@ -1199,10 +1199,14 @@ Viewer.prototype.setFirstPerson = function (avatar, fov) {
   this.setEyes(avatar?.key, fov);
 };
 
-Viewer.prototype.setReflections = async function (source, { brightness = 1, turn = 0 } = {}) {
+Viewer.prototype.setReflections = async function (source, { brightness = 1, turn = 0, diffuse = 0, toon = 0 } = {}) {
   const known = viewers.get(this);
   if (!source || source === "studio") {
-    within(known, () => this.setSurroundings(source ? brightness : undefined, turn, 0));
+    within(known, () => this.setSurroundings(source ? brightness : undefined, turn, diffuse, toon, 0));
+    return;
+  }
+  if (source.colors) {
+    within(known, () => this.setSurroundings(brightness, turn, diffuse, toon, source.width, undefined, source.colors));
     return;
   }
   const image = await createImageBitmap(new Blob([await read(source)])).catch(badFile);
@@ -1212,7 +1216,7 @@ Viewer.prototype.setReflections = async function (source, { brightness = 1, turn
   context.drawImage(image, 0, 0, width, height);
   image.close();
   const { data } = context.getImageData(0, 0, width, height);
-  within(known, () => this.setSurroundings(brightness, turn, width, new Uint8Array(data.buffer)));
+  within(known, () => this.setSurroundings(brightness, turn, diffuse, toon, width, new Uint8Array(data.buffer)));
 };
 
 // #if shaders
@@ -1463,8 +1467,6 @@ Viewer.prototype.frameApart = function (seconds, seenBy, afterAnimations) {
   const all = Array.isArray(seenBy) ? seenBy : [seenBy];
   move(this, seconds, afterAnimations);
   const known = viewers.get(this);
-  // Only the core for WebGL has it.
-  if (all.some((one) => one.objects) && !this.setObjects) throw new Error("objects of others shade avatars only with WebGL");
   const seen = within(known, () => all.map(({ width, height, view, projection, near, objects }, i) => {
     this.setCameraMatrices(view, projection, near);
     if (known.hadObjects || objects) this.setObjects(objects?.depth, objects?.side ?? 0, objects?.matrix ?? []);

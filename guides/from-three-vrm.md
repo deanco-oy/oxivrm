@@ -13,8 +13,8 @@ with WebGL 2 where that is missing. An optional part, `oxivrm/three`, puts its a
 
 Stay with three-vrm if you
 
-- need WebXR, or shadows of other objects on avatars, with a `WebGPURenderer`. With a `WebGLRenderer`, avatars show in
-  [headsets](../crates/oxivrm-web/THREE.md#vr), and `avatars.receiveShadow = true` switches those shadows on,
+- need VR that was tried in real headsets. oxivrm shows avatars [in headsets](../crates/oxivrm-web/THREE.md#vr), but so
+  far that was only tested with simulated ones,
 - need the smallest download: oxivrm takes 660 KB with Brotli, or 420 KB with only the basics, or
 - depend on it in Safari or on phones today. oxivrm was [only tried for a few minutes on one iPhone](../README.md#where-it-was-tried)
   so far, and not on Android.

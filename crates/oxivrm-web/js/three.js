@@ -38,6 +38,12 @@ function fading({ distance, decay }, away) {
   return distance > 0 ? usual * Math.max(0, 1 - (away / distance) ** 4) ** 2 : usual;
 }
 
+/** Whether three.js has all of an environment map, and does not wait for an image. */
+function isReady({ isRenderTargetTexture, isCubeTexture, image }) {
+  if (isRenderTargetTexture) return true;
+  return isCubeTexture ? image?.length === 6 && image.every((side) => side) : image?.height > 0;
+}
+
 /** The light of a scene as the core wants it. `middle` is where the avatars are. */
 function lightOf(lights, middle) {
   const [sky, ground] = [[0, 0, 0], [0, 0, 0]];
@@ -289,8 +295,10 @@ function webglPicture() {
  * the same in it. The shadow map of the light itself has the avatars in it too, and larger pixels.
  */
 class Around {
-  constructor(renderer) {
+  /** A `WebGPURenderer` needs its picture for this. */
+  constructor(renderer, picture) {
     this.renderer = renderer;
+    this.picture = picture;
     const depthTexture = new THREE.DepthTexture(SIDE, SIDE, THREE.FloatType);
     // Nobody reads the colors.
     this.target = new THREE.WebGLRenderTarget(SIDE, SIDE, { depthTexture, format: THREE.RedFormat, generateMipmaps: false });
@@ -312,6 +320,7 @@ class Around {
     const { renderer, stage, target } = this;
     const { shadowMap, info, xr } = renderer;
     const { shadow } = this.sun;
+    if (renderer.isWebGPURenderer) return this.drawNodes(scene, light, sun, balls, camera);
     // three.js makes new maps for its lights when it first meets another type, and it must not be here.
     if (this.type !== shadowMap.type) {
       this.type = shadowMap.type;
@@ -338,6 +347,22 @@ class Around {
     return { depth, side: SIDE, matrix: this.matrix.elements };
   }
 
+  drawNodes(scene, light, sun, balls, camera) {
+    const { renderer } = this;
+    const { info, xr } = renderer;
+    this.fit(light, sun, balls);
+    if (scene.matrixWorldAutoUpdate) scene.updateMatrixWorld();
+    const kept = [info.autoReset, xr.enabled];
+    this.sun.shadow.map = this.target;
+    [info.autoReset, xr.enabled] = [false, false];
+    try {
+      const { texture, textureGPU } = this.picture.drawShadow(this.sun, scene, camera);
+      return { depth: texture ?? textureGPU, side: SIDE, matrix: this.matrix.elements };
+    } finally {
+      [info.autoReset, xr.enabled] = kept;
+    }
+  }
+
   /** Lets the light look at the avatars, from as far away as the one of the scene. */
   fit(light, sun, balls) {
     const { target, shadow } = this.sun;
@@ -362,14 +387,19 @@ class Around {
     this.sun.updateMatrixWorld();
     target.updateMatrixWorld();
     Object.assign(camera, { left: -half, right: half, top: half, bottom: -half, near: 0, far: deep });
-    const isReversed = this.renderer.state.buffers.depth.getReversed();
+    const { renderer } = this;
+    const isReversed = renderer.isWebGPURenderer ? renderer.reversedDepthBuffer : renderer.state.buffers.depth.getReversed();
     camera._reversedDepth = isReversed;
+    camera.coordinateSystem = renderer.coordinateSystem;
     camera.updateProjectionMatrix();
     shadow.updateMatrices(this.sun);
     this.matrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     // To places from 0 to 1. Shadows begin a little behind the objects that cast them.
     const gap = ((isReversed ? -GAP : GAP) * pixel) / deep;
-    const places = new THREE.Matrix4().set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, isReversed ? 1 : 0.5, (isReversed ? 0 : 0.5) - gap, 0, 0, 0, 1);
+    const isWebGPU = renderer.coordinateSystem === THREE.WebGPUCoordinateSystem;
+    // WebGPU begins at the top, and has depths from 0 to 1.
+    const [up, deeper] = [isWebGPU ? -0.5 : 0.5, isReversed || isWebGPU ? 1 : 0.5];
+    const places = new THREE.Matrix4().set(0.5, 0, 0, 0.5, 0, up, 0, 0.5, 0, 0, deeper, 1 - deeper - gap, 0, 0, 0, 1);
     this.matrix.premultiply(places);
   }
 
@@ -415,15 +445,8 @@ export class Avatars extends THREE.Group {
     this.textures = new Map();
     this.lights = [];
     this.searched = Infinity;
-    for (const mesh of picture.meshes) {
-      // It covers what it has to, wherever the group is.
-      mesh.frustumCulled = false;
-      mesh.matrixAutoUpdate = false;
-      mesh.matrixWorldAutoUpdate = false;
-      mesh.visible = false;
-      mesh.raycast = () => {};
-      this.add(mesh);
-    }
+    this.adopt();
+    this.receiveEnvironment = true;
     this.clamps = true;
     this.clamp();
     // Only here three.js tells what it draws into, such as the pictures of an EffectComposer.
@@ -434,6 +457,20 @@ export class Avatars extends THREE.Group {
       // The next picture is right. Until then nothing is better than the film curve twice.
       if (!this.clamps && this.film !== undefined) picture.set("filmed", 2);
     };
+  }
+
+  /** Puts the shapes of the picture into the group. */
+  adopt() {
+    for (const mesh of this.picture.meshes) {
+      if (mesh.parent) continue;
+      // It covers what it has to, wherever the group is.
+      mesh.frustumCulled = false;
+      mesh.matrixAutoUpdate = false;
+      mesh.matrixWorldAutoUpdate = false;
+      mesh.visible = false;
+      mesh.raycast = () => {};
+      this.add(mesh);
+    }
   }
 
   /** Smaller colors save power. Once a picture needed more, it keeps them, because others take time to make. */
@@ -522,6 +559,7 @@ export class Avatars extends THREE.Group {
       light.target?.updateWorldMatrix(true, false);
     }
     const { settings, caster } = lightOf(on, c);
+    this.environment(settings);
     const key = JSON.stringify(settings);
     if (key !== this.lit) {
       this.lit = key;
@@ -530,11 +568,47 @@ export class Avatars extends THREE.Group {
     return { sun: settings.direction, caster };
   }
 
+  /** Lets the environment map of the scene light the avatars. `settings` is the other light. */
+  environment(settings) {
+    const { environment: map, environmentIntensity = 1, environmentRotation = new THREE.Euler() } = this.top;
+    const { room } = this;
+    if (!map || !this.receiveEnvironment) {
+      if (room?.numbers) this.viewer.setReflections();
+      this.room = undefined;
+      return;
+    }
+    // The core can turn it around the vertical axis itself.
+    const isUpright = environmentRotation.x === 0 && environmentRotation.z === 0;
+    const { x, y, z, order } = environmentRotation;
+    const key = [map.uuid, map.version, map.pmremVersion, isUpright ? "" : [x, y, z, order]].join();
+    // Some pages change it all the time, and each time takes a while.
+    const isDue = !room || (!room.isBusy && performance.now() - room.time > 1000);
+    if (room?.key !== key && isDue && isReady(map)) this.look(key, map, isUpright ? new THREE.Euler() : environmentRotation);
+    if (!this.room?.isThere) return;
+    const { color, sky, ground, lamps } = settings;
+    const isAlone = [color, sky, ground].every((one) => brightest(one) === 0) && lamps.length === 0;
+    const numbers = [environmentIntensity, isUpright ? y : 0, 1, Number(this.environmentOnToon ?? isAlone)];
+    if (this.room.numbers?.join() === numbers.join()) return;
+    this.room.numbers = numbers;
+    this.viewer.tuneSurroundings(...numbers);
+  }
+
+  /** Reads an environment map, which takes a few pictures. Until then the last one stays. */
+  async look(key, map, rotation) {
+    const room = { ...this.room, key, isBusy: true, time: performance.now() };
+    this.room = room;
+    const found = await import("./three-room.js").then(({ panoramaOf }) => panoramaOf(this.renderer, map, rotation)).catch(console.warn);
+    room.isBusy = false;
+    if (!found || this.room !== room) return;
+    Object.assign(room, { isThere: true, numbers: undefined });
+    this.viewer.setReflections(found);
+  }
+
   /** What shades the avatars, as `View.objects` of index.d.ts. */
   objects(caster, sun, balls, camera) {
     const { renderer } = this;
-    if (!this.receiveShadow || !caster || balls.length === 0 || renderer.isWebGPURenderer || !renderer.shadowMap.enabled) return undefined;
-    this.around ??= new Around(renderer);
+    if (!this.receiveShadow || !caster || balls.length === 0 || !renderer.shadowMap.enabled) return undefined;
+    this.around ??= new Around(renderer, this.picture);
     // The avatars shade themselves without it.
     for (const mesh of this.picture.meshes) mesh.visible = false;
     return this.around.draw(this.top, caster, new THREE.Vector3(...sun).normalize(), balls, camera);
@@ -545,7 +619,7 @@ export class Avatars extends THREE.Group {
     const { renderer } = this;
     const { xr } = renderer;
     if (!xr?.enabled || !xr.isPresenting) return undefined;
-    if (renderer.isWebGPURenderer) throw new Error("oxivrm draws for headsets only with a WebGLRenderer");
+    if (xr.useMultiview?.()) throw new Error("oxivrm can't draw for headsets with the option multiview of WebGPURenderer");
     // three.js otherwise moves them while it draws, which is too late. A second time changes nothing.
     camera.parent?.updateWorldMatrix(true, false);
     if (xr.cameraAutoUpdate) xr.updateCamera(camera);
@@ -642,9 +716,14 @@ export class Avatars extends THREE.Group {
       picture.leaveObjects?.(objects !== undefined);
     }
     picture.castShadow(casts);
-    for (const mesh of picture.meshes) mesh.visible = !all.every(({ isEmpty }) => isEmpty) || casts;
-    // Only for sorting it among other see-through things.
-    picture.meshes[0].matrixWorld.makeTranslation(middle);
+    // A WebGPURenderer draws all eyes in one go.
+    picture.showEyes?.(eyes && shown);
+    this.adopt();
+    for (const mesh of picture.meshes) {
+      mesh.visible = !all.every(({ isEmpty }) => isEmpty) || casts;
+      // Only for sorting it among other see-through things.
+      if (mesh !== picture.caster) mesh.matrixWorld.makeTranslation(middle);
+    }
   }
 
   // #if touch
@@ -665,6 +744,7 @@ export class Avatars extends THREE.Group {
     this.removeFromParent();
     for (const texture of this.textures.values()) texture.dispose();
     this.picture.dispose();
+    this.room = undefined;
     this.around?.dispose();
     this.viewer.free();
   }

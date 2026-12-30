@@ -64,8 +64,8 @@ pub struct Viewer {
     #[cfg(feature = "props")]
     items: Vec<Rc<RefCell<Item>>>,
     /// The depth of the objects of another library, as `setObjects` got it and as wgpu reads it.
-    #[cfg(all(feature = "share", feature = "webgl"))]
-    objects: Option<(web_sys::WebGlTexture, wgpu::TextureView)>,
+    #[cfg(feature = "share")]
+    objects: Option<(crate::share::Handle, wgpu::TextureView)>,
 }
 
 /// The graphics card, and what is on it for every picture. The browser can take it away at any
@@ -355,25 +355,47 @@ impl Gpu {
 
 /// What shiny things reflect.
 struct Reflections {
-    /// The width of a panorama and its pixels, with four bytes each. `None` for a studio.
-    panorama: Option<(u32, Vec<u8>)>,
+    /// The width of a panorama and its colors. `None` for a studio.
+    panorama: Option<(u32, Colors)>,
     brightness: f32,
     turn: f32,
+    diffuse: f32,
+    toon: f32,
+    /// They share memory with those of the renderer.
+    made: Option<Surroundings>,
+}
+
+enum Colors {
+    /// Four bytes for each pixel, as a canvas has them.
+    Bytes(Vec<u8>),
+    /// Three numbers for each pixel, in linear light.
+    Linear(Vec<f32>),
 }
 
 impl Reflections {
-    fn on(&self, gpu: &Gpu) -> Option<Surroundings> {
+    /// Makes them for this graphics card.
+    fn on(&mut self, gpu: &Gpu) -> Option<Surroundings> {
         let (device, queue) = (&gpu.device, &gpu.queue);
-        let mut all = match &self.panorama {
-            None => Surroundings::studio(device, queue),
-            Some((width, pixels)) => {
+        let panorama = |width: u32, colors: &[[f32; 3]]| {
+            let height = colors.len() as u32 / width.max(1);
+            Surroundings::from_panorama(device, queue, (width, height), colors)
+        };
+        self.made = match &self.panorama {
+            None => Some(Surroundings::studio(device, queue)),
+            Some((width, Colors::Bytes(pixels))) => {
                 let pixels = pixels.as_chunks::<4>().0;
                 let colors: Vec<_> = pixels.iter().map(|[r, g, b, _]| [*r, *g, *b].map(channel)).collect();
-                let height = pixels.len() as u32 / width.max(&1);
-                Surroundings::from_panorama(device, queue, (*width, height), &colors)?
+                panorama(*width, &colors)
             }
+            Some((width, Colors::Linear(colors))) => panorama(*width, colors.as_chunks::<3>().0),
         };
+        self.tuned()
+    }
+
+    fn tuned(&self) -> Option<Surroundings> {
+        let mut all = self.made.clone()?;
         (all.brightness, all.turn) = (self.brightness, self.turn);
+        (all.diffuse, all.toon) = (self.diffuse, self.toon);
         Some(all)
     }
 }
@@ -416,7 +438,7 @@ impl Viewer {
             characters: Vec::new(),
             #[cfg(feature = "props")]
             items: Vec::new(),
-            #[cfg(all(feature = "share", feature = "webgl"))]
+            #[cfg(feature = "share")]
             objects: None,
         }
     }
@@ -477,7 +499,7 @@ impl Viewer {
             self.gpu.renderer.clamp_apart_colors(self.clamps);
             self.gpu.renderer.film_apart_colors(self.film);
         }
-        let surroundings = self.reflections.as_ref().and_then(|r| r.on(&self.gpu));
+        let surroundings = self.reflections.as_mut().and_then(|r| r.on(&self.gpu));
         self.gpu.renderer.set_surroundings(surroundings);
         self.characters.iter().for_each(|c| c.borrow_mut().model = None);
         #[cfg(feature = "shaders")]
@@ -621,20 +643,43 @@ impl Viewer {
         self.items.retain(|i| i.borrow().key != key);
     }
 
-    /// Sets what shiny things reflect: a panorama as `getImageData` gives it, a studio without
-    /// one, or nothing without a brightness.
+    /// Sets what shiny things reflect: a panorama as `getImageData` gives it or with linear colors, a studio
+    /// without either, or nothing without a brightness.
     #[wasm_bindgen(js_name = setSurroundings, skip_typescript)]
+    #[allow(clippy::too_many_arguments)]
     pub fn set_surroundings(
         &mut self,
         brightness: Option<f32>,
         turn: f32,
+        diffuse: f32,
+        toon: f32,
         width: u32,
         pixels: Option<Vec<u8>>,
+        linear: Option<Vec<f32>>,
     ) {
-        let panorama = pixels.map(|pixels| (width, pixels));
-        self.reflections = brightness.map(|brightness| Reflections { panorama, brightness, turn });
-        let surroundings = self.reflections.as_ref().and_then(|r| r.on(&self.gpu));
+        let colors = linear.map(Colors::Linear).or(pixels.map(Colors::Bytes));
+        let panorama = colors.map(|colors| (width, colors));
+        self.reflections = brightness.map(|brightness| Reflections {
+            panorama,
+            brightness,
+            turn,
+            diffuse,
+            toon,
+            made: None,
+        });
+        let surroundings = self.reflections.as_mut().and_then(|r| r.on(&self.gpu));
         self.gpu.renderer.set_surroundings(surroundings);
+    }
+
+    /// Changes only the numbers, which costs nothing.
+    #[cfg(feature = "share")]
+    #[wasm_bindgen(js_name = tuneSurroundings, skip_typescript)]
+    pub fn tune_surroundings(&mut self, brightness: f32, turn: f32, diffuse: f32, toon: f32) {
+        if let Some(reflections) = &mut self.reflections {
+            (reflections.brightness, reflections.turn) = (brightness, turn);
+            (reflections.diffuse, reflections.toon) = (diffuse, toon);
+            self.gpu.renderer.set_surroundings(reflections.tuned());
+        }
     }
 
     /// Puts the camera at the eyes of an avatar, or back without one.
@@ -930,20 +975,16 @@ impl Viewer {
 
     /// Lets objects of another library shade avatars, until it is called without a texture. For `View.objects`
     /// in index.d.ts, which describes them. Their texture has `side` pixels along each side.
-    #[cfg(all(feature = "share", feature = "webgl"))]
+    #[cfg(feature = "share")]
     #[wasm_bindgen(js_name = setObjects, skip_typescript)]
-    pub fn set_objects(
-        &mut self,
-        depth: Option<web_sys::WebGlTexture>,
-        side: u32,
-        matrix: &[f32],
-    ) -> Result<(), JsError> {
+    pub fn set_objects(&mut self, depth: JsValue, side: u32, matrix: &[f32]) -> Result<(), JsError> {
         let Gpu { device, renderer, .. } = &mut self.gpu;
-        let Some(depth) = depth else {
+        if depth.is_undefined() {
             self.objects = None;
             renderer.set_apart_objects(device, None);
             return Ok(());
-        };
+        }
+        let depth: crate::share::Handle = depth.unchecked_into();
         let Ok(matrix) = <[f32; 16]>::try_from(matrix) else {
             return Err(error("a matrix has 16 numbers"));
         };

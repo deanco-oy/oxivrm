@@ -304,13 +304,11 @@ const tests = [
     floor.castShadow = false;
     look();
     return { found, kept: String(kept) === String([renderer.autoClear, renderer.shadowMap?.autoUpdate, renderer.info.autoReset]) };
-  }, ({ found, kept }, kind) => {
+  }, ({ found, kept }) => {
     assert.ok(kept);
     for (const { bright, dark, changed, onlyAbove, same } of found) {
       assert.ok(same < 30);
-      // Only with a WebGLRenderer so far.
-      if (kind === "webgl" || kind === "only") assert.ok(dark < bright - 25 && changed > 100 && changed < 6000 && onlyAbove);
-      else assert.ok(changed < 30);
+      assert.ok(dark < bright - 25 && changed > 100 && changed < 6000 && onlyAbove, JSON.stringify({ bright, dark, changed, onlyAbove }));
     }
   }],
   ["fits every camera", () => {
@@ -368,6 +366,70 @@ const tests = [
   }, ({ dark, red, blue }) => {
     assert.ok(Math.max(...dark) < 20);
     assert.ok(red[0] > 80 && red[2] < 30 && blue[2] > 80 && blue[0] < 30);
+  }],
+  ["is lit by the environment map of the scene", async () => {
+    // The map also lights the floor.
+    floor.visible = false;
+    const before = look();
+    const nobody = (avatar.scene.visible = avatars.visible = false, look());
+    avatar.scene.visible = avatars.visible = true;
+    // Gray, and red on the side of +X.
+    const data = new Float32Array(64 * 32 * 4).map((_, i) => (i % 4 === 0 && Math.abs(((i / 4) % 64) - 31.5) < 16 ? 1.2 : 0.3));
+    const map = new T.DataTexture(data, 64, 32, T.RGBAFormat, T.FloatType);
+    map.mapping = T.EquirectangularReflectionMapping;
+    map.needsUpdate = true;
+    scene.environment = map;
+    const state = () => String([renderer.getRenderTarget(), renderer.autoClear, renderer.info.autoReset]);
+    const known = state();
+    look();
+    for (let i = 0; i < 100 && !avatars.room.isThere; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      look();
+    }
+    // Cel-shaded parts keep the look of other viewers as long as there is another light. The robot arm has none.
+    const beside = changes(look(), before);
+    const lights = [sun.intensity, sky.intensity];
+    [sun.intensity, sky.intensity] = [0, 0];
+    // Cel-shaded parts even out where light comes from, so one without any.
+    const file = await (await fetch("/avatars/sample-b.vrm")).arrayBuffer();
+    const length = new DataView(file).getUint32(12, true);
+    const json = JSON.parse(new TextDecoder().decode(new Uint8Array(file, 20, length)));
+    for (const material of json.materials) delete material.extensions;
+    const text = new TextEncoder().encode(JSON.stringify(json).padEnd(length, " "));
+    new Uint8Array(file).set(text, 20);
+    const plain = await avatars.load(file);
+    avatar.scene.position.x = 100;
+    // How much more red than green there is on each side.
+    const redness = (picture) => {
+      const sides = [0, 0];
+      for (let i = 0; i < picture.length; i += 4) {
+        const isAvatar = Math.max(...[0, 1, 2].map((c) => Math.abs(picture[i + c] - nobody[i + c]))) > 12;
+        if (isAvatar) sides[Number((i / 4) % W >= W / 2)] += picture[i] - picture[i + 1];
+      }
+      return sides;
+    };
+    const right = redness(look("environment"));
+    scene.environmentRotation.y = Math.PI;
+    const left = redness(look());
+    scene.environmentRotation.y = 0;
+    scene.environmentIntensity = 0;
+    const dark = look();
+    scene.environmentIntensity = 1;
+    avatars.receiveEnvironment = false;
+    const off = changes(look(), dark);
+    avatars.receiveEnvironment = true;
+    const kept = known === state();
+    avatars.remove(plain);
+    avatar.scene.position.x = 0;
+    scene.environment = null;
+    [sun.intensity, sky.intensity] = lights;
+    const same = changes(look(), before);
+    map.dispose();
+    floor.visible = true;
+    return { beside, right, left, off, kept, same };
+  }, ({ beside, right, left, off, kept, same }) => {
+    assert.ok(right[1] > right[0] * 1.3 && left[0] > left[1] * 1.3, `${right} ${left}`);
+    assert.ok(kept && beside < 400 && off < 30 && same < 30);
   }],
   ["shows two avatars, and finds the one that a ray hits", async () => {
     const other = await avatars.load("/avatars/sample-0x.vrm", { touch: true });
@@ -468,21 +530,7 @@ const tests = [
     return { seen, same: changes(look(), usual) };
   }, ({ seen, same }) => assert.ok(Math.min(...seen) > 250 && same < 30)],
   ["gives each eye in a headset its own picture", async () => {
-    if (kind === "fallback" || kind === "webgpu") {
-      // It says so instead of showing something wrong.
-      const xr = Object.create(renderer.xr, { enabled: { value: true }, isPresenting: { value: true } });
-      const usual = Object.getOwnPropertyDescriptor(renderer, "xr");
-      Object.defineProperty(renderer, "xr", { value: xr, configurable: true });
-      let refused;
-      try {
-        avatars.update(0, camera);
-      } catch (error) {
-        refused = error.message;
-      }
-      Object.defineProperty(renderer, "xr", usual);
-      return { refused };
-    }
-    const { headset } = await import("/headset.js");
+    const { headset, headsetGPU } = await import("/headset.js");
     const found = [];
     // What stands close to the eyes tells them apart, and hides a part of the avatar.
     const post = box([0.05, 0.6, 0.05], [0.1, 1, 1], "#22aa44");
@@ -508,14 +556,19 @@ const tests = [
     ]) {
       renderer.toneMapping = toneMapping;
       post.castShadow = avatars.receiveShadow = objects;
-      const session = headset(renderer.getContext(), { width: W, height: H, layers });
+      const shape = { width: W, height: H, layers };
+      const session = kind === "webgpu" ? headsetGPU(renderer.backend.device, shape) : headset(renderer.getContext(), shape);
+      // It looks for them when it is made, before there was a headset.
+      if (kind !== "webgl") Object.assign(renderer.xr, { _supportsGlBinding: true, _supportsLayers: layers, _supportsWebGPUBinding: true });
       renderer.xr.enabled = true;
-      await renderer.xr.setSession(session);
       let moved = 0;
+      // A WebGPURenderer needs it before the session, as pages have it.
       renderer.setAnimationLoop(() => {
         avatars.update(1 / 60, camera, () => moved++);
         renderer.render(scene, camera);
       });
+      await renderer.xr.setSession(session);
+      moved = 0;
       // Nobody knows where the headset is, and then it moves.
       session.step(0);
       for (const x of [-0.2, 0]) {
@@ -525,11 +578,12 @@ const tests = [
       calls = {};
       session.step(2);
       const count = Object.values(calls).reduce((sum, one) => sum + one, 0);
-      const seen = session.eyes.map((eye) => save(`${name}-${eye.eye}`, session.read(eye)));
+      const seen = [];
+      for (const eye of session.eyes) seen.push(save(`${name}-${eye.eye}`, await session.read(eye)));
       const wasMoved = moved;
       const matrices = session.eyes.map((eye) => new T.Matrix4().fromArray(session.eyeMatrix(eye)));
-      renderer.setAnimationLoop(null);
       await session.end();
+      renderer.setAnimationLoop(null);
       renderer.xr.enabled = false;
       renderer.setSize(W, H);
       // The same without a headset, one eye after the other.
@@ -538,6 +592,8 @@ const tests = [
         single.matrixAutoUpdate = false;
         single.matrix.copy(matrices[i]);
         single.near = 0.1;
+        // Otherwise a WebGPURenderer works out another projection.
+        if (kind !== "webgl") single.coordinateSystem = renderer.coordinateSystem;
         single.projectionMatrix.fromArray(eye.projection);
         single.projectionMatrixInverse.copy(single.projectionMatrix).invert();
         rig.add(single);
@@ -563,8 +619,7 @@ const tests = [
     look(undefined, 0);
     window.usual = look();
     return { found };
-  }, ({ found, refused }, kind) => {
-    if (kind === "webgpu" || kind === "fallback") return assert.match(refused, /only with a WebGLRenderer/);
+  }, ({ found }) => {
     for (const { left, right, apart, moved, count, textures } of found) {
       assert.ok(left < 60 && right < 60, `${left} ${right}`);
       assert.ok(apart > 2000 && moved === 6 && count < 2200 && textures === 3);

@@ -11,9 +11,14 @@ remove things, and a new third number (0.1.0 to 0.1.1) does not.
   [SHADERS.md](crates/oxivrm-web/SHADERS.md) and `examples/shaders.html`. The switch is `shaders`.
 - **oxivrm-wgpu**: the same with `Renderer::shader` and `Avatar::set_shader`, behind the feature `shaders`, which is off
   by default.
-- **oxivrm-web**: avatars in VR. With `oxivrm/three` and a `WebGLRenderer`, they show in headsets through the WebXR of
-  three.js, with a picture for each eye. Tried only with a simulated headset. `examples/vr.html` is a complete page. For
-  other libraries, `frameApart` takes several cameras that see the same moment.
+- **oxivrm-web**: avatars in VR. With `oxivrm/three`, they show in headsets through the WebXR of three.js, with a picture
+  for each eye. Tried only with simulated headsets. `examples/vr.html` is a complete page. For other
+  libraries, `frameApart` takes several cameras that see the same moment.
+- **oxivrm-web**: in three.js scenes, `scene.environment` lights the avatars. `avatars.receiveEnvironment = false` keeps
+  it as it was, and `avatars.environmentOnToon` decides about cel-shaded parts. With a `WebGPURenderer`,
+  `avatars.receiveShadow` now works.
+- **oxivrm-web**: `setReflections` also takes linear colors, as of HDR pictures, and lets the panorama light parts that
+  don't shine, with `diffuse` and `toon`. The same is in **oxivrm-wgpu** as `Surroundings::diffuse` and `toon`.
 - **oxivrm-web**: avatars and rooms packed with Draco, meshopt or KTX2 load like others. What unpacks them is in files
   of its own, which pages fetch only for such an avatar. The option `unpack` says where they are.
 - **oxivrm**: the features `draco` and `meshopt` read meshes packed that way, and `oxivrm::unpack` makes a plain file

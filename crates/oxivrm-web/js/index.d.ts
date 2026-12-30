@@ -113,14 +113,14 @@ export interface View {
   projection: ArrayLike<number>;
   /** The closest distance that is drawn. */
   near: number;
-  /** What shades the avatars besides themselves. Only with WebGL. */
+  /** What shades the avatars besides themselves. */
   objects?: {
     /**
-     * What the main light sees of them, without the avatars: a square `DEPTH_COMPONENT32F` texture without mipmaps
-     * and `TEXTURE_COMPARE_MODE`, with `side` pixels along each side. Where nothing is, it has the depth that is
+     * What the main light sees of them, without the avatars: a square `depth32float` or `DEPTH_COMPONENT32F`
+     * texture without mipmaps and `TEXTURE_COMPARE_MODE`, with `side` pixels along each side. Where nothing is, it has the depth that is
      * farthest from the light, 0 or 1.
      */
-    depth: WebGLTexture;
+    depth: GPUTexture | WebGLTexture;
     side: number;
     /**
      * From the world to places in the texture: x and y from 0 at its first pixel to 1, and z as in the texture,
@@ -567,10 +567,16 @@ declare module "./oxivrm_core.js" {
     // #endif
     /**
      * Gives metal and leather something to reflect: "studio" has soft lights, and a panorama that
-     * is twice as wide as high shows all directions. Nothing switches it off. `turn` is in
-     * radians. The brightness, 1 by default, does not follow `setLighting`.
+     * is twice as wide as high shows all directions, as a file or as linear colors from the top left corner,
+     * with three numbers for each pixel. Nothing switches it off. `turn` is in
+     * radians. The brightness, 1 by default, does not follow `setLighting`. `diffuse` is how much it also lights
+     * parts that don't shine: 0 by default, and as in other engines with 1. `toon` is the same for cel-shaded
+     * parts, which otherwise get nothing from all this.
      */
-    setReflections(source?: "studio" | Source, options?: { brightness?: number; turn?: number }): Promise<void>;
+    setReflections(
+        source?: "studio" | Source | { width: number; colors: Float32Array },
+        options?: { brightness?: number; turn?: number; diffuse?: number; toon?: number },
+    ): Promise<void>;
     /**
      * Shows what an avatar sees, without its own head. Without an avatar, the camera is back
      * where `setCamera` put it. `fov` is the vertical field of view in degrees, 60 by default.

@@ -87,6 +87,8 @@ for (const folder of folders) {
 }
 const nodes = scripts.includes("three.js") ? ["three-nodes.js"] : [];
 if (nodes.length) copyFileSync(join(here, "js/three-nodes.js"), join(dist, "three-nodes.js"));
+const rooms = scripts.includes("three.js") ? ["three-room.js"] : [];
+for (const folder of rooms.length ? folders : []) copyFileSync(join(here, "js/three-room.js"), join(folder, "three-room.js"));
 const legal = notices(root, only([...included, "webgpu"]), unpackers.length ? ["oxivrm-web", "oxivrm-unpack"] : ["oxivrm-web"]);
 writeFileSync(join(dist, "THIRD-PARTY-NOTICES.md"), legal);
 for (const file of ["LICENSE-APACHE", "LICENSE-MIT"]) copyFileSync(join(root, file), join(dist, file));
@@ -120,7 +122,7 @@ const page = readFileSync(join(here, "demo/demo.html"), "utf8");
 writeFileSync(join(dist, "demo.html"), page.replace(/<!--([A-Z_]+)-->/g, (_, name) => inserted[name]));
 
 // The comments are in the .d.ts files too.
-const written = [...scripts, "oxivrm_core.js", "image.js", ...(unpackers.length ? ["unpack.js"] : [])];
+const written = [...scripts, ...rooms, "oxivrm_core.js", "image.js", ...(unpackers.length ? ["unpack.js"] : [])];
 written.push(...unpackers.map((name) => `${name}.js`));
 const all = [...written, ...nodes, ...(folders[1] ? written.map((file) => `webgl/${file}`) : [])];
 for (const file of all) {

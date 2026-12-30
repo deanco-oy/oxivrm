@@ -58,14 +58,15 @@ WebGPU, and `three/webgpu`, don't end up on your server either.
 | `AmbientLight`, `HemisphereLight` | yes, as if a hemisphere light always came from straight above |
 | `PointLight`, `SpotLight`, further directional lights | the four that are strongest at the avatars, without shadows in the scene |
 | Fog | yes |
-| Environment maps, `LightProbe`, `RectAreaLight` | no. `avatars.viewer.setReflections` takes a panorama for metal and leather |
+| `scene.environment` | yes, with its intensity and rotation: reflections and light on parts without MToon. Cel-shaded parts only get light from it where the scene has no other, see [Limits](#limits) |
+| `RectAreaLight`, `LightProbe` | no |
 
 Avatars look like with other viewers for three.js: without a rim light, film colors or shadows of hair on the face.
 `avatars.viewer.setStyle` changes that. `avatars.viewer.createShader` makes [shaders of your own](SHADERS.md) for them.
 
 ## VR
 
-With a `WebGLRenderer`, avatars also show in headsets, through the WebXR of three.js. The loop above stays as it is:
+Avatars also show in headsets, through the WebXR of three.js. The loop above stays as it is:
 
 ```js
 import { VRButton } from "three/addons/webxr/VRButton.js";
@@ -81,22 +82,30 @@ scene, put the camera and the controllers into a group and move that.
 [examples/vr.html](examples/vr.html) is a complete page with walking and patting.
 
 - The page needs `https://`, or `http://localhost`. The browser of a headset only opens the first.
-- With a `WebGPURenderer`, `update` fails while a headset shows the scene.
+- With a `WebGPURenderer`, set the animation loop before the session starts. Browsers rarely offer WebGPU in headsets
+  yet. With `forceWebGL: true`, it draws there as a `WebGLRenderer` does. Its option `multiview` doesn't work with
+  avatars: `update` then throws an error in a headset.
 - Set `camera.near` to 0.05 or so, or avatars are cut open when people come close.
 - On a headset without a computer, begin with `{ quality: "low" }`, and with `renderer.xr.setFramebufferScaleFactor(0.8)`
   if it is too slow.
-- Tested with a simulated headset: each eye gets the same picture as a camera at its place. **Not tried in a real one
-  yet**, so there are no numbers for its speed.
+- Tested with simulated headsets, for both renderers, with WebGPU and without: each eye gets the same picture as a
+  camera at its place. **Not tried in a real one yet**, so there are no numbers for its speed.
 
 ## Limits
 
-- Objects of three.js cast shadows on avatars only with a `WebGLRenderer`, only in the main light, and only after
-  `avatars.receiveShadow = true`. Without it, nothing is made or drawn for them. With it, three.js draws the objects
+- Objects of three.js cast shadows on avatars only in the main light, and only after `avatars.receiveShadow = true`. Without it, nothing is made or drawn for them. With it, three.js draws the objects
   around the avatars once more per picture, into a map of 1024 x 1024 pixels that takes 5 MB. In a small scene on a
-  desktop PC, that took about 0.2 ms more of the page's time per picture, and no measurable time of the graphics card.
+  desktop PC with a `WebGLRenderer`, that took about 0.2 ms more of the page's time per picture, and no measurable time of the graphics card.
   It grows with the number of objects. Things in a hand are there one picture later.
 - These shadows turn an avatar's own shade colors on, so they are faint where those are close to the lit ones, as in
   three.js itself. `avatars.viewer.setStyle({ bodyShadow: true })` makes them clearer.
+- An environment map reaches the avatars a few pictures after the scene, because three.js draws it once into a small
+  panorama that the page then reads. That can hold the page up for a moment, about 0.2 seconds on a slow computer
+  without a graphics card. A map that changes all the time is read once per second. Its intensity and a turn around the
+  vertical axis cost nothing. `avatars.receiveEnvironment = false` leaves it out, for example to use
+  `avatars.viewer.setReflections` instead.
+- Other viewers for three.js don't light cel-shaded parts with environment maps, and neither does oxivrm in a scene with
+  other lights. `avatars.environmentOnToon = true` or `false` decides it yourself.
 - Shadows need medium or high quality. They are drawn anew once an avatar has moved by a pixel or two, not in every
   picture. With `avatars.receiveShadow` or props, they are.
 - With `setStyle({ webMixing: true })`, avatars take half as much memory for their colors as long as nothing brighter
@@ -137,7 +146,9 @@ materials and `customDepthMaterial`. These parts are not documented, and may cha
   `isXRRenderTarget`
 - `renderer.getRenderTarget()` within `onBeforeRender`, to see whether the picture can show more than usual colors
 - for `avatars.receiveShadow`: `renderer.shadowMap.render` within `Scene.onAfterRender`, `isPointLightShadow` against the
-  blur of a `VSMShadowMap`, `Camera._reversedDepth`, and the WebGL texture in `renderer.properties`
+  blur of a `VSMShadowMap`, `Camera._reversedDepth`, and the WebGL texture in `renderer.properties`. With a
+  `WebGPURenderer`, `ShadowNode.updateShadow` and the texture in `renderer.backend`
+- for VR with a `WebGPURenderer`: layers 1 and 2 as those of the eyes, and `renderer.xr.useMultiview`
 
 `node tests/three.mjs` tries everything above with the installed version, and `THREE=folder` with another one.
 

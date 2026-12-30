@@ -5,6 +5,12 @@ use wasm_bindgen::prelude::*;
 
 use crate::values::{list, object};
 
+/// What the browser calls a texture of the other library.
+#[cfg(not(feature = "webgl"))]
+pub(crate) type Handle = wgpu::webgpu::GpuTexture;
+#[cfg(feature = "webgl")]
+pub(crate) type Handle = web_sys::WebGlTexture;
+
 /// An `Apart` as in index.d.ts.
 pub(crate) fn describe(device: &wgpu::Device, apart: &Apart) -> JsValue {
     let handle = |view: &wgpu::TextureView| handle(device, view.texture());
@@ -103,10 +109,9 @@ impl DepthCopy {
 }
 
 /// Reads a square depth texture of the other library, which stays its own.
-#[cfg(feature = "webgl")]
 pub(crate) fn depth_of(
     device: &wgpu::Device,
-    texture: web_sys::WebGlTexture,
+    texture: Handle,
     side: u32,
 ) -> Result<wgpu::TextureView, JsError> {
     let descriptor = wgpu::TextureDescriptor {
@@ -120,7 +125,14 @@ pub(crate) fn depth_of(
         view_formats: &[],
         texture_binding_view_dimension: None,
     };
-    let dimension = wgpu::TextureViewDimension::D2;
-    let texture = device.create_texture_from_webgl_handle(texture, &descriptor, dimension, None)?;
+    #[cfg(not(feature = "webgl"))]
+    let texture = device.create_texture_from_webgpu_handle(texture, &descriptor, None);
+    #[cfg(feature = "webgl")]
+    let texture = device.create_texture_from_webgl_handle(
+        texture,
+        &descriptor,
+        wgpu::TextureViewDimension::D2,
+        None,
+    )?;
     Ok(texture.create_view(&Default::default()))
 }
