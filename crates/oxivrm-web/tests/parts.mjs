@@ -1537,7 +1537,7 @@ await test(
     if (!webgl) assert.deepEqual([found.copied, found.memory], [[true, 0], "out-of-memory"]);
     assert.deepEqual([found.again, found.freed], [0, true]);
     // What the browser says about the texture that is too large.
-    const expected = /Allocation size too large|due to a previous error|Failed to allocate/;
+    const expected = /Allocation size too large|Allocation failed|due to a previous error|Failed to allocate/;
     problems.splice(0, problems.length, ...problems.filter((problem) => !expected.test(problem)));
   },
 );
@@ -2123,6 +2123,46 @@ await test(
     return { restored, same: changes(before, look()), kept: data.length > 0 };
   },
   (found) => assert.ok(found.restored && found.same < 30 && found.kept),
+);
+
+await test(
+  "the graphics card can be reset and come back while an avatar loads",
+  async () => {
+    // As on a real graphics card, which prepares images itself.
+    const info = window.GPUAdapterInfo?.prototype;
+    const honest = info && Object.getOwnPropertyDescriptor(info, "isFallbackAdapter");
+    if (info) Object.defineProperty(info, "isFallbackAdapter", { get: () => false, configurable: true });
+    // `window.device` is always the newest.
+    const usual = window.device;
+    const canvas = document.createElement("canvas");
+    const other = await oxivrm.createViewer(canvas);
+    const context = canvas.getContext("webgl2");
+    const loss = context?.getExtension("WEBGL_lose_context");
+    const file = await (await fetch("/avatar.vrm")).blob();
+    let resets = 0;
+    other.on("restored", () => resets++);
+    const found = [];
+    for (const after of [0, 20, 40, 60, 90, 200]) {
+      const loading = other.load(file).then((avatar) => avatar.warnings.length, (error) => error.message);
+      await new Promise((resolve) => setTimeout(resolve, after));
+      if (loss) {
+        loss.loseContext();
+        setTimeout(() => loss.restoreContext(), 50);
+      } else {
+        window.device.destroy();
+      }
+      found.push(await loading);
+      for (let i = 0; i < 100 && resets < found.length; i++) await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    other.free();
+    window.device = usual;
+    if (honest) Object.defineProperty(info, "isFallbackAdapter", honest);
+    return { found, resets };
+  },
+  ({ found, resets }) => assert.deepEqual([found, resets], [[0, 0, 0, 0, 0, 0], 6]),
+  undefined,
+  // After many of the harmless ones above.
+  /WebGL: too many errors/,
 );
 
 await test(

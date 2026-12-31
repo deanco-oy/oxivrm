@@ -1116,8 +1116,8 @@ async function readAll(viewer, source, begin, options = {}) {
   try {
     await Promise.all(parts);
     signal?.throwIfAborted();
-    // The graphics card may be gone some time before the viewer hears of it.
-    if (!(await loading.settle()) && !(await isLost(viewer))) {
+    // The graphics card may be gone some time before the viewer hears of it. After a reset, `load` begins again.
+    if (!(await loading.settle()) && !(await isLost(viewer, resets))) {
       throw failure("gpu-lost", "the graphics card does not answer");
     }
     await pause();
@@ -1133,10 +1133,12 @@ async function readAll(viewer, source, begin, options = {}) {
 
 const GAVE_UP = "the graphics card was reset too often";
 
-/** Whether the graphics card is gone, or will be in the next seconds. */
-async function isLost(viewer) {
-  for (let i = 0; i < 20 && !viewer.lost; i++) await new Promise((resolve) => setTimeout(resolve, 100));
-  return viewer.lost;
+/** Whether the graphics card is gone, will be in the next seconds, or was and is back since there were `resets`. */
+async function isLost(viewer, resets) {
+  const known = viewers.get(viewer);
+  const isGone = () => viewer.lost || resets !== known.resets;
+  for (let i = 0; i < 20 && !isGone(); i++) await new Promise((resolve) => setTimeout(resolve, 100));
+  return isGone();
 }
 
 /** Frees something after an error. If that fails too, the first error is the one to tell. */
@@ -1173,9 +1175,9 @@ async function load(viewer, source, begin, options) {
         loading = await readAll(viewer, source, (bytes) => begin((file = bytes), true), options);
       } catch (error) {
         if (known.isFreed) continue;
-        if (error.code || error.name === "AbortError" || !viewer.lost) throw error;
-        // It failed because the graphics card is gone. The next try waits for it.
-        recover(viewer);
+        if (error.code || error.name === "AbortError" || (!viewer.lost && resets === known.resets)) throw error;
+        // It failed because the graphics card was taken away. The next try waits until it is back.
+        if (viewer.lost) recover(viewer);
         continue;
       }
       if (known.isFreed) {

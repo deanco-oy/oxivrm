@@ -97,7 +97,13 @@ async function prepare([kind, folder]) {
     }
     return found;
   };
-  Object.assign(window, { T, W, H, kind, folder, small, renderer, scene, camera, sun, sky, box, floor, avatars, look, changes, colorAt, bounds });
+  /** Lets programs be linked only when a picture needs them, on every computer. What it returns ends that. */
+  const linkAtOnce = () => {
+    const gl = renderer.getContext?.() ?? renderer.backend.gl;
+    gl.getExtension = (name) => (name === "KHR_parallel_shader_compile" ? null : prototype.getExtension.call(gl, name));
+    return () => delete gl.getExtension;
+  };
+  Object.assign(window, { T, W, H, kind, folder, small, renderer, linkAtOnce, scene, camera, sun, sky, box, floor, avatars, look, changes, colorAt, bounds });
 }
 
 const near = (one, other, by) => assert.ok(one.every((value, i) => Math.abs(value - other[i]) <= by), `${one} is not ${other}`);
@@ -694,6 +700,7 @@ const tests = [
   ["says nothing wrong when the graphics card goes in the middle of a picture", async () => {
     if (kind !== "webgl") return { skipped: "three.js does not go on without its graphics card" };
     const { createAvatars } = await import(`${folder}/three.js`);
+    const inBackground = linkAtOnce();
     const others = await createAvatars(renderer);
     await others.load("/avatars/sample-0x.vrm");
     let waiting = 2;
@@ -705,6 +712,7 @@ const tests = [
     gl.linkProgram = (program) => (lose.loseContext(), linkProgram.call(gl, program));
     others.update(0, camera);
     delete gl.linkProgram;
+    inBackground();
     const isLost = gl.isContextLost();
     await new Promise((resolve) => setTimeout(resolve, 100));
     lose.restoreContext();
@@ -715,6 +723,7 @@ const tests = [
   ["still tells what really goes wrong", async () => {
     if (kind === "webgpu") return { skipped: "the browser tells it" };
     const { createAvatars } = await import(`${folder}/three.js`);
+    const inBackground = linkAtOnce();
     const broken = await createAvatars(renderer);
     const gl = renderer.getContext?.() ?? renderer.backend.gl;
     const told = [];
@@ -726,6 +735,7 @@ const tests = [
     broken.viewer.setStyle({ bodyShadow: false });
     broken.update(0, camera);
     delete gl.getProgramParameter;
+    inBackground();
     console.error = error;
     broken.dispose();
     return { told: told.filter((text) => text.startsWith("oxivrm: Validation Error")).length };
