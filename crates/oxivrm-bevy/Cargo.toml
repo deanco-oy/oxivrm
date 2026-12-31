@@ -38,7 +38,7 @@ meshopt = ["oxivrm/meshopt"]
 [dependencies]
 bevy = { version = "0.20", default-features = false, features = ["bevy_asset", "bevy_core_pipeline", "bevy_log", "bevy_pbr", "bevy_render", "std"] }
 oxivrm = { version = "0.2.0", path = "../oxivrm", default-features = false }
-oxivrm-convert = { version = "0.2.0", path = "../oxivrm-convert", optional = true }
+oxivrm-convert = { version = "0.2.0", path = "../oxivrm-convert", default-features = false, optional = true }
 oxivrm-wgpu = { package = "oxivrm-wgpu30", version = "0.2.0", path = "renderer", default-features = false }
 thiserror = "2"
 

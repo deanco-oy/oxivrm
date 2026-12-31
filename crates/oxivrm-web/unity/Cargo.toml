@@ -1,0 +1,22 @@
+[package]
+name = "oxivrm-web-unity"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Reads avatars in Unity packages on web pages, for oxivrm-web"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/deanco-oy/oxivrm"
+# A file of its own, which ../build.mjs builds and pages load only when they need it.
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+# Empty on other targets, so that the whole workspace can be built and tested as usual.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+oxivrm-convert = { path = "../../oxivrm-convert", default-features = false, features = ["avatars"] }
+wasm-bindgen = "0.2"
+web-sys = { version = "0.3", features = ["console"] }
+
+[lints.rust]
+missing_docs = "warn"

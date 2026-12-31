@@ -60,6 +60,10 @@ export interface Options {
   /** Where `oxivrm_lipsync_bg.wasm` is, or its content, which only pages load that use lip sync. */
   lipsync?: string | URL | ArrayBuffer | Uint8Array;
   // #endif
+  // #if unity
+  /** Where `oxivrm_unity_bg.wasm` is, or its content, which only pages load that open Unity packages. */
+  unity?: string | URL | ArrayBuffer | Uint8Array;
+  // #endif
   // #if unpack
   /**
    * Where `unpack_images_bg.wasm` and `unpack_meshes_bg.wasm` are, or their content. By default next to this
@@ -189,6 +193,31 @@ export function createViewer(canvas: undefined, options: Options & { share: Shar
 /** Reads an animation in a VRMA file. */
 // #endif
 export function loadMotion(source: Source): Promise<Motion>;
+// #if unity
+
+/** An avatar of a Unity package, converted to VRM. */
+export interface ConvertedAvatar {
+  /** The content of a .vrm file, for `Viewer.load` or to save. */
+  vrm: Uint8Array;
+  name: string;
+  /** The names of all avatars in the package. */
+  avatars: string[];
+  /** What looks different from the original, and which files may have the terms of use. */
+  notes: string[];
+}
+
+/**
+ * Turns an avatar in a Unity package into VRM. `Viewer.load` does this too, with the first avatar, when it gets a
+ * package. `avatar` is the place in `avatars`, `authors` is written into the file, and `allShapes` keeps the face
+ * shapes that no expression uses.
+ *
+ * Only open avatars whose terms allow it. Files that games have built, such as .vrca, cannot be opened.
+ */
+export function convertUnity(
+  source: Source,
+  options?: { avatar?: number; authors?: string[]; allShapes?: boolean },
+): Promise<ConvertedAvatar>;
+// #endif
 // #if lipsync
 
 /** Finds the mouth shapes in a recording, in any format that the browser plays. */
@@ -516,7 +545,11 @@ declare module "./oxivrm_core.js" {
   }
   // #endif
   interface Viewer {
+    // #if unity
+    /** Loads a VRM avatar, or one in a Unity package, and shows it. The page keeps moving meanwhile. */
+    // #else
     /** Loads a VRM avatar and shows it. The page keeps moving meanwhile. */
+    // #endif
     load(source: Source, options?: AvatarOptions): Promise<Avatar>;
     // #if props
     /** Loads a room, a piece of furniture or a thing to hold, from a .glb file. */

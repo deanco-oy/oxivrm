@@ -18,7 +18,7 @@ crate-type = ["cdylib"]
 [features]
 default = [
   "astc", "convert", "layers", "limbs", "lines", "lipsync", "materials", "nodes", "props", "record", "shaders", "share",
-  "swing", "touch", "unpack", "webgpu",
+  "swing", "touch", "unity", "unpack", "webgpu",
 ]
 # Reads FBX, BVH, glTF and VMD animations, besides VRMA. The code is in convert/, which build.mjs makes a file of.
 convert = []
@@ -46,6 +46,8 @@ share = []
 swing = []
 # Finds what part of an avatar is under the mouse.
 touch = []
+# Avatars in Unity packages. The code is in unity/, which build.mjs makes a file of.
+unity = []
 # Avatars packed with Draco, meshopt or KTX2. What unpacks them are files of their own, from the
 # crate oxivrm-unpack, which a page fetches only for such an avatar.
 unpack = []

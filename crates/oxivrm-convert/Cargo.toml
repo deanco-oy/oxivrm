@@ -3,16 +3,22 @@ name = "oxivrm-convert"
 version = "0.2.0"
 edition = "2024"
 rust-version = "1.85"
-description = "Converts FBX, BVH, glTF and VMD animations to VRMA, which plays on any VRM avatar"
+description = "Converts FBX, BVH, glTF and VMD animations to VRMA, and avatars in Unity packages to VRM"
 keywords = ["vrm", "fbx", "bvh", "retargeting", "animation"]
 categories = ["game-development", "graphics", "parser-implementations"]
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/deanco-oy/oxivrm"
 readme = "README.md"
 
+[features]
+default = ["avatars"]
+# Turns avatars in Unity packages into VRM.
+avatars = ["dep:serde_json"]
+
 [dependencies]
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 oxivrm = { version = "0.2.0", path = "../oxivrm", default-features = false }
+serde_json = { version = "1", optional = true }
 thiserror = "2"
 
 [dev-dependencies]

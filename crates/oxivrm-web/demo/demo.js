@@ -86,6 +86,8 @@ function showAvatar(next) {
 /** What is in a file: "avatar", "room", or nothing that can be shown. */
 async function kindOf(file) {
   const start = new DataView(await file.slice(0, 20).arrayBuffer());
+  // Unity packages are compressed.
+  if (start.byteLength > 1 && start.getUint16(0) === 0x1f8b) return "avatar";
   // Binary glTF files begin with "glTF", and at 20 comes a description of what is inside.
   if (start.byteLength < 20 || start.getUint32(0) !== 0x676c5446) return;
   const inside = await file.slice(20, 20 + start.getUint32(12, true)).text();
@@ -244,8 +246,8 @@ const unpack = {
   },
 };
 const graphics = new URLSearchParams(location.search).get("graphics") ?? undefined;
-const [convert, lipsync] = [bytesOf("convert-wasm"), bytesOf("lipsync-wasm")];
-const files = { wasm: bytesOf("wasm"), worker: scriptOf("worker"), convert, lipsync, webgl, unpack };
+const [convert, lipsync, unity] = ["convert", "lipsync", "unity"].map((name) => bytesOf(`${name}-wasm`));
+const files = { wasm: bytesOf("wasm"), worker: scriptOf("worker"), convert, lipsync, unity, webgl, unpack };
 const starting = createViewer(canvas, { ...files, graphics });
 starting.then(
   (made) => {

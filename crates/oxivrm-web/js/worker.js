@@ -3,6 +3,9 @@ import init from "./oxivrm_core.js";
 // #if unpack
 import { readKtx2, unpackMeshes } from "./unpack.js";
 // #endif
+// #if unity
+import { convertPackage } from "./unity.js";
+// #endif
 
 let ready;
 /** The page sends an image in advance, but two at once would take more memory. */
@@ -31,8 +34,22 @@ async function unpack({ meshes, file }) {
   }
 }
 // #endif
+// #if unity
+
+async function convert({ unity, file, options }) {
+  try {
+    const made = await convertPackage(unity, file, options);
+    postMessage({ file: made }, [made.vrm.buffer]);
+  } catch (error) {
+    postMessage({ problem: error.message });
+  }
+}
+// #endif
 
 onmessage = ({ data }) => {
+  // #if unity
+  if (data.unity) return convert(data);
+  // #endif
   // #if unpack
   if (data.meshes) return unpack(data);
   if (data.images) ktx2 = (file) => readKtx2(data.images, file);

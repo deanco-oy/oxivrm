@@ -50,6 +50,48 @@ The result is an ordinary VRM animation, so other programs that support VRM can 
 Animations have licenses of their own, also after converting them. Read the terms before you ship one or pass it
 on.
 
+## Avatars in Unity packages
+
+A `.unitypackage` with an avatar becomes a `.vrm` file, without Unity:
+
+```sh
+oxivrm-convert Somebody.unitypackage                      # writes Somebody.vrm
+oxivrm-convert --list Somebody.unitypackage               # shows which avatars are in it
+oxivrm-convert --avatar 2 --author Me Somebody.unitypackage
+```
+
+An app can open one directly, as the result is the content of a VRM file:
+
+```rust
+let package = UnityPackage::open(&std::fs::read("Somebody.unitypackage")?)?;
+let avatar = package.convert(0, &AvatarOptions::default())?;
+let vrm = Vrm::from_gltf(&Gltf::from_slice(&avatar.vrm)?)?;
+```
+
+**Only convert avatars whose terms allow it.** Many shops allow changes for your own use and forbid passing the avatar
+on, also as VRM. Notes in the result name the files that may have the terms. The VRM file itself says that only its
+author may use it, until you write the real terms into it with a VRM editor.
+
+| In the package | In the VRM |
+| --- | --- |
+| Skeleton set up as humanoid | bones, in a T-pose, facing the viewer |
+| Meshes and face shapes | the same. Shapes that no expression uses are left out, unless `--all-shapes` is on |
+| Mouth shapes and eyelids of the avatar's settings | `aa`, `ih`, `ou`, `ee`, `oh` and `blink` |
+| Faces for hand gestures | expressions with the names of the animations, and moods such as `happy` if the name says so |
+| Common toon shaders | MToon: colors, shade, outlines, rim light, glow, matcap, normal maps, transparency |
+| The two common scripts for swinging hair and clothes | spring bones and colliders, with numbers that move alike |
+
+What does not work, or only comes close:
+
+- Files that games have built, such as `.vrca`, are not opened, and neither is anything encrypted.
+- Models have to be FBX files, and scenes and prefabs saved as text, as they usually are.
+- Special effects of shaders, menus, sounds, particles, clothes to switch and other scripts are left out. Hidden parts
+  stay hidden.
+- Packages that expect another one, such as an outfit without its avatar, or shaders with pictures of their own, lack what
+  is there. A note says so.
+
+Without the feature `avatars`, which is on by default, none of this is built.
+
 ## License
 
 Like all of oxivrm: [Apache 2.0](https://github.com/deanco-oy/oxivrm/blob/main/LICENSE-APACHE) or [MIT](https://github.com/deanco-oy/oxivrm/blob/main/LICENSE-MIT), at your option.

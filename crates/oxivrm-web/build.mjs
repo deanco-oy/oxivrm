@@ -77,7 +77,7 @@ for (const name of unpackers) {
   }
 }
 /** What pages load only when they need it. */
-const extras = ["convert", "lipsync"].filter((name) => included.includes(name));
+const extras = ["convert", "lipsync", "unity"].filter((name) => included.includes(name));
 for (const name of extras) {
   compile(dist, undefined, `oxivrm-web-${name}`, `oxivrm_${name}`);
   const files = [".js", ".d.ts", "_bg.wasm"].map((end) => `oxivrm_${name}${end}`);
@@ -97,6 +97,7 @@ for (const folder of folders) {
   }
   copyFileSync(join(here, "js/image.js"), join(folder, "image.js"));
   if (unpackers.length) copyFileSync(join(here, "js/unpack.js"), join(folder, "unpack.js"));
+  if (extras.includes("unity")) copyFileSync(join(here, "js/unity.js"), join(folder, "unity.js"));
 }
 const nodes = scripts.includes("three.js") ? ["three-nodes.js"] : [];
 if (nodes.length) copyFileSync(join(here, "js/three-nodes.js"), join(dist, "three-nodes.js"));
@@ -129,6 +130,7 @@ const inserted = {
   UNPACK_MESHES: content(unpackers.length && dist, "unpack_meshes_bg.wasm", "base64"),
   CONVERT_WASM: content(extras.includes("convert") && dist, "oxivrm_convert_bg.wasm", "base64"),
   LIPSYNC_WASM: content(extras.includes("lipsync") && dist, "oxivrm_lipsync_bg.wasm", "base64"),
+  UNITY_WASM: content(extras.includes("unity") && dist, "oxivrm_unity_bg.wasm", "base64"),
   WEBGL_WASM: content(folders[1], "oxivrm_core_bg.wasm", "base64"),
   WEBGL_WORKER: content(folders[1], "worker.js", "utf8"),
   NOTICES: legal.replaceAll("</script", "<\\/script"),
@@ -140,6 +142,7 @@ writeFileSync(join(dist, "demo.html"), page.replace(/<!--([A-Z_]+)-->/g, (_, nam
 // The comments are in the .d.ts files too.
 const written = [...scripts, ...rooms, "oxivrm_core.js", "image.js", ...(unpackers.length ? ["unpack.js"] : [])];
 written.push(...extras.map((name) => `oxivrm_${name}.js`), ...unpackers.map((name) => `${name}.js`));
+if (extras.includes("unity")) written.push("unity.js");
 const all = [...written, ...nodes, ...(folders[1] ? written.map((file) => `webgl/${file}`) : [])];
 for (const file of all) {
   const { code } = transformSync(readFileSync(join(dist, file), "utf8"), { minify: true, format: "esm" });

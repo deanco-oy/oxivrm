@@ -6,7 +6,7 @@ use oxivrm::glam::{Mat4, Quat, Vec3};
 
 use crate::{
     Error,
-    fbx_file::{Element, parse},
+    fbx_file::{Element, NOT_MOTION, parse},
     scene::{Clip, Local, Node, Scene, rate},
 };
 
@@ -16,22 +16,22 @@ const TICKS: f64 = 46_186_158_000.0;
 const NEW_TICKS: f64 = 141_120_000.0;
 
 /// The named properties of an object.
-struct Properties<'a>(Option<&'a Element>);
+pub struct Properties<'a>(pub Option<&'a Element>);
 
 impl Properties<'_> {
-    fn of(element: &Element) -> Properties<'_> {
+    pub fn of(element: &Element) -> Properties<'_> {
         Properties(element.child("Properties70"))
     }
 
-    fn get(&self, name: &str) -> Option<&Element> {
+    pub fn get(&self, name: &str) -> Option<&Element> {
         self.0?.children.iter().find(|p| p.text(0) == name)
     }
 
-    fn number(&self, name: &str) -> Option<f64> {
+    pub fn number(&self, name: &str) -> Option<f64> {
         self.get(name)?.float(4).filter(|v| v.is_finite())
     }
 
-    fn vector(&self, name: &str) -> Option<Vec3> {
+    pub fn vector(&self, name: &str) -> Option<Vec3> {
         let p = self.get(name)?;
         let v = Vec3::new(p.float(4)? as f32, p.float(5)? as f32, p.float(6)? as f32);
         v.is_finite().then_some(v)
@@ -40,7 +40,7 @@ impl Properties<'_> {
 
 /// How FBX builds a local transform.
 #[derive(Clone)]
-struct Model {
+pub struct Model {
     translation: Vec3,
     rotation: Vec3,
     scale: Vec3,
@@ -54,13 +54,13 @@ struct Model {
     scale_pivot: Vec3,
 }
 
-fn euler(degrees: Vec3, axes: [usize; 3]) -> Quat {
+pub fn euler(degrees: Vec3, axes: [usize; 3]) -> Quat {
     let [a, b, c] = axes.map(|i| Quat::from_axis_angle(Vec3::AXES[i], degrees[i].to_radians()));
     c * b * a
 }
 
 impl Model {
-    fn new(p: &Properties) -> Self {
+    pub fn new(p: &Properties) -> Self {
         let vector = |name| p.vector(name).unwrap_or_default();
         // Without this switch, the extra rotations and the order do not count.
         let active = p.number("RotationActive").is_some_and(|v| v != 0.0);
@@ -97,7 +97,7 @@ impl Model {
         }
     }
 
-    fn rest(&self) -> Local {
+    pub fn rest(&self) -> Local {
         self.local(self.translation, self.rotation, self.scale)
     }
 }
@@ -179,14 +179,14 @@ fn ticks(root: &Element, version: u32) -> f64 {
     }
 }
 
-fn matrix(element: Option<&Element>) -> Option<Mat4> {
+pub fn matrix(element: Option<&Element>) -> Option<Mat4> {
     let list: [f64; 16] = element?.list().try_into().ok()?;
     let matrix = Mat4::from_cols_array(&list.map(|v| v as f32));
     matrix.is_finite().then_some(matrix)
 }
 
 pub fn read(bytes: &[u8]) -> Result<Scene, Error> {
-    let (root, version) = parse(bytes)?;
+    let (root, version) = parse(bytes, NOT_MOTION)?;
     let ticks = ticks(&root, version);
     let empty = Element::default();
     let objects = &root.child("Objects").unwrap_or(&empty).children;

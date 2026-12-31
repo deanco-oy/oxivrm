@@ -3,6 +3,17 @@
 All crates and the web package have the same version number. Until 1.0, a new second number (0.1 to 0.2) can rename or
 remove things, and a new third number (0.1.0 to 0.1.1) does not.
 
+## Not released yet
+
+New:
+
+- **oxivrm-convert**: turns avatars in Unity packages (`.unitypackage`) into VRM, without Unity: bones, looks, face shapes,
+  gestures and swinging hair. `UnityPackage` does it in an app. It is behind the feature `avatars`, which is on by
+  default. Only convert avatars whose terms allow it.
+- **oxivrm-web**: `viewer.load` opens Unity packages too, and `convertUnity` gives the VRM file. What reads them is a file
+  of its own, 190 KB, which pages load only for the first package. The switch is `unity`. If you serve copies of single
+  files from `dist`, add `oxivrm_unity.js` and `oxivrm_unity_bg.wasm`.
+
 ## 0.2.0, 31 December 2026
 
 **To change in web pages when you update:**

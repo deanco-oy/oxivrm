@@ -1454,6 +1454,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxivrm-web-unity"
+version = "0.2.0"
+dependencies = [
+ "oxivrm-convert",
+ "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
 name = "oxivrm-wgpu"
 version = "0.2.0"
 dependencies = [

@@ -14,7 +14,7 @@ crate-type = ["cdylib"]
 
 # Empty on other targets, so that the whole workspace can be built and tested as usual.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-oxivrm-convert = { path = "../../oxivrm-convert" }
+oxivrm-convert = { path = "../../oxivrm-convert", default-features = false }
 wasm-bindgen = "0.2"
 web-sys = { version = "0.3", features = ["console"] }
 

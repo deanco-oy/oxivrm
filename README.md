@@ -178,7 +178,7 @@ Each crate does one job, so leave out the ones you do not use. All of them build
 | `oxivrm` | loads and moves avatars, and draws nothing itself: after each `update` you read matrices, morph weights and material values |
 | [oxivrm-wgpu] | draws them |
 | [oxivrm-lipsync] | mouth shapes from sound |
-| [oxivrm-convert] | animations in FBX, BVH, glTF and VMD |
+| [oxivrm-convert] | animations in FBX, BVH, glTF and VMD, and avatars in Unity packages |
 | [oxivrm-web] | web pages |
 | [oxivrm-bevy] | avatars in Bevy games; nothing else here needs Bevy |
 | [oxivrm-doctor] | a tool that checks, repairs and shrinks files |

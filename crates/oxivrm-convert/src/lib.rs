@@ -15,6 +15,10 @@
 //!
 //! Converting takes a moment, so apps can convert once and ship the `.vrma`,
 //! which is also much smaller. Mind the terms of the animation you convert.
+#![cfg_attr(
+    feature = "avatars",
+    doc = "\nAvatars in Unity packages become VRM avatars with [`UnityPackage`]. Mind their terms too."
+)]
 
 mod bvh;
 mod fbx;
@@ -23,9 +27,13 @@ mod gltf;
 mod names;
 mod retarget;
 mod scene;
+#[cfg(feature = "avatars")]
+mod unity;
 mod vmd;
 
 use oxivrm::{Animation, Bone};
+#[cfg(feature = "avatars")]
+pub use unity::{AvatarOptions, ConvertedAvatar, PackedAvatar, UnityPackage};
 
 /// Why a file could not be converted.
 #[derive(Debug, thiserror::Error)]
@@ -46,6 +54,10 @@ pub enum Error {
     /// The file has no animation that moves the skeleton.
     #[error("the file has no animation of a skeleton")]
     NoAnimation,
+    /// The Unity package has no avatar that could be read, for these reasons, if they are known.
+    #[cfg(feature = "avatars")]
+    #[error("the package has no avatar that can be read{}", reasons(.0))]
+    NoAvatar(Vec<String>),
     /// Bones could not be recognized. Name them in [`Converter::bones`].
     #[error("could not find these bones: {}; the file has: {}", list(.missing), .names.join(", "))]
     UnknownSkeleton {
@@ -58,6 +70,11 @@ pub enum Error {
 
 fn list(bones: &[Bone]) -> String {
     bones.iter().map(|b| b.name()).collect::<Vec<_>>().join(", ")
+}
+
+#[cfg(feature = "avatars")]
+fn reasons(notes: &[String]) -> String {
+    notes.iter().map(|note| format!("; {note}")).collect()
 }
 
 /// Settings for a conversion.

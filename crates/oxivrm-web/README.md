@@ -207,9 +207,9 @@ without WebGPU download.
 - **Pages with a content security policy** need `script-src 'wasm-unsafe-eval'`, and `worker-src blob:` if the files
   come from another site.
 - **If a bundler moves the files somewhere else**, say where they are:
-  `createViewer(canvas, { wasm, worker, convert, lipsync, unpack: { images, meshes }, webgl: { wasm, worker } })`.
-  `convert` and `lipsync` are for `oxivrm_convert_bg.wasm` and `oxivrm_lipsync_bg.wasm`, which only pages fetch that use
-  other animations than VRMA, or lip sync. `unpack` is for `unpack_images_bg.wasm` and `unpack_meshes_bg.wasm`, which
+  `createViewer(canvas, { wasm, worker, convert, lipsync, unity, unpack: { images, meshes }, webgl: { wasm, worker } })`.
+  `convert`, `lipsync` and `unity` are for `oxivrm_convert_bg.wasm`, `oxivrm_lipsync_bg.wasm` and `oxivrm_unity_bg.wasm`,
+  which only pages fetch that use other animations than VRMA, lip sync, or Unity packages. `unpack` is for `unpack_images_bg.wasm` and `unpack_meshes_bg.wasm`, which
   pages fetch only for packed avatars.
 
 ### Only WebGL
@@ -247,9 +247,9 @@ DRIVER=WebKitWebDriver BROWSER=MiniBrowser xvfb-run node tests/parts.mjs --webgl
 
 The download is 570 KB with Brotli, or 1.1 MB in browsers without WebGPU, which get the folder `webgl` instead. A page
 that needs less can leave parts out: `node build.mjs --features=limbs,props` builds only the ones it names, and
-`--features=` none, which makes 430 KB. The parts for `convert` and `lipsync` are files of their own, which browsers
-load only when a page needs them: with the first animation that is not VRMA, and with the first `listen`, `loadSpeech` or
-`prepareSpeech`.
+`--features=` none, which makes 430 KB. The parts for `convert`, `lipsync` and `unity` are files of their own, which
+browsers load only when a page needs them: with the first animation that is not VRMA, with the first `listen`,
+`loadSpeech` or `prepareSpeech`, and with the first Unity package.
 
 `node build.mjs --compact` makes the files about a tenth smaller. It needs `rustup component add rust-src` and settings
 of the Rust compiler that may still change, and the console then no longer says what went wrong if oxivrm has a bug.
@@ -259,6 +259,7 @@ of the Rust compiler that may still change, and the console then no longer says 
 | `astc` | compressed textures on phones and tablets, which take a quarter of the memory there | 3 KB |
 | `convert` | FBX, BVH, glTF and VMD animations, besides VRMA | 170 KB, only when needed |
 | `lipsync` | mouth shapes from sound: `listen` and `loadSpeech` | 45 KB, only when needed |
+| `unity` | avatars in `.unitypackage` files: `viewer.load` opens them, and `convertUnity` gives the VRM file | 190 KB, only when needed |
 | `props` | rooms, furniture and things to hold or wear | 31 KB |
 | `limbs` | planted feet, reaching hands, and the breathing in `setAlive`, which only blinks without it | 15 KB |
 | `touch` | `pick`, which finds what is under the mouse | 10 KB |

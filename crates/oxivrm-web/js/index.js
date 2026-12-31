@@ -103,6 +103,15 @@ function isPacked(file) {
 async function unpacked(file) {
   if (!isPacked(file)) return file;
   const meshes = await unpacker("meshes");
+  return elsewhere({ meshes, file }, async () => {
+    const { unpackMeshes } = await import("./unpack.js");
+    return unpackMeshes(meshes, file);
+  });
+}
+// #endif
+
+/** Has a file changed by a web worker of its own, or by `here` on pages that do not allow workers. */
+async function elsewhere(message, here) {
   let worker;
   try {
     const answer = await new Promise((resolve, reject) => {
@@ -112,19 +121,14 @@ async function unpacked(file) {
         event.preventDefault();
         reject(new Error("web workers do not start here"));
       };
-      worker.postMessage({ meshes, file });
-    }).catch(async () => {
-      // Some pages do not allow workers.
-      const { unpackMeshes } = await import("./unpack.js");
-      return unpackMeshes(meshes, file).then((plain) => ({ file: plain }), (error) => ({ problem: error.message }));
-    });
+      worker.postMessage(message);
+    }).catch(() => here().then((file) => ({ file }), (error) => ({ problem: error.message })));
     if (answer.problem) throw failure("bad-file", answer.problem);
     return answer.file;
   } finally {
     worker?.terminate();
   }
 }
-// #endif
 // #if webgl
 // #if webgpu
 /** What has to draw, if the page says so. */
@@ -168,6 +172,31 @@ async function startPart(wasm, script) {
 const converter = once(() =>
   startPart(places.convert ?? new URL("./oxivrm_convert_bg.wasm", import.meta.url), import("./oxivrm_convert.js")),
 );
+// #endif
+// #if unity
+
+const unity = once(() => compile(places.unity ?? new URL("./oxivrm_unity_bg.wasm", import.meta.url)));
+
+async function fromPackage(file, options) {
+  if (file[0] !== 0x1f || file[1] !== 0x8b) throw failure("bad-file", "not a Unity package");
+  const module = await unity();
+  return elsewhere({ unity: module, file, options }, async () => {
+    const { convertPackage } = await import("./unity.js");
+    return convertPackage(module, file, options);
+  });
+}
+
+/** The VRM for a Unity package, and any other file as it is. */
+async function converted(file) {
+  if (file[0] !== 0x1f || file[1] !== 0x8b) return file;
+  const { vrm, name, notes } = await fromPackage(file, {});
+  console.info(`oxivrm: ${name} was converted. Its terms of use apply as before.\n${notes.join("\n")}`);
+  return vrm;
+}
+
+export async function convertUnity(source, { avatar, authors, allShapes } = {}) {
+  return fromPackage(await read(source), { avatar, authors, allShapes });
+}
 // #endif
 
 /** Compiles the core that fits the browser. All of a page uses the same. */
@@ -605,7 +634,7 @@ function watchAll(classes) {
 watchAll(webgpu);
 
 export async function createViewer(canvas, options = {}) {
-  for (const name of ["convert", "lipsync"]) if (options[name]) places[name] = options[name];
+  for (const name of ["convert", "lipsync", "unity"]) if (options[name]) places[name] = options[name];
   const { images = "gpu", quality = "medium", maxPixelRatio = 2 } = options;
   if (!["low", "medium", "high"].includes(quality)) throw new Error(`${quality} is not a quality`);
   // #if share
@@ -1075,6 +1104,9 @@ async function readAll(viewer, source, begin, options = {}) {
   let loading;
   try {
     let bytes = await read(source, { ...options, early });
+    // #if unity
+    bytes = await converted(bytes);
+    // #endif
     // #if unpack
     bytes = await unpacked(bytes);
     // #endif

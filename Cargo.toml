@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/*", "crates/oxivrm-web/convert", "crates/oxivrm-web/lipsync"]
+members = ["crates/*", "crates/oxivrm-web/convert", "crates/oxivrm-web/lipsync", "crates/oxivrm-web/unity"]
 # A workspace of its own, so that Bevy is only downloaded and built by those who use it.
 exclude = ["crates/oxivrm-bevy"]
 resolver = "3"

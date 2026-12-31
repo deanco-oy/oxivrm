@@ -154,6 +154,7 @@ const served = {
     ["draco", "draco.plain", "meshopt", "meshopt.plain"].map((name) => [`/${name}.glb`, ["model/gltf-binary", tube(`${name}.glb`, "small.ktx2")]]),
   ),
   "/avatar.vrm": ["model/gltf-binary", readFileSync(join(samples, "sample-a.vrm"))],
+  "/somebody.unitypackage": ["application/octet-stream", readFileSync(join(here, "somebody.unitypackage"))],
   "/dance.vrma": ["model/gltf-binary", readFileSync(join(samples, "sample.vrma"))],
 };
 // Another site, which sends the avatar compressed. Its headers are mostly hidden from the page.
@@ -1112,6 +1113,30 @@ await test(
     return { inside, back: changes(before, look()) };
   },
   (found) => assert.ok(found.inside > 1000 && found.back < 20),
+);
+
+await test(
+  "avatars in Unity packages open",
+  async () => {
+    const asked = () => performance.getEntriesByType("resource").filter(({ name }) => /oxivrm_unity/.test(name)).length;
+    const before = asked();
+    const { vrm, name, avatars, notes } = await oxivrm.convertUnity("/somebody.unitypackage", { authors: ["Me"] });
+    const found = { before, name, avatars, notes, start: String.fromCharCode(...vrm.subarray(0, 4)) };
+    found.author = new TextDecoder().decode(vrm).includes('"authors":["Me"]');
+    const direct = await viewer.load("/somebody.unitypackage");
+    found.faces = direct.expressions.filter((face) => ["aa", "blink", "happy"].includes(face)).length;
+    viewer.remove(direct);
+    direct.free();
+    const broken = new Uint8Array(await (await fetch("/somebody.unitypackage")).arrayBuffer()).subarray(0, 900);
+    found.code = await viewer.load(broken).then(() => "none", ({ code }) => code);
+    found.other = await oxivrm.convertUnity("/dance.vrma").then(() => "none", ({ code }) => code);
+    return found;
+  },
+  (found) => {
+    assert.deepEqual([found.before, found.name, found.avatars, found.start], [0, "Somebody", ["Somebody"], "glTF"]);
+    assert.ok(found.author && found.notes.some((note) => note.includes("License.txt")));
+    assert.deepEqual([found.faces, found.code, found.other], [3, "bad-file", "bad-file"]);
+  },
 );
 
 await test(

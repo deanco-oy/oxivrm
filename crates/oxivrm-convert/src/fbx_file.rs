@@ -57,7 +57,7 @@ impl Element {
 const MAGIC: &[u8] = b"Kaydara FBX Binary  \0";
 
 /// Parts that are large and say nothing about motion.
-const SKIPPED: [&str; 6] = ["Geometry", "Video", "Texture", "Material", "Thumbnail", "Takes"];
+pub const NOT_MOTION: &[&str] = &["Geometry", "Video", "Texture", "Material", "Thumbnail", "Takes"];
 
 /// More nesting than this only appears in files made to do harm.
 const MAX_DEPTH: usize = 64;
@@ -76,12 +76,12 @@ fn bad(what: &str) -> Error {
     Error::Malformed("FBX", what.to_owned())
 }
 
-/// The file's root, and its version.
-pub fn parse(bytes: &[u8]) -> Result<(Element, u32), Error> {
+/// The file's root, and its version. Elements with the names in `skipped` are left out.
+pub fn parse(bytes: &[u8], skipped: &[&str]) -> Result<(Element, u32), Error> {
     if !bytes.starts_with(MAGIC) {
-        return text(bytes);
+        return text(bytes, skipped);
     }
-    let mut reader = Reader { bytes, at: 23, wide: false, left: bytes.len().max(MAX_NUMBERS) };
+    let mut reader = Reader { bytes, at: 23, wide: false, left: bytes.len().max(MAX_NUMBERS), skipped };
     let version = reader.u32()?;
     if version < 7000 {
         return Err(Error::OldFbx(version));
@@ -101,6 +101,7 @@ struct Reader<'a> {
     wide: bool,
     /// How many more numbers the lists may have.
     left: usize,
+    skipped: &'a [&'a str],
 }
 
 impl<'a> Reader<'a> {
@@ -138,7 +139,7 @@ impl<'a> Reader<'a> {
         if end < self.at || end > self.bytes.len() || depth > MAX_DEPTH {
             return Err(bad("an element has an impossible size"));
         }
-        if SKIPPED.contains(&name.as_str()) {
+        if self.skipped.contains(&name.as_str()) {
             self.at = end;
             return Ok(Some(None));
         }
@@ -204,9 +205,9 @@ impl<'a> Reader<'a> {
     }
 }
 
-fn text(bytes: &[u8]) -> Result<(Element, u32), Error> {
+fn text(bytes: &[u8], skipped: &[&str]) -> Result<(Element, u32), Error> {
     let text = String::from_utf8_lossy(bytes);
-    let mut reader = TextReader { rest: &text };
+    let mut reader = TextReader { rest: &text, skipped };
     let root = Element { children: reader.children(0)?, ..Element::default() };
     let header = root.child("FBXHeaderExtension").and_then(|h| h.child("FBXVersion"));
     let version = header.and_then(|v| v.int(0)).ok_or_else(|| bad("it has no version"))? as u32;
@@ -218,6 +219,7 @@ fn text(bytes: &[u8]) -> Result<(Element, u32), Error> {
 
 struct TextReader<'a> {
     rest: &'a str,
+    skipped: &'a [&'a str],
 }
 
 impl TextReader<'_> {
@@ -269,7 +271,7 @@ impl TextReader<'_> {
                     }
                 }
             }
-            if !SKIPPED.contains(&element.name.as_str()) {
+            if !self.skipped.contains(&element.name.as_str()) {
                 out.push(element);
             }
         }

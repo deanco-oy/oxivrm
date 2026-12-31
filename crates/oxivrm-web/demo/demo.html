@@ -35,7 +35,7 @@
 <canvas id="canvas" aria-label="The avatar. Drag to turn, scroll to zoom."></canvas>
 <main id="welcome">
   <h1>Drop a VRM avatar here</h1>
-  <label class="button">Choose a file<input type="file" data-open accept=".vrm,.glb"></label>
+  <label class="button">Choose a file<input type="file" data-open accept=".vrm,.glb,.unitypackage"></label>
   <p>It opens in your browser and stays on your device. Nothing is uploaded.</p>
   <button data-licenses>Licenses</button>
 </main>
@@ -50,7 +50,7 @@
     <button id="plain" aria-pressed="false">Plain MToon</button>
   </div></div>
   <div class="row">
-    <label class="button">Open another avatar<input type="file" data-open accept=".vrm,.glb"></label>
+    <label class="button">Open another avatar<input type="file" data-open accept=".vrm,.glb,.unitypackage"></label>
     <label class="button">Open a room<input type="file" data-open accept=".glb"></label>
     <button id="leave" hidden>Leave it</button>
   </div>
@@ -61,6 +61,7 @@
 <div id="message" role="status" hidden></div>
 <script type="application/octet-stream" id="wasm"><!--WASM--></script>
 <script type="application/octet-stream" id="convert-wasm"><!--CONVERT_WASM--></script>
+<script type="application/octet-stream" id="unity-wasm"><!--UNITY_WASM--></script>
 <script type="application/octet-stream" id="lipsync-wasm"><!--LIPSYNC_WASM--></script>
 <script type="text/plain" id="worker"><!--WORKER--></script>
 <script type="application/octet-stream" id="unpack-images"><!--UNPACK_IMAGES--></script>
