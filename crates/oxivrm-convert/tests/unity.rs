@@ -416,6 +416,15 @@ fn damaged_packages_do_no_harm() {
     }
 }
 
+#[test]
+fn numbers_that_are_too_large_leave_a_readable_file() {
+    let mut files = files(1.0);
+    let skin = String::from_utf8_lossy(&files[2].2).replace("r: 1,", "r: 1e38,");
+    files[2].2 = skin.into_bytes();
+    let made = UnityPackage::open(&pack(&files)).unwrap().convert(0, &AvatarOptions::default()).unwrap();
+    Vrm::from_gltf(&Gltf::from_slice(&made.vrm).unwrap()).unwrap();
+}
+
 /// Writes the package that the tests of oxivrm-web open.
 #[test]
 #[ignore = "only after changes to the package"]

@@ -136,6 +136,10 @@ fn avatar(
     let name =
         if settings.which > 1 { format!("{stem} {}.vrm", settings.which) } else { format!("{stem}.vrm") };
     let out = folder.unwrap_or(file.parent().unwrap_or(Path::new(""))).join(name);
+    // Packages often come with a finished .vrm of the same name, which must not get lost.
+    if out.exists() {
+        return Err(format!("{} is already there. Move it, or name another folder", out.display()).into());
+    }
     std::fs::write(&out, &avatar.vrm)?;
     println!("{} ({}, {} KB)", out.display(), avatar.name, avatar.vrm.len() / 1024);
     for note in &avatar.notes {

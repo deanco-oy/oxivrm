@@ -23,6 +23,9 @@ use super::{
 };
 use crate::{Error, names::Bones};
 
+/// How large the meshes may get.
+const MAX_SIZE: usize = 1 << 30;
+
 /// Bones that every VRM avatar needs.
 const NEEDED: [Bone; 15] = [
     Bone::Hips,
@@ -207,8 +210,14 @@ pub fn avatar(
         }
         joints.push(found);
     }
-    let above: Vec<usize> = needed.iter().flat_map(|i| rig.above(*i)).collect();
-    needed.extend(above);
+    let below: Vec<usize> = needed.iter().copied().collect();
+    for item in below {
+        for above in rig.above(item).skip(1) {
+            if !needed.insert(above) {
+                break;
+            }
+        }
+    }
     let order: Vec<usize> = (0..rig.items.len()).filter(|i| needed.contains(i)).collect();
     let nodes: HashMap<usize, usize> = order.iter().enumerate().map(|(n, i)| (*i, n)).collect();
     let mut tree: Vec<Value> = Vec::new();
@@ -262,6 +271,10 @@ pub fn avatar(
         };
         let kept: Vec<String> = own.into_iter().filter(used).collect();
         out.left_out += shown.mesh().shapes.len() - kept.len();
+        // One that is shown many times is written each time.
+        if out.buffer.bytes.len() > MAX_SIZE {
+            return Err(Error::Malformed("Unity package", "the avatar is over 1 GB".into()));
+        }
         let Some((mesh, skin)) = out.mesh(shown, joints, &kept, &nodes) else { continue };
         written.push(mesh);
         let mut node = json!({"name": rig.items[shown.item].name, "mesh": written.len() - 1});
@@ -371,6 +384,7 @@ pub fn avatar(
             json[key] = json!(list);
         }
     }
+    readable(&mut json);
     let text = json.to_string();
     for name in [
         "KHR_texture_transform",
@@ -384,6 +398,16 @@ pub fn avatar(
     }
     json["extensionsUsed"] = json!(used.keys().collect::<Vec<_>>());
     Ok(ConvertedAvatar { name: title, vrm: pack(&json, buffer.bytes)?, notes: project.notes.take() })
+}
+
+/// Numbers that got too large, as in damaged files, are written as `null`, which nothing can read.
+fn readable(json: &mut Value) {
+    match json {
+        Value::Null => *json = json!(0.0),
+        Value::Array(list) => list.iter_mut().for_each(readable),
+        Value::Object(map) => map.values_mut().for_each(readable),
+        _ => {}
+    }
 }
 
 /// One file of the JSON and the numbers.

@@ -81,6 +81,9 @@ pub struct Scaling {
 
 const SKIPPED: &[&str] = &["Video", "Thumbnail", "Takes", "AnimationCurve"];
 
+/// Corners of triangles and points of shapes, in all meshes of a file.
+const MAX_POINTS: usize = 1 << 26;
+
 fn bad(what: &str) -> Error {
     Error::Malformed("FBX", what.to_owned())
 }
@@ -215,8 +218,15 @@ pub fn read(bytes: &[u8], scaling: &Scaling) -> Result<Model, Error> {
         worlds.push(part.parent.map_or(Mat4::IDENTITY, |p| worlds[p]) * own);
     }
     let mut meshes = Vec::new();
+    // Several parts can show the same mesh, and each gets its own here.
+    let mut left = MAX_POINTS;
+    let mut count = |points: usize| -> Result<(), Error> {
+        left = left.checked_sub(points).ok_or_else(|| bad("its meshes have too many points"))?;
+        Ok(())
+    };
     for (part, geometry, offset) in geometric {
         let mut mesh = triangles(geometry, scale)?;
+        count(mesh.corners.len() + mesh.points.len())?;
         let used: Vec<u32> = {
             let mut used = mesh.slots.clone();
             used.sort_unstable();
@@ -238,7 +248,9 @@ pub fn read(bytes: &[u8], scaling: &Scaling) -> Result<Model, Error> {
                 if channel.text(2) == "BlendShapeChannel" {
                     // Of several steps on the way, the last one is the full shape.
                     let Some((shape, _)) = below(own, "Geometry").last() else { continue };
-                    mesh.shapes.push(self::shape(name(channel), shape, mesh.points.len(), scale));
+                    let shape = self::shape(name(channel), shape, mesh.points.len(), scale);
+                    count(1 + shape.moves.len())?;
+                    mesh.shapes.push(shape);
                     continue;
                 }
                 let bone = below(own, "Model").find_map(|(m, _)| index.get(&m.int(0)?).copied());
@@ -250,11 +262,14 @@ pub fn read(bytes: &[u8], scaling: &Scaling) -> Result<Model, Error> {
                 };
                 let bind = matrix(channel.child("Transform")).map(|m| meters(m, scale)).or_else(link);
                 let bind = bind.unwrap_or_else(|| worlds[bone].inverse() * worlds[part]) * offset;
+                count(1 + list("Indexes").len())?;
                 let number = mesh.bones.len() as u32;
                 mesh.bones.push(Bone { name: parts[bone].name.clone(), part: bone, bind });
                 for (point, weight) in list("Indexes").iter().zip(list("Weights")) {
-                    if let Some(weights) = mesh.weights.get_mut(*point as usize).filter(|_| *weight > 0.0) {
-                        weights.push((number, *weight as f32));
+                    let weight = *weight as f32;
+                    let usable = weight > 0.0 && weight < 1e6;
+                    if let Some(weights) = mesh.weights.get_mut(*point as usize).filter(|_| usable) {
+                        weights.push((number, weight));
                     }
                 }
             }

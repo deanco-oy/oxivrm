@@ -8,10 +8,14 @@ use super::project::{Project, Reference, float};
 
 /// Pixels along one side. The editor has the same limit.
 const MAX_SIDE: usize = 16384;
+/// Pixels of all pictures of an avatar that are written anew: 16 with 4096 on each side.
+const MAX_PIXELS: usize = 1 << 28;
 
 pub struct Pictures<'a> {
     project: &'a Project,
     known: HashMap<String, Option<usize>>,
+    /// How many more pixels may be written.
+    left: usize,
     /// Name, type and content of each picture.
     pub images: Vec<(String, &'static str, Vec<u8>)>,
     pub samplers: Vec<Value>,
@@ -19,7 +23,7 @@ pub struct Pictures<'a> {
 
 impl<'a> Pictures<'a> {
     pub fn new(project: &'a Project) -> Self {
-        Self { project, known: HashMap::new(), images: Vec::new(), samplers: Vec::new() }
+        Self { project, known: HashMap::new(), left: MAX_PIXELS, images: Vec::new(), samplers: Vec::new() }
     }
 
     /// The number of the texture for an asset. Each has a picture and a sampler of its own.
@@ -59,14 +63,15 @@ impl<'a> Pictures<'a> {
             ("image/jpeg", bytes.clone())
         } else {
             let pixels = match &*asset.kind() {
-                "psd" | "psb" => layered(bytes),
-                "tga" => targa(bytes),
+                "psd" | "psb" => layered(bytes, self.left),
+                "tga" => targa(bytes, self.left),
                 _ => None,
             };
             let Some((width, height, pixels)) = pixels else {
                 self.project.note(format!("{} is of a kind that can't be read", asset.path));
                 return None;
             };
+            self.left -= width * height;
             ("image/png", png(width, height, &pixels))
         };
         let meta = self.project.meta(file);
@@ -91,16 +96,18 @@ impl<'a> Pictures<'a> {
 
 type Pixels = (usize, usize, Vec<u8>);
 
-fn sides(width: usize, height: usize) -> Option<usize> {
-    ((1..=MAX_SIDE).contains(&width) && (1..=MAX_SIDE).contains(&height)).then_some(width * height)
+/// The number of pixels, if there are no more than `most`.
+fn sides(width: usize, height: usize, most: usize) -> Option<usize> {
+    let fits = (1..=MAX_SIDE).contains(&width) && (1..=MAX_SIDE).contains(&height);
+    fits.then(|| width * height).filter(|count| *count <= most)
 }
 
 /// TGA pictures, 24 or 32 bits or gray, plain or packed.
-fn targa(bytes: &[u8]) -> Option<Pixels> {
+fn targa(bytes: &[u8], most: usize) -> Option<Pixels> {
     let header = bytes.get(..18)?;
     let short = |i: usize| usize::from(u16::from_le_bytes([header[i], header[i + 1]]));
     let (width, height, size) = (short(12), short(14), usize::from(header[16]) / 8);
-    let count = sides(width, height)?;
+    let count = sides(width, height, most)?;
     let (packed, colors) = match header[2] {
         2 => (false, 3..=4),
         3 => (false, 1..=1),
@@ -143,7 +150,7 @@ fn targa(bytes: &[u8]) -> Option<Pixels> {
 }
 
 /// The finished picture that PSD files keep besides their layers.
-fn layered(bytes: &[u8]) -> Option<Pixels> {
+fn layered(bytes: &[u8], most: usize) -> Option<Pixels> {
     let long = |at: usize| Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?) as usize);
     let short = |at: usize| Some(usize::from(u16::from_be_bytes(bytes.get(at..at + 2)?.try_into().ok()?)));
     if !bytes.starts_with(b"8BPS") {
@@ -151,15 +158,24 @@ fn layered(bytes: &[u8]) -> Option<Pixels> {
     }
     let large = short(4)? == 2;
     let (channels, height, width) = (short(12)?, long(14)?, long(18)?);
-    let count = sides(width, height)?;
+    let count = sides(width, height, most)?;
     // Only 8 bits per color, and red, green and blue.
     if short(22)? != 8 || short(24)? != 3 || !(3..=56).contains(&channels) {
         return None;
     }
-    let mut at = 26;
-    at += 4 + long(at)?;
-    at += 4 + long(at)?;
-    at += if large { 8 + (long(at)? << 16 << 16) + long(at + 4)? } else { 4 + long(at)? };
+    let mut at = 26_usize;
+    let long = |at: usize| if at > bytes.len() { None } else { long(at) };
+    at = at.checked_add(long(at)?)?.checked_add(4)?;
+    at = at.checked_add(long(at)?)?.checked_add(4)?;
+    // Large files have twice the bytes for this. No file fills the first half.
+    if large && long(at)? != 0 {
+        return None;
+    }
+    at += if large { 4 } else { 0 };
+    at = at.checked_add(long(at)?)?.checked_add(4)?;
+    if at > bytes.len() {
+        return None;
+    }
     let packed = short(at)?;
     at += 2;
     let used = channels.min(4);
@@ -246,24 +262,24 @@ mod tests {
         (tga[2], tga[12], tga[14], tga[16]) = (2, 1, 2, 32);
         tga.extend([255, 0, 0, 255, 0, 0, 255, 128]);
         let expected = (1, 2, vec![255, 0, 0, 128, 0, 0, 255, 255]);
-        assert_eq!(targa(&tga), Some(expected.clone()));
+        assert_eq!(targa(&tga, 2), Some(expected.clone()));
         // The same, packed: one run of a single pixel each.
         (tga[2], tga[17]) = (10, 0x20);
         tga.truncate(18);
         tga.extend([0x80, 0, 0, 255, 128, 0x00, 255, 0, 0, 255]);
-        assert_eq!(targa(&tga), Some(expected.clone()));
-        assert_eq!(targa(&tga[..24]), None);
+        assert_eq!(targa(&tga, 2), Some(expected.clone()));
+        assert_eq!(targa(&tga[..24], 2), None);
 
         let mut psd = b"8BPS\0\x01\0\0\0\0\0\0\0\x04\0\0\0\x02\0\0\0\x01\0\x08\0\x03".to_vec();
         psd.extend([0; 12]);
         let mut plain = psd.clone();
         plain.extend([0, 0, 255, 0, 0, 0, 0, 255, 128, 255]);
-        assert_eq!(layered(&plain), Some(expected.clone()));
+        assert_eq!(layered(&plain, 2), Some(expected.clone()));
         psd.extend([0, 1]);
         psd.extend([0, 2].repeat(8));
         for v in [255, 0, 0, 0, 0, 255, 128, 255] {
             psd.extend([0, v]);
         }
-        assert_eq!(layered(&psd), Some(expected));
+        assert_eq!(layered(&psd, 2), Some(expected));
     }
 }

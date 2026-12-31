@@ -5,7 +5,6 @@ use serde_json::Value;
 use super::{
     project::{SKINNED, float, is_on, list, reference},
     rig::Rig,
-    yaml::documents,
 };
 
 /// One shape of a mesh, and its weight from 0 to 1.
@@ -137,7 +136,7 @@ fn clips(rig: &Rig, descriptor: &Value, face: usize, shapes: &Shapes) -> Vec<(St
     let mut files: Vec<String> = Vec::new();
     for controller in effects.filter_map(|l| reference(&l["animatorController"])) {
         let Some(asset) = project.assets.get(&controller.file) else { continue };
-        for document in documents(&asset.data) {
+        for document in project.documents(asset) {
             let motions = match document.class {
                 1102 => vec![&document.value["m_Motion"]],
                 206 => list(&document.value["m_Childs"]).iter().map(|c| &c["m_Motion"]).collect(),

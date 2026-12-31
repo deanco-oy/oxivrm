@@ -55,7 +55,7 @@ on.
 A `.unitypackage` with an avatar becomes a `.vrm` file, without Unity:
 
 ```sh
-oxivrm-convert Somebody.unitypackage                      # writes Somebody.vrm
+oxivrm-convert Somebody.unitypackage                      # writes Somebody.vrm, if there is none yet
 oxivrm-convert --list Somebody.unitypackage               # shows which avatars are in it
 oxivrm-convert --avatar 2 --author Me Somebody.unitypackage
 ```

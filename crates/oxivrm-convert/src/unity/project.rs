@@ -5,8 +5,8 @@
 //! works the same for them.
 
 use std::{
-    cell::RefCell,
-    collections::{BTreeMap, HashMap},
+    cell::{Cell, RefCell},
+    collections::{BTreeMap, HashMap, HashSet},
     rc::Rc,
 };
 
@@ -33,8 +33,12 @@ const PREFAB: u32 = 1001;
 
 /// Prefabs in prefabs. More only appears in files made to do harm.
 const MAX_DEPTH: usize = 24;
-/// Objects in all prefabs together.
-const MAX_OBJECTS: usize = 2_000_000;
+/// Values in all scenes and prefabs together, with those that prefabs bring into others.
+const MAX_VALUES: usize = 1 << 25;
+/// Bytes of a scene, prefab or other asset that is text, as reading it takes much more.
+const MAX_TEXT: usize = 1 << 27;
+/// The names of parts with everything above them, in all.
+const MAX_PATHS: usize = 1 << 26;
 /// Lists in changes are not longer than this.
 const MAX_LIST: usize = 1 << 16;
 
@@ -109,7 +113,8 @@ pub struct Project {
     metas: RefCell<HashMap<String, Rc<Value>>>,
     files: RefCell<HashMap<String, Rc<Objects>>>,
     imports: RefCell<HashMap<String, Option<Rc<Import>>>>,
-    count: RefCell<usize>,
+    /// How many more values there may be.
+    room: Cell<usize>,
     pub notes: RefCell<Vec<String>>,
 }
 
@@ -120,7 +125,7 @@ impl Project {
             metas: RefCell::default(),
             files: RefCell::default(),
             imports: RefCell::default(),
-            count: RefCell::new(0),
+            room: Cell::new(MAX_VALUES),
             notes: RefCell::default(),
         }
     }
@@ -129,6 +134,21 @@ impl Project {
         let (text, mut notes) = (text.into(), self.notes.borrow_mut());
         if !notes.contains(&text) {
             notes.push(text);
+        }
+    }
+
+    /// Whether there is room for more values, which are counted then.
+    fn fits(&self, values: usize) -> bool {
+        let left = self.room.get().checked_sub(values);
+        self.room.set(left.unwrap_or(0));
+        self.note_missing();
+        left.is_some()
+    }
+
+    /// Says so if there was no more room.
+    pub fn note_missing(&self) {
+        if self.room.get() == 0 {
+            self.note("it has too many objects, so some are missing");
         }
     }
 
@@ -199,7 +219,7 @@ impl Project {
         let parts = &import.model.parts;
         let mut names: HashMap<&str, usize> = HashMap::new();
         let mut siblings: HashMap<(usize, &str), usize> = HashMap::new();
-        let mut paths: Vec<String> = Vec::new();
+        let (mut paths, mut length): (Vec<String>, usize) = (Vec::new(), 0);
         // For each part, its number for each class, and older numbers that mean the same.
         let mut ids: Vec<Box<Numbers>> = Vec::new();
         let listed = Rc::new(listed);
@@ -213,6 +233,13 @@ impl Project {
                 }
                 None => "//RootNode/root".to_owned(),
             };
+            length += path.len();
+            if length > MAX_PATHS {
+                return Err(crate::Error::Malformed(
+                    "FBX",
+                    "its parts hang too deep below each other".into(),
+                ));
+            }
             paths.push(path.clone());
             let twin = names.entry(&part.name).or_default();
             let mut key = if *twin > 0 { format!("{} {twin}", part.name) } else { part.name.clone() };
@@ -357,11 +384,14 @@ impl Project {
                 self.import(file).map(|i| i.objects.clone()).unwrap_or_default()
             }
             Some(asset) => {
-                let read = documents(&asset.data);
-                if read.is_empty() && ["prefab", "unity"].contains(&&*asset.kind()) {
+                let full = self.room.get() == 0;
+                let read = if full { Vec::new() } else { self.documents(asset) };
+                let unread = read.is_empty() && !full && asset.data.len() <= MAX_TEXT;
+                if unread && ["prefab", "unity"].contains(&&*asset.kind()) {
                     self.note(format!("{} is not saved as text, so it can't be read", asset.path));
                 }
-                self.assemble(read, depth)
+                let fits = self.fits(read.iter().map(|d| weight(&d.value)).sum());
+                if fits { self.assemble(read, depth) } else { Objects::new() }
             }
             None => Objects::new(),
         };
@@ -397,10 +427,7 @@ impl Project {
             if objects.is_empty() {
                 continue;
             }
-            let mut count = self.count.borrow_mut();
-            *count += objects.len();
-            if *count > MAX_OBJECTS {
-                self.note("it has too many objects, so some are missing");
+            if !self.fits(objects.values().map(|o| weight(&o.value)).sum()) {
                 break;
             }
             let mentioned = mentioned.remove(&instance).unwrap_or_default();
@@ -417,7 +444,7 @@ impl Project {
                 mentioned.get(&id).copied().unwrap_or((id ^ instance) & i64::MAX)
             };
             let changes = &value["m_Modification"];
-            let mut gone: Vec<i64> = Vec::new();
+            let mut gone: HashSet<i64> = HashSet::new();
             for key in ["m_RemovedComponents", "m_RemovedGameObjects"] {
                 gone.extend(list(&changes[key]).iter().filter_map(reference).map(|r| moved(r.id)));
             }
@@ -439,16 +466,29 @@ impl Project {
                 let Some(target) = reference(&change["target"]) else { continue };
                 let Some(object) = out.get_mut(&moved(target.id)) else { continue };
                 let Some(path) = change["propertyPath"].as_str() else { continue };
-                set(&mut object.value, path, &change["value"], &change["objectReference"]);
+                if !set(&mut object.value, path, &change["value"], &change["objectReference"], |n| {
+                    self.fits(n)
+                }) {
+                    break;
+                }
             }
         }
         out
     }
 
+    /// What is in an asset, if it is text and not too large.
+    pub fn documents(&self, asset: &Asset) -> Vec<Document> {
+        if asset.data.len() > MAX_TEXT {
+            self.note(format!("{} is too large to be read", asset.path));
+            return Vec::new();
+        }
+        documents(&asset.data)
+    }
+
     /// The name and values of an asset with one object, such as a material.
     pub fn main_object(&self, file: &str, class: u32) -> Option<Value> {
         let asset = self.assets.get(file)?;
-        documents(&asset.data).into_iter().find(|d| d.class == class).map(|d| d.value)
+        self.documents(asset).into_iter().find(|d| d.class == class).map(|d| d.value)
     }
 }
 
@@ -473,8 +513,19 @@ fn renumber(value: &mut Value, moved: &impl Fn(i64) -> i64, depth: usize) {
     }
 }
 
-/// Changes one property, such as `m_Materials.Array.data[2]`.
-fn set(value: &mut Value, path: &str, new: &Value, object: &Value) {
+/// How many values are in a value. Long texts count as several.
+fn weight(value: &Value) -> usize {
+    1 + match value {
+        Value::Object(map) => map.values().map(weight).sum(),
+        Value::Array(list) => list.iter().map(weight).sum(),
+        Value::String(text) => text.len() / 64,
+        _ => 0,
+    }
+}
+
+/// Changes one property, such as `m_Materials.Array.data[2]`. Tells `fits` how many values
+/// that adds, and returns `false` if those are too many.
+fn set(value: &mut Value, path: &str, new: &Value, object: &Value, fits: impl Fn(usize) -> bool) -> bool {
     let mut at = value;
     let mut steps = path.split('.').peekable();
     while let Some(step) = steps.next() {
@@ -483,20 +534,27 @@ fn set(value: &mut Value, path: &str, new: &Value, object: &Value) {
             if !at.is_array() {
                 *at = Value::Array(Vec::new());
             }
-            let Value::Array(items) = at else { return };
+            let Value::Array(items) = at else { return true };
             let number = |text: &str| text.parse::<usize>().ok().filter(|n| *n < MAX_LIST);
             if step == "size" {
                 if let Some(size) = new.as_str().and_then(number) {
                     // New items start as copies of the last one.
-                    items.resize(size, items.last().cloned().unwrap_or_default());
+                    let last = items.last().cloned().unwrap_or_default();
+                    if !fits(size.saturating_sub(items.len()).saturating_mul(weight(&last))) {
+                        return false;
+                    }
+                    items.resize(size, last);
                 }
-                return;
+                return true;
             }
             let Some(i) = step.strip_prefix("data[").and_then(|s| s.strip_suffix(']')).and_then(number)
             else {
-                return;
+                return true;
             };
             if items.len() <= i {
+                if !fits(i + 1 - items.len()) {
+                    return false;
+                }
                 items.resize(i + 1, Value::Null);
             }
             at = &mut items[i];
@@ -508,7 +566,12 @@ fn set(value: &mut Value, path: &str, new: &Value, object: &Value) {
         }
     }
     let refers = reference(object).is_some() || at.get("fileID").is_some();
-    *at = if refers { object.clone() } else { new.clone() };
+    let new = if refers { object } else { new };
+    let room = fits(path.len() / 16 + weight(new));
+    if room {
+        *at = new.clone();
+    }
+    room
 }
 
 #[cfg(test)]
@@ -519,12 +582,13 @@ mod tests {
     fn properties_are_changed_by_their_path() {
         let mut value = json!({"a": {"x": "1"}, "list": ["1"], "material": {"fileID": "3"}});
         let none = json!({"fileID": "0"});
-        set(&mut value, "a.x", &json!("2"), &none);
-        set(&mut value, "list.Array.size", &json!("3"), &none);
-        set(&mut value, "list.Array.data[2]", &json!("9"), &none);
-        set(&mut value, "list.Array.data[99999999]", &json!("9"), &none);
-        set(&mut value, "material", &json!(""), &none);
-        set(&mut value, "new.Array.data[0]", &json!(""), &json!({"fileID": "7", "guid": "x"}));
+        set(&mut value, "a.x", &json!("2"), &none, |_| true);
+        set(&mut value, "list.Array.size", &json!("3"), &none, |_| true);
+        set(&mut value, "list.Array.data[2]", &json!("9"), &none, |_| true);
+        set(&mut value, "list.Array.data[99999999]", &json!("9"), &none, |_| true);
+        set(&mut value, "material", &json!(""), &none, |_| true);
+        set(&mut value, "new.Array.data[0]", &json!(""), &json!({"fileID": "7", "guid": "x"}), |_| true);
+        assert!(!set(&mut value, "list.Array.size", &json!("60000"), &none, |n| n < 1000));
         let expected = json!({
             "a": {"x": "2"}, "list": ["1", "1", "9"], "material": {"fileID": "0"},
             "new": [{"fileID": "7", "guid": "x"}],

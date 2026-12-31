@@ -117,6 +117,7 @@ impl UnityPackage {
     pub fn convert(&self, avatar: usize, options: &AvatarOptions) -> Result<ConvertedAvatar, Error> {
         let found = self.avatars.get(avatar).ok_or_else(|| Error::NoAvatar(Vec::new()))?;
         self.project.notes.borrow_mut().clear();
+        self.project.note_missing();
         let mut out = build::avatar(&self.project, &found.file, found.top, &found.info.name, options)?;
         for paper in &self.papers {
             out.notes.push(format!("{paper} may have the terms of use"));
@@ -124,6 +125,9 @@ impl UnityPackage {
         Ok(out)
     }
 }
+
+/// Avatars in one scene. More only appear in files made to do harm.
+const MAX_AVATARS: usize = 256;
 
 /// The settings that the main script of an avatar has.
 const DESCRIPTOR: [&str; 2] = ["ViewPosition", "VisemeBlendShapes"];
@@ -155,7 +159,11 @@ fn find(project: &Project) -> Vec<Found> {
                 .collect();
             let set_up = !owners.is_empty();
             let tops: Vec<i64> = match set_up {
-                true => owners.iter().filter_map(|o| tree.transform(*o)).collect(),
+                true => {
+                    let mut seen = HashSet::new();
+                    let tops = owners.iter().filter_map(|o| tree.transform(*o));
+                    tops.filter(|top| seen.insert(*top)).take(MAX_AVATARS).collect()
+                }
                 false => tree.tops.clone(),
             };
             let path = &project.assets[*file].path;

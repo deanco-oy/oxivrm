@@ -184,7 +184,8 @@ impl<'a> Rig<'a> {
     fn find_bones(&self) -> Bones {
         let mut out = Bones::new();
         if let Some(meta) = self.description() {
-            for entry in list(&meta["humanDescription"]["human"]) {
+            // There are fewer bones than this.
+            for entry in list(&meta["humanDescription"]["human"]).iter().take(256) {
                 let (Some(name), Some(bone)) = (entry["boneName"].as_str(), entry["humanName"].as_str())
                 else {
                     continue;

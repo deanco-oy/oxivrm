@@ -6,6 +6,8 @@ use crate::Error;
 
 /// Larger ones would not fit into the memory of web pages.
 const MAX_SIZE: usize = 3 << 30;
+/// Small files only grow to more than this if they are made to do harm.
+const SMALL: usize = 512 << 20;
 
 /// A file of the project that was packed.
 #[derive(Debug, Clone, Default)]
@@ -119,6 +121,7 @@ fn unzip(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         at += 2;
     }
     let packed = bytes.get(at..).ok_or_else(cut)?;
-    miniz_oxide::inflate::decompress_to_vec_with_limit(packed, MAX_SIZE)
+    let limit = SMALL.saturating_add(packed.len().saturating_mul(16)).min(MAX_SIZE);
+    miniz_oxide::inflate::decompress_to_vec_with_limit(packed, limit)
         .map_err(|_| bad("the compressed data is damaged"))
 }
