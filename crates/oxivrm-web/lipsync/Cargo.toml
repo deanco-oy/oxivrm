@@ -1,6 +1,6 @@
 [package]
 name = "oxivrm-web-lipsync"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Finds mouth shapes in sound on web pages, for oxivrm-web"

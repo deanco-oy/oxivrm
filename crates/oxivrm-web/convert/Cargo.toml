@@ -1,6 +1,6 @@
 [package]
 name = "oxivrm-web-convert"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Reads FBX, BVH, glTF and VMD animations on web pages, for oxivrm-web"

@@ -290,10 +290,13 @@ build stops if a library has a license that is not known to fit.
   for a moment when the first avatar appears, 0.17 seconds in a test on a first visit. In a test at high quality, Edge
   held on to about 270 MB more of shared graphics memory than with WebGPU, but no more at medium.
   `createViewer(canvas, { graphics: "webgl" })` shows how a page looks there.
-- **Tested** in Chrome and Edge on Windows 11 with one graphics card, an NVIDIA GeForce RTX 2080. On this card, WebGL 2
-  was tried by asking for it and by leaving WebGPU out. Without a graphics card, on Linux: in Chrome 159 and Firefox
-  162 with WebGPU and WebGL 2, and in WebKitGTK 2.52 with WebGL 2, as it has no WebGPU. That one shares its engine with
-  Safari, but it is not Safari.
+- **Tested** in Chrome and Edge on Windows 11 with one graphics card, an NVIDIA GeForce RTX 2080, and last in Edge, just
+  before 0.2.0 came out. That time also with shaders of its own, packed avatars, FBX animations, lip sync, and three.js
+  with room light and shadows. On this card, WebGL 2 was tried by asking for it and by leaving WebGPU out. Without a
+  graphics card, on Linux: in Chrome 159 and Firefox 162 with WebGPU and WebGL 2, and in WebKitGTK 2.52 with WebGL 2, as
+  it has no WebGPU. That one shares its engine with Safari, but it is not Safari.
+- **If the face of an avatar has blotches**, its images may be KTX2 files of low quality. The packer decides that: UASTC
+  keeps more than ETC1S, in larger files.
 - **Tried for a few minutes** on one iPhone, in Safari 27 and in the web view of an app, with WebGPU and an avatar of 11
   MB: no errors, and 53 to 60 pictures a second at low and medium quality, after a slower start of 29 to 50 in the first
   seconds.

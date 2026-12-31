@@ -3,7 +3,7 @@
 All crates and the web package have the same version number. Until 1.0, a new second number (0.1 to 0.2) can rename or
 remove things, and a new third number (0.1.0 to 0.1.1) does not.
 
-## Not released yet
+## 0.2.0, 31 December 2026
 
 **To change in web pages when you update:**
 
@@ -11,6 +11,8 @@ remove things, and a new third number (0.1.0 to 0.1.1) does not.
 - `new Motion(bytes)` reads only VRMA. For FBX, BVH, glTF and VMD use `loadMotion`, which works as before.
 - If you serve copies of single files from `dist`, add `oxivrm_convert` and `oxivrm_lipsync` (`.js` and `_bg.wasm`). If
   you tell `createViewer` where `wasm` and `worker` are, say it for `convert` and `lipsync` too, if you use them.
+- Scenes of three.js with a `scene.environment` now light their avatars with it, so these can look different.
+  `avatars.receiveEnvironment = false` keeps the look of before.
 
 New:
 
@@ -36,6 +38,8 @@ New:
 - **oxivrm-web**: a smaller download. What reads FBX, BVH, glTF and VMD animations, and what finds mouth shapes in sound,
   are files of their own now, which pages load only when they use them. `prepareSpeech` loads lip sync in advance, and
   `node build.mjs --compact` builds even smaller files.
+- **oxivrm-web**: fixed: `load` could fail with "the graphics card does not answer" if the browser took the graphics card
+  away and gave it back while an avatar loaded. Now it begins again.
 - **oxivrm-wgpu**: `Renderer::choose_apart_view` keeps the textures of `render_apart` apart for several views.
 
 ## 0.1.1, 29 December 2026
