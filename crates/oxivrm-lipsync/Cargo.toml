@@ -1,6 +1,6 @@
 [package]
 name = "oxivrm-lipsync"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.85"
 description = "Lip sync from sound, live or from a file: mouth shapes for VRM avatars, in any language"
@@ -12,7 +12,7 @@ readme = "README.md"
 
 [dev-dependencies]
 hound = "3.5"
-oxivrm = { version = "0.2.0", path = "../oxivrm" }
+oxivrm = { version = "0.3.0", path = "../oxivrm" }
 
 [lints.rust]
 unsafe_code = "forbid"

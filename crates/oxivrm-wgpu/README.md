@@ -263,8 +263,8 @@ The keys of the viewer are listed at the top of [viewer.rs].
 
 - It needs compute shaders: Vulkan, Metal, DirectX 12 or WebGPU. For WebGL 2, see above.
 - **Tested** on one graphics card, an NVIDIA GeForce RTX 2080 with Windows 11: Vulkan, DirectX 12, and WebGPU and WebGL
-  2 in browsers, version 0.2 only in a browser so far. On Linux only with a software renderer. **Not tested:** AMD,
-  Intel and all other graphics cards, macOS with Metal, and phones. See [Where it was tried].
+  2 in browsers, versions 0.2 and 0.3 only in a browser so far. On Linux only with a software renderer. **Not tested:**
+  AMD, Intel and all other graphics cards, macOS with Metal, and phones. See [Where it was tried].
 - Colors blend in linear light. Some viewers blend them after encoding, so see-through parts and soft edges can look
   slightly different. `style.web_mixing = true` does the same as they do.
 - Outlines measured in screen height follow the specification, which makes them twice as wide on VRM 1.0 avatars

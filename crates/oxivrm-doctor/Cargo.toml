@@ -1,6 +1,6 @@
 [package]
 name = "oxivrm-doctor"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Checks, repairs and losslessly shrinks VRM avatar files"
@@ -16,7 +16,7 @@ exclude = ["tests"]
 base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 oxipng = { version = "10", default-features = false, features = ["parallel"] }
-oxivrm = { version = "0.2.0", path = "../oxivrm", default-features = false }
+oxivrm = { version = "0.3.0", path = "../oxivrm", default-features = false }
 rayon = "1"
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
 thiserror = "2"

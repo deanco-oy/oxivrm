@@ -1372,7 +1372,7 @@ dependencies = [
 
 [[package]]
 name = "oxivrm"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64",
  "draco-core",
@@ -1384,7 +1384,7 @@ dependencies = [
 
 [[package]]
 name = "oxivrm-convert"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "miniz_oxide 0.9.1",
  "oxivrm",
@@ -1394,7 +1394,7 @@ dependencies = [
 
 [[package]]
 name = "oxivrm-doctor"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64",
  "image",
@@ -1407,7 +1407,7 @@ dependencies = [
 
 [[package]]
 name = "oxivrm-lipsync"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "hound",
  "oxivrm",
@@ -1415,7 +1415,7 @@ dependencies = [
 
 [[package]]
 name = "oxivrm-unpack"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "basisu",
  "oxivrm",
@@ -1424,7 +1424,7 @@ dependencies = [
 
 [[package]]
 name = "oxivrm-web"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "js-sys",
  "oxivrm",
@@ -1437,7 +1437,7 @@ dependencies = [
 
 [[package]]
 name = "oxivrm-web-convert"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "oxivrm-convert",
  "wasm-bindgen",
@@ -1446,7 +1446,7 @@ dependencies = [
 
 [[package]]
 name = "oxivrm-web-lipsync"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "oxivrm-lipsync",
  "wasm-bindgen",
@@ -1455,7 +1455,7 @@ dependencies = [
 
 [[package]]
 name = "oxivrm-web-unity"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "oxivrm-convert",
  "wasm-bindgen",
@@ -1464,7 +1464,7 @@ dependencies = [
 
 [[package]]
 name = "oxivrm-wgpu"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64",
  "basisu",

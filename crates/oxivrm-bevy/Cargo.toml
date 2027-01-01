@@ -5,7 +5,7 @@ resolver = "3"
 
 [package]
 name = "oxivrm-bevy"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.97.1"
 description = "VRM avatars in the Bevy game engine: toon shading, expressions, hair physics and animations"
@@ -37,9 +37,9 @@ meshopt = ["oxivrm/meshopt"]
 
 [dependencies]
 bevy = { version = "0.20", default-features = false, features = ["bevy_asset", "bevy_core_pipeline", "bevy_log", "bevy_pbr", "bevy_render", "std"] }
-oxivrm = { version = "0.2.0", path = "../oxivrm", default-features = false }
-oxivrm-convert = { version = "0.2.0", path = "../oxivrm-convert", default-features = false, optional = true }
-oxivrm-wgpu = { package = "oxivrm-wgpu30", version = "0.2.0", path = "renderer", default-features = false }
+oxivrm = { version = "0.3.0", path = "../oxivrm", default-features = false }
+oxivrm-convert = { version = "0.3.0", path = "../oxivrm-convert", default-features = false, optional = true }
+oxivrm-wgpu = { package = "oxivrm-wgpu30", version = "0.3.0", path = "renderer", default-features = false }
 thiserror = "2"
 
 [dev-dependencies]

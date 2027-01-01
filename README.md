@@ -62,7 +62,7 @@ and on web pages.
 
 Everything above was drawn by oxivrm itself. The avatar is ours, and [the code's license doesn't cover her](#license).
 
-> Version 0.2. It works, but names and functions can still change between versions. The [changelog] lists what changed.
+> Version 0.3. It works, but names and functions can still change between versions. The [changelog] lists what changed.
 > It was tested on a single graphics card so far, see [Where it was tried](#where-it-was-tried).
 
 ## Light on memory
@@ -191,8 +191,8 @@ remove parts once you know what your app needs. This is the smallest app that sh
 
 ```toml
 [dependencies]
-oxivrm = { version = "0.2", default-features = false }
-oxivrm-wgpu = { version = "0.2", default-features = false, features = ["vulkan"] }
+oxivrm = { version = "0.3", default-features = false }
+oxivrm-wgpu = { version = "0.3", default-features = false, features = ["vulkan"] }
 ```
 
 <details>
@@ -237,7 +237,7 @@ WebP images themselves. More than half of the desktop size is wgpu.
 | | Tested | Not tested |
 | --- | --- | --- |
 | Graphics cards | NVIDIA GeForce RTX 2080, and that of one iPhone in a short test | **AMD, Intel**, Qualcomm, Arm, Apple in Macs and all others |
-| Systems | Windows 11, but version 0.2 there only in Edge; Linux only with a software renderer; iOS on one iPhone, only in web pages | Linux with a graphics card, macOS, Android |
+| Systems | Windows 11, but versions 0.2 and 0.3 there only in Edge; Linux only with a software renderer; iOS on one iPhone, only in web pages | Linux with a graphics card, macOS, Android |
 | Graphics systems | DirectX 12, Vulkan | Metal, except through the browser of that iPhone |
 | Browsers | Chrome and Edge, with WebGPU and with WebGL 2; Firefox only on Linux, with a software renderer; Safari 27 on that iPhone, with WebGPU | Safari on Macs and with WebGL 2, everything on Android and tablets |
 

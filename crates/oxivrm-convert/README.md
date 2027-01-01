@@ -87,6 +87,8 @@ What does not work, or only comes close:
 - Models have to be FBX files, and scenes and prefabs saved as text, as they usually are.
 - Special effects of shaders, menus, sounds, particles, clothes to switch and other scripts are left out. Hidden parts
   stay hidden.
+- It was tried with three real avatars from two packages. Neither the most common toon shader nor the older of the two
+  scripts for swinging hair was among them: their settings were only tested with made-up files. Reports are welcome.
 - Packages that expect another one, such as an outfit without its avatar, or shaders with pictures of their own, lack what
   is there. A note says so.
 

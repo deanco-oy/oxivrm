@@ -24,7 +24,7 @@ fn smile(mut avatars: Query<&mut Vrm, Added<Vrm>>) {   // there as soon as the f
 
 | oxivrm-bevy | Bevy | wgpu |
 | --- | --- | --- |
-| 0.1, 0.2 | 0.20 | 30 |
+| 0.1, 0.2, 0.3 | 0.20 | 30 |
 
 ```sh
 cargo add oxivrm-bevy
@@ -58,8 +58,8 @@ look.light = LightSource::Fixed(Lighting::SUNSET);          // ignore the lights
 ## Good to know
 
 - **Tested** on one graphics card, an NVIDIA GeForce RTX 2080 with Windows 11, with Vulkan and DirectX 12, and on Linux
-  with a software renderer. Version 0.2 ran only on Linux so far. **Not tested:** AMD, Intel and all other graphics
-  cards, macOS and phones.
+  with a software renderer. Versions 0.2 and 0.3 ran only on Linux so far. **Not tested:** AMD, Intel and all other
+  graphics cards, macOS and phones.
 - Avatars face +Z, while Bevy calls -Z forward.
 - `Held { by: avatar, mount }` keeps an entity and its children in a hand, on the head or on another bone.
 - `FirstPerson(avatar)` on a camera leaves out that avatar's head, but only there. With
